@@ -61,10 +61,11 @@ swift build && swift test   # 内核与数据层（macOS 可跑）
 - [x] **Phase 4a** Prompt Injection 红队（8 类载荷）+ PrivacyInfo.xcprivacy + CSV 导出/JSON 备份
 - [x] **Phase 4b** CSV 导入/导出往返（幂等键 import:<id>）+ JSON Backup
 - [x] **Phase 5b** ActionKernel v0（授权四段隔离 + 目标持久化，迁移 002）+ 每周 Review + Ask 解释层（数字幻觉防火墙）
+- [x] **Phase 5c** What-if/Scenario + Planning（Plan Drift 分级）+ IncomeModel + LifeEventDetector + AutonomyPolicy（自主阶梯）+ ProactiveEngine（注意力预算队列）+ CachedFXProvider（会话缓存）+ Siri 快捷指令（App Intents）
 - [ ] **Phase 4c** TestFlight（需 Apple 开发者账号）
 - [ ] **Phase 5** Decision/Action/Chief-of-Staff v0 → 双区提审
 
 ```bash
-swift build && swift test   # 95 个测试全绿（Golden Cases + 注入红队 + 导入往返 + Action/Review/解释层）
+swift build && swift test   # 104 个测试全绿（含 What-if/规划/收入建模/人生事件/自主阶梯/FX 缓存）
 cd App && xcodegen generate  # 生成 iOS 工程（需要 brew install xcodegen）
 ```

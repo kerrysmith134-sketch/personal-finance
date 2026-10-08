@@ -1,0 +1,186 @@
+import Foundation
+import YuzhangDomain
+
+// ScenarioEngine（What-if，P0 #8 的模拟面）+ PlanningEngine（P0 #9）。
+// INV-06：模拟只读，永不写 Ledger；Minimum Cash Path 必算（Sprint 94：中途断裂比终点更重要）。
+
+// MARK: - What-if
+
+public struct ScenarioQuestion: Sendable {
+    /// 每月日常支出变化（正=多花，负=省下），minor units。
+    public var monthlyExpenseDeltaMinor: Int64
+    /// 每月收入变化。
+    public var monthlyIncomeDeltaMinor: Int64
+    public var horizonDays: Int
+
+    public init(monthlyExpenseDeltaMinor: Int64, monthlyIncomeDeltaMinor: Int64 = 0, horizonDays: Int = 30) {
+        self.monthlyExpenseDeltaMinor = monthlyExpenseDeltaMinor
+        self.monthlyIncomeDeltaMinor = monthlyIncomeDeltaMinor
+        self.horizonDays = horizonDays
+    }
+}
+
+public struct ScenarioResult: Hashable, Sendable {
+    public let baseMinimumCashMinor: Int64
+    public let scenarioMinimumCashMinor: Int64
+    public let baseEndCashMinor: Int64
+    public let scenarioEndCashMinor: Int64
+    public let breachDate: Date?            // 击穿缓冲的日期（Minimum Cash Path）
+    public let goalCompletionDeltaDays: Int? // 目标完成时间变化
+}
+
+public enum ScenarioEngine {
+    /// What-if：在当前节奏上叠加假设变化，推演 30 天现金路径与目标完成时间。
+    /// 隔离保证：纯函数，输入输出皆是值，不触碰任何存储（INV-06）。
+    public static func simulate(
+        question: ScenarioQuestion,
+        transactions: [Transaction],
+        accounts: [Account],
+        goals: [GoalDefinition],
+        bufferMinor: Int64,
+        reference: Date,
+        currency: CurrencyCode
+    ) -> ScenarioResult? {
+        let cashLike = accounts
+            .filter { $0.type == .cash || $0.type == .bank || $0.type == .eWallet }
+            .reduce(0) { $0 + $1.initialBalanceMinor }
+        let monthStart = monthStart(of: reference)
+        let flow = CashflowEngine.cashflow(
+            transactions: transactions,
+            period: DateInterval(start: monthStart, duration: reference.timeIntervalSince(monthStart)),
+            currency: currency
+        )
+        let available = cashLike + flow.netMinor
+        let netDailyBase = netDailyPace(transactions: transactions, reference: reference, currency: currency)
+
+        let horizon = Double(question.horizonDays)
+        let deltaDaily = (Double(question.monthlyExpenseDeltaMinor) - Double(question.monthlyIncomeDeltaMinor)) / 30.0
+
+        let baseEnd = Int64((Double(available) + netDailyBase * horizon).rounded())
+        let scenarioEnd = Int64((Double(available) + (netDailyBase - deltaDaily) * horizon).rounded())
+        let baseMin = Int64((Double(available) + netDailyBase * horizon).rounded()) // 匀速假设下最低点=终点
+        let scenarioMin = scenarioEnd
+
+        var breach: Date?
+        if Double(scenarioEnd) < Double(bufferMinor) {
+            let daysToBreach = netDailyBase - deltaDaily != 0
+                ? (Double(available - bufferMinor) / (deltaDaily - netDailyBase))
+                : horizon
+            if daysToBreach >= 0 && daysToBreach <= horizon {
+                breach = reference.addingTimeInterval(daysToBreach * 86_400)
+            }
+        }
+
+        var goalDelta: Int?
+        if let goal = goals.first, let progressBase = goalCompletionDays(goal: goal, netDaily: netDailyBase) {
+            let progressScenario = goalCompletionDays(goal: goal, netDaily: netDailyBase - deltaDaily)
+            goalDelta = progressScenario.map { $0 - progressBase }
+        }
+
+        return ScenarioResult(
+            baseMinimumCashMinor: baseMin, scenarioMinimumCashMinor: scenarioMin,
+            baseEndCashMinor: baseEnd, scenarioEndCashMinor: scenarioEnd,
+            breachDate: breach, goalCompletionDeltaDays: goalDelta
+        )
+    }
+
+    static func netDailyPace(transactions: [Transaction], reference: Date, currency: CurrencyCode) -> Double {
+        let interval = DateInterval(start: reference.addingTimeInterval(-30 * 86_400), end: reference)
+        var income: Double = 0
+        var expense: Double = 0
+        for t in transactions where t.financialStatus == .active && t.workflowStatus == .confirmed {
+            guard t.amount.currency == currency, t.type != .transfer, containsHalfOpen(t.occurredAt, interval) else { continue }
+            if t.type == .income { income += Double(t.amount.minorUnits) }
+            if t.type == .expense { expense += Double(t.amount.minorUnits) }
+        }
+        return (income - expense) / 30.0
+    }
+
+    static func goalCompletionDays(goal: GoalDefinition, netDaily: Double) -> Int? {
+        guard netDaily > 0 else { return nil }
+        return Int(ceil(Double(goal.targetMinor) / netDaily))
+    }
+
+    static func monthStart(of date: Date) -> Date {
+        var c = Calendar(identifier: .gregorian)
+        c.timeZone = TimeZone.current
+        return c.date(from: c.dateComponents([.year, .month], from: date)) ?? date
+    }
+}
+
+// MARK: - Planning（目标 → 里程碑 → 偏离检测）
+
+public struct PlanMilestone: Hashable, Sendable {
+    public let label: String
+    public let dueDate: Date
+    public let targetCumulativeMinor: Int64
+    public let achieved: Bool
+}
+
+public struct FinancialPlan: Hashable, Sendable {
+    public let goal: GoalDefinition
+    public let milestones: [PlanMilestone]
+    /// Plan Drift：按当前速度的目标完成日期 vs 计划截止（nil = 无截止或数据不足）。
+    public let projectedCompletion: Date?
+    public let driftDays: Int?
+    public let driftLevel: DriftLevel
+}
+
+public enum DriftLevel: String, Sendable {
+    case noDrift, mild, severe, constraintBreach
+}
+
+public enum PlanningEngine {
+    /// 从目标生成月度里程碑计划，并用实际节奏评估偏离（Plan Drift 分级响应：
+    /// mild → 静默观察；severe → 决策面；constraintBreach → 高优风险）。
+    public static func plan(
+        for goal: GoalDefinition,
+        transactions: [Transaction],
+        reference: Date,
+        timeZone: TimeZone
+    ) -> FinancialPlan? {
+        let progress = GoalEngine.progress(goal: goal, transactions: transactions, reference: reference)
+        guard let deadline = goal.deadline, progress.status != .insufficientData else { return nil }
+
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = timeZone
+        var milestones: [PlanMilestone] = []
+        let months = max(1, Int(ceil(deadline.timeIntervalSince(goal.createdAt) / (30 * 86_400))))
+        let pace = Double(progress.savedMinor) / max(1, Double(Int(reference.timeIntervalSince(goal.createdAt) / 86_400)))
+
+        for m in 1...months {
+            let due = cal.date(byAdding: .month, value: m, to: goal.createdAt) ?? deadline
+            guard due <= deadline else { break }
+            let target = min(goal.targetMinor, goal.targetMinor * Int64(m) / Int64(months))
+            milestones.append(PlanMilestone(
+                label: "第 \(m) 个月",
+                dueDate: due,
+                targetCumulativeMinor: target,
+                achieved: Double(progress.savedMinor) >= Double(target)
+            ))
+        }
+
+        let projected: Date?
+        if progress.projectedNetPaceMonthlyMinor ?? 0 > 0 {
+            let daysRemaining = Double(progress.remainingMinor) / (Double(progress.projectedNetPaceMonthlyMinor ?? 0) / 30.0)
+            projected = reference.addingTimeInterval(daysRemaining * 86_400)
+        } else {
+            projected = nil
+        }
+        var driftDays: Int?
+        if let projected {
+            driftDays = Int((projected.timeIntervalSince(deadline) / 86_400).rounded())
+        }
+        let level: DriftLevel
+        let behind = (milestones.last.map { !$0.achieved } ?? false) || (driftDays ?? 0) > 0
+        if (driftDays ?? 0) > 60 { level = .constraintBreach }
+        else if behind && (driftDays ?? 30) > 30 { level = .severe }
+        else if behind { level = .mild }
+        else { level = .noDrift }
+
+        return FinancialPlan(
+            goal: goal, milestones: milestones,
+            projectedCompletion: projected, driftDays: driftDays, driftLevel: level
+        )
+    }
+}
