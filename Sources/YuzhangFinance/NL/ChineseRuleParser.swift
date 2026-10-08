@@ -87,6 +87,17 @@ public enum ChineseRuleParser {
             }
         }
 
+        // 4.5 转账对方线索（「给妈妈转了 2000」→ 妈妈；「转给房东 3500」→ 房东）
+        var destinationHint: String?
+        if type == .transfer {
+            let destPattern = "(?:转给|打给|给)([一-龥a-zA-Z]{1,8}?)(?:转了|转账|转帐|打了|付了|，|,|。|\\s|\\d|$)"
+            if let match = matches(destPattern, in: text).first,
+               let group = substring(text, match.range(at: 1)), !group.isEmpty {
+                destinationHint = group
+                confidence += 0.05
+            }
+        }
+
         // 5. 账户线索
         var accountHint: String?
         if let hint = matches(Knowledge.accountPattern, in: text).first,
@@ -128,6 +139,7 @@ public enum ChineseRuleParser {
             merchant: merchant,
             category: categoryHint,
             accountHint: accountHint,
+            destinationHint: destinationHint,
             type: type,
             note: notes.isEmpty ? nil : notes.joined(separator: "；"),
             confidence: FieldConfidence(confidence)

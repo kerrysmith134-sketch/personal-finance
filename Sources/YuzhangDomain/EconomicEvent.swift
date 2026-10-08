@@ -88,6 +88,8 @@ public struct TransactionExtraction: Hashable, Codable, Sendable {
     public var merchant: String?
     public var category: String?
     public var accountHint: String?
+    /// 转账对方线索（「给妈妈转了」→ 妈妈），由管线解析为占位对方账户。
+    public var destinationHint: String?
     public var type: TransactionType?
     public var note: String?
     public var confidence: FieldConfidence
@@ -98,6 +100,7 @@ public struct TransactionExtraction: Hashable, Codable, Sendable {
         merchant: String? = nil,
         category: String? = nil,
         accountHint: String? = nil,
+        destinationHint: String? = nil,
         type: TransactionType? = nil,
         note: String? = nil,
         confidence: FieldConfidence = FieldConfidence(0)
@@ -107,6 +110,7 @@ public struct TransactionExtraction: Hashable, Codable, Sendable {
         self.merchant = merchant
         self.category = category
         self.accountHint = accountHint
+        self.destinationHint = destinationHint
         self.type = type
         self.note = note
         self.confidence = confidence

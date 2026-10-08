@@ -1,5 +1,14 @@
 # 08 · PRD 全面对照审计（差距分析）
 
+> **2026-10-08 更新**：§7 清单中的 1/2/3/4/5/8/10 项已在本轮关闭——
+> 语音输入（SFSpeechRecognizer + 语音按钮 + 权限声明）、Ledger/Me Tab UI、
+> ai_runs 审计落库（迁移 003 + RecordingLLMGateway）、NL 转账目标解析（外部·对方占位账户）、
+> 批量确认（drafts 队列）、提醒真实调度（UNUserNotificationCenter）、
+> 实时汇率源（frankfurter.app fetcher + 缓存回退）。
+> 性能基准已建（解析 100 条 <0.5s；1 万笔入账+重放阈内，10 万笔属 CI 长跑）。
+> 剩余：⑥StoreKit 骨架（待定价拍板）、⑨WidgetKit target（待真机签名）、
+> 用户重命名/删除分类 UI、onboarding 引导、CloudKit 同步、TestFlight 联调。
+
 日期：2026-10-08 ｜ 对照基准：原始 PRD v1.0（原文 1–543 行）、v2.0 AI-native PRD（2485–3619）、最终冻结架构（204519–206882）。
 状态图例：✅ 已实现 ｜ 🟡 部分/降级实现 ｜ ❌ 未实现 ｜ 🔒 代码不可关闭（需人工/合规/硬件）
 

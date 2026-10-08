@@ -1,0 +1,162 @@
+import SwiftUI
+import UserNotifications
+import YuzhangShared
+import YuzhangDomain
+import YuzhangFinance
+import YuzhangData
+import YuzhangProduct
+
+// 账本 Tab（流水 + 简易分类分布）与我的 Tab（账户/分类/导出/隐私/自主授权）。
+// 视图只渲染状态（INV-04），写操作走 FinancialAPI/ActionKernel。
+
+// MARK: - Ledger Tab
+
+struct LedgerScreen: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        @Bindable var model = model
+        NavigationStack {
+            List {
+                if !model.transactions.isEmpty {
+                    Section("近 30 天分类分布") {
+                        ForEach(model.categoryDistribution.prefix(5), id: \.name) { slice in
+                            HStack {
+                                Text(slice.name)
+                                Spacer()
+                                Text(String(format: "¥%.2f", slice.yuan))
+                                    .monospacedDigit()
+                            }
+                        }
+                    }
+                }
+                Section("全部交易") {
+                    ForEach(model.transactions.reversed(), id: \.id) { tx in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(typeLabel(tx.type)).font(.subheadline)
+                                Text(DateFormatter.short.string(from: tx.occurredAt))
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Text(String(format: "%@¥%.2f", sign(tx.type), Double(tx.amount.minorUnits) / 100))
+                                .monospacedDigit()
+                                .foregroundStyle(tx.type == .income ? .green : .primary)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("账本")
+            .refreshable { await model.refresh() }
+        }
+    }
+
+    private func typeLabel(_ type: TransactionType) -> String {
+        switch type {
+        case .expense: return "支出"
+        case .income: return "收入"
+        case .transfer: return "转账"
+        case .refund: return "退款"
+        }
+    }
+
+    private func sign(_ type: TransactionType) -> String {
+        type == .income ? "+" : ""
+    }
+}
+
+// MARK: - Me Tab
+
+struct MeScreen: View {
+    @Environment(AppModel.self) private var model
+    @State private var newAccountName = ""
+    @State private var showExportShare = false
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("账户") {
+                    ForEach(model.accounts, id: \.id) { account in
+                        HStack {
+                            Text(account.name)
+                            if account.isDefault { Text("默认").font(.caption2).padding(3).background(.quaternary, in: Capsule()) }
+                            Spacer()
+                            Text(String(format: "¥%.2f", Double(account.initialBalanceMinor) / 100))
+                                .monospacedDigit().foregroundStyle(.secondary)
+                        }
+                    }
+                    HStack {
+                        TextField("新账户名称", text: $newAccountName)
+                        Button("添加") {
+                            Task {
+                                await model.addAccount(name: newAccountName)
+                                newAccountName = ""
+                            }
+                        }
+                        .disabled(newAccountName.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
+                }
+
+                Section("分类") {
+                    ForEach(model.categories, id: \.id) { category in
+                        Text(category.name)
+                    }
+                }
+
+                Section("数据") {
+                    Button("导出 CSV") { showExportShare = true }
+                    Button("JSON 备份") { Task { await model.exportBackup() } }
+                }
+
+                Section("隐私") {
+                    LabeledContent("数据存储", value: "仅本机（SQLite）")
+                    LabeledContent("追踪", value: "无")
+                    LabeledContent("收集", value: "无")
+                }
+
+                Section("自主授权（Adaptive Autonomy）") {
+                    ForEach(model.autonomySummary, id: \.0) { capability, level in
+                        LabeledContent(capability, value: level)
+                    }
+                }
+
+                Section("关于") {
+                    LabeledContent("版本", value: "0.1.0 (架构冻结 v1.0)")
+                    LabeledContent("Ledger 版本", value: "\(model.ledgerVersion)")
+                }
+            }
+            .navigationTitle("我的")
+            .sheet(isPresented: $showExportShare) {
+                if let csv = model.csvExport {
+                    ShareSheet(items: [csv])
+                }
+            }
+        }
+    }
+}
+
+struct ShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+    func updateUIViewController(_ vc: UIActivityViewController, context: Context) {}
+}
+
+// MARK: - 提醒真实调度（UNUserNotificationCenter 实现 ReminderSchedulingPort）
+
+struct UserNotificationReminderPort: ReminderSchedulingPort {
+    func schedule(title: String, at date: Date) async throws -> String {
+        let center = UNUserNotificationCenter.current()
+        try await center.requestAuthorization(options: [.alert, .sound])
+        let content = UNMutableNotificationContent()
+        content.title = "语帐提醒"
+        content.body = title
+        let components = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: date)
+        let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
+        let id = UUID().uuidString
+        let request = UNNotificationRequest(identifier: id, content: content, trigger: trigger)
+        try await center.add(request)
+        return id
+    }
+}

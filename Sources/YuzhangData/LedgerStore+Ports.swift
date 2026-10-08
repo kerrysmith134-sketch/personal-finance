@@ -43,6 +43,23 @@ extension LedgerStore: GoalsPort {
     }
 }
 
+extension LedgerStore: AIRunRecordingPort {
+    public func recordAIRun(_ run: AIRun) async throws {
+        try db.run(
+            "INSERT OR REPLACE INTO ai_runs (id,agent,model,model_version,prompt_version,schema_version,input_hash,output_hash,status,error,started_at,completed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            [
+                .text(run.id.uuidString), .text(run.agent), .text(run.model),
+                run.modelVersion.map { .text($0) } ?? .null,
+                .text(run.promptVersion), .text(run.schemaVersion),
+                .text(run.inputHash), run.outputHash.map { .text($0) } ?? .null,
+                .text(run.status.rawValue), run.error.map { .text($0) } ?? .null,
+                .text(ISO8601.string(from: run.startedAt)),
+                run.completedAt.map { .text(ISO8601.string(from: $0)) } ?? .null,
+            ]
+        )
+    }
+}
+
 extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory {
     // MARK: - MerchantDirectory
 

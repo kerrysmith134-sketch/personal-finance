@@ -100,6 +100,20 @@ public final class RecordPipeline: Sendable {
         let accounts = try await ledger.fetchAccounts()
         let resolvedAccount = resolveAccount(hint: extraction.accountHint, accounts: accounts)
         draft.resolvedAccountID = resolvedAccount?.id
+
+        // 转账对方解析（PRD §6.3）：按名字匹配已有账户；无 → 建「外部·X」占位账户
+        if draft.type == .transfer, let hint = extraction.destinationHint {
+            let normalized = MerchantNormalizer.normalize(hint)
+            if let matched = accounts.first(where: { MerchantNormalizer.normalize($0.name).contains(normalized) }) {
+                draft.resolvedDestinationAccountID = matched.id
+            } else {
+                let placeholder = try await ledger.ensureAccount(
+                    name: "外部·\(hint)", type: .eWallet,
+                    currency: resolvedAccount?.currency ?? parserConfig.defaultCurrency
+                )
+                draft.resolvedDestinationAccountID = placeholder.id
+            }
+        }
         if let account = resolvedAccount, extraction.amount?.currency == parserConfig.defaultCurrency,
            extraction.amount != nil, !hasExplicitCurrency(rawInput) {
             // 未标明币种 → 跟随账户币种

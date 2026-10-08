@@ -4,7 +4,7 @@ import Foundation
 // 001 基线对应 Migrations/001_initial.sql；两处必须同步维护（测试校验一致性）。
 
 enum Migrations {
-    static let latestVersion: Int64 = 2
+    static let latestVersion: Int64 = 3
 
     static let migration001 = """
     -- 语帐 Ledger 基线（Truth 表族 + 版本表）
@@ -122,6 +122,9 @@ enum Migrations {
         if current < 2 {
             try applyStep(db, migration002GoalsActions, toVersion: 2)
         }
+        if current < 3 {
+            try applyStep(db, migration003AIRuntime, toVersion: 3)
+        }
     }
 
     /// 单步迁移：独立事务 + 版本戳；失败整体回滚（docs/03 §4）。
@@ -136,6 +139,27 @@ enum Migrations {
             throw error
         }
     }
+
+    static let migration003AIRuntime = """
+    -- AI 审计链（docs/04 §1：每次 LLM 调用可回放/Debug/Regression，原文 17388）
+    CREATE TABLE ai_runs (
+        id TEXT PRIMARY KEY,
+        task_id TEXT,
+        agent TEXT NOT NULL DEFAULT 'TransactionAgent',
+        model TEXT NOT NULL,
+        model_version TEXT,
+        prompt_version TEXT NOT NULL,
+        schema_version TEXT NOT NULL,
+        context_snapshot_id TEXT,
+        input_hash TEXT NOT NULL,
+        output_hash TEXT,
+        status TEXT NOT NULL CHECK (status IN ('running','completed','failed')),
+        error TEXT,
+        started_at TEXT NOT NULL,
+        completed_at TEXT
+    );
+    CREATE INDEX idx_ai_runs_status ON ai_runs(status);
+    """
 
     static let migration002GoalsActions = """
     -- 目标 + 动作（Phase 5a：ActionKernel v0 落地）

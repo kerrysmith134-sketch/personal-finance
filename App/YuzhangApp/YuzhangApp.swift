@@ -24,6 +24,11 @@ struct YuzhangApp: App {
 
 @Observable
 final class AppModel {
+    private let calendar: Calendar = {
+        var c = Calendar(identifier: .gregorian)
+        c.timeZone = TimeZone.current
+        return c
+    }()
     private var store: LedgerStore?
     private var api: FinancialAPI?
     private var pipeline: RecordPipeline?
@@ -36,6 +41,12 @@ final class AppModel {
     var askInput: String = ""
     private(set) var lastAnswer: FinancialAnswer?
     private(set) var bootstrapError: String?
+    private(set) var ledgerVersion: Int64 = 0
+    private(set) var csvExport: String?
+    private(set) var autonomySummary: [(String, String)] = [
+        ("分类", "自动"), ("提醒", "自动"), ("洞察", "自动"),
+        ("记账确认", "需确认"), ("转账", "需确认"),
+    ]
 
     @MainActor
     func bootstrap() async {
@@ -54,16 +65,32 @@ final class AppModel {
             }
             let clock = SystemClock()
             let timeZone = TimeZone.current
+            let fx = CachedFXProvider()
+            fx.setFetcher { from, to in
+                // frankfurter.app（欧洲央行免费汇率，无 Key）：/latest?from=JPY&to=CNY
+                guard var comps = URLComponents(string: "https://api.frankfurter.app/latest") else { return nil }
+                comps.queryItems = [URLQueryItem(name: "from", value: from.rawValue), URLQueryItem(name: "to", value: to.rawValue)]
+                guard let url = comps.url,
+                      let (data, resp) = try? await URLSession.shared.data(from: url),
+                      (resp as? HTTPURLResponse)?.statusCode == 200,
+                      let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let rates = json["rates"] as? [String: Double],
+                      let rate = rates[to.rawValue] else { return nil }
+                return Decimal(rate)
+            }
             let pipeline = RecordPipeline(
                 ledger: store, merchants: store, categories: store,
-                clock: clock, timeZone: timeZone
+                clock: clock, timeZone: timeZone, fx: fx
             )
             self.pipeline = pipeline
+            // 云端 AI（用户开启后）：RecordingGateway 把每次调用落 ai_runs 审计链
+            let gateway: (any LLMGateway)? = nil // Provider 配置接入设置页后: RecordingLLMGateway(inner: OpenAICompatibleProvider(...), recorder: store)
             self.api = FinancialAPI(
                 pipeline: pipeline,
-                agent: TransactionAgent(gateway: nil), // 云端 AI 开关 Phase 4 接入设置页
+                agent: TransactionAgent(gateway: gateway),
                 clock: clock, timeZone: timeZone
             )
+            _ = UserNotificationReminderPort() // 提醒调度端口（ActionKernel 接线 Phase 5d）
             await refresh()
         } catch {
             bootstrapError = String(describing: error)
@@ -77,10 +104,63 @@ final class AppModel {
         transactions = (try? await store.fetchTransactions()) ?? []
         categories = (try? await store.fetchCategories()) ?? []
         let version = (try? await store.currentLedgerVersion()) ?? 0
+        ledgerVersion = version
         homeState = api.homeState(
             accounts: accounts, transactions: transactions,
             ledgerVersion: version, constitutionMinimumBufferMinor: nil
         )
+    }
+
+    /// Ledger Tab：本月分类分布（金额降序前 8）。
+    var categoryDistribution: [(name: String, yuan: Double)] {
+        guard let api else { return [] }
+        let slices = SpendingEngine.byCategory(
+            transactions: transactions, categories: categories,
+            period: DateInterval(start: monthStart, duration: Date().timeIntervalSince(monthStart)),
+            currency: .cny
+        )
+        return slices.prefix(8).map { ($0.categoryName, Double($0.totalMinor) / 100) }
+    }
+
+    private var monthStart: Date {
+        calendar.date(from: calendar.dateComponents([.year, .month], from: Date())) ?? Date()
+    }
+
+    @MainActor
+    func addAccount(name: String) async {
+        guard let store else { return }
+        _ = try? await store.createAccount(name: name, type: .bank, currency: .cny)
+        await refresh()
+    }
+
+    @MainActor
+    func exportCSV() {
+        var merchantNames: [YuzhangDomain.MerchantID: String] = [:]
+        Task { @MainActor in
+            guard let store else { return }
+            for tx in transactions {
+                if let mid = tx.merchantID { merchantNames[mid] = (try? await store.findMerchant(id: mid))?.name }
+            }
+            csvExport = LedgerExporter.csv(
+                transactions: transactions,
+                merchantNames: merchantNames,
+                categoryNames: Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0.name) })
+            )
+        }
+    }
+
+    @MainActor
+    func exportBackup() {
+        guard let store else { return }
+        Task {
+            guard let accounts = try? await store.fetchAccounts(),
+                  let events = try? await store.fetchEvents() else { return }
+            let data = try? LedgerExporter.jsonBackup(accounts: accounts, transactions: transactions, events: events, exportedAt: Date())
+            if let data {
+                let url = FileManager.default.temporaryDirectory.appending(path: "yuzhang-backup.json")
+                try? data.write(to: url)
+            }
+        }
     }
 
     @MainActor
@@ -90,10 +170,26 @@ final class AppModel {
         do {
             let draft = try await api.draft(from: text)
             session.showDraft(draft)
+            pendingDrafts.append((draft, text))
         } catch {
             session.fail(String(describing: error))
         }
     }
+
+    var pendingDraftCount: Int { pendingDrafts.count }
+
+    /// 批量确认（PRD §9.2：连续多笔语音输入堆叠，可批量确认）。
+    @MainActor
+    func confirmAll() async {
+        guard let api else { return }
+        for (draft, raw) in pendingDrafts {
+            _ = try? await api.confirm(draft, rawInput: raw, source: .voice)
+        }
+        pendingDrafts.removeAll()
+        session.markRecorded()
+        await refresh()
+    }
+    private var pendingDrafts: [(TransactionDraft, String)] = []
 
     @MainActor
     func confirmDraft() async {
@@ -123,6 +219,20 @@ struct RootView: View {
 
     var body: some View {
         @Bindable var model = model
+        return TabView {
+            homeTab
+                .tabItem { Label("首页", systemImage: "house") }
+            LedgerScreen()
+                .tabItem { Label("账本", systemImage: "list.bullet.rectangle") }
+            askTab
+                .tabItem { Label("问语帐", systemImage: "bubble.left.and.text.bubble.right") }
+            MeScreen()
+                .tabItem { Label("我的", systemImage: "person") }
+        }
+    }
+
+    private var homeTab: some View {
+        @Bindable var model = model
         return NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: YZSpacing.large) {
@@ -144,9 +254,13 @@ struct RootView: View {
                     )
                     .padding(.horizontal, YZSpacing.large)
 
-                    if let answer = model.lastAnswer {
-                        answerCard(answer)
-                            .padding(.horizontal, YZSpacing.large)
+                    if model.pendingDraftCount > 1 {
+                        Button("全部确认（\(model.pendingDraftCount) 笔）") {
+                            Task { await model.confirmAll() }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .frame(maxWidth: .infinity)
+                        .padding(.horizontal, YZSpacing.large)
                     }
 
                     recentTransactions
@@ -155,24 +269,34 @@ struct RootView: View {
                 .padding(.vertical, YZSpacing.large)
             }
             .navigationTitle("语帐")
-            .safeAreaInset(edge: .bottom) { askBar }
-            .onTapGesture { hideKeyboardIfPossible() }
+            .refreshable { await model.refresh() }
         }
     }
 
-    private var askBar: some View {
-        HStack {
-            TextField("问语帐：这个月为什么花这么多？", text: Binding(
-                get: { model.askInput },
-                set: { model.askInput = $0 }
-            ))
-            .textFieldStyle(.roundedBorder)
-            .onSubmit { Task { await model.ask() } }
-            Button("问") { Task { await model.ask() } }
-                .buttonStyle(.borderedProminent)
+    private var askTab: some View {
+        @Bindable var model = model
+        return NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: YZSpacing.large) {
+                    if let answer = model.lastAnswer {
+                        answerCard(answer).padding(.horizontal, YZSpacing.large)
+                    }
+                }
+                .padding(.vertical, YZSpacing.large)
+            }
+            .navigationTitle("问语帐")
+            .safeAreaInset(edge: .bottom) {
+                HStack {
+                    TextField("问语帐：这个月为什么花这么多？", text: $model.askInput)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit { Task { await model.ask() } }
+                    Button("问") { Task { await model.ask() } }
+                        .buttonStyle(.borderedProminent)
+                }
+                .padding()
+                .background(.bar)
+            }
         }
-        .padding()
-        .background(.bar)
     }
 
     private func answerCard(_ answer: FinancialAnswer) -> some View {

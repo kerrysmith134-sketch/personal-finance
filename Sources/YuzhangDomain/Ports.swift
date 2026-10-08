@@ -35,6 +35,9 @@ public struct CategoryRecord: Hashable, Codable, Sendable {
 /// Ledger 写入与读取端口（TransactionService 的下游）。
 public protocol LedgerPort: Sendable {
     func record(_ command: LedgerRecordCommand) async throws -> Transaction
+    /// 转账对方占位账户（同名单一账户；v1 外部对方以 eWallet 承载，docs/08 §1）
+    @discardableResult
+    func ensureAccount(name: String, type: AccountType, currency: CurrencyCode) async throws -> Account
     /// 批量导入用：区分新建与幂等命中。
     func recordIfNew(_ command: LedgerRecordCommand) async throws -> (transaction: Transaction, isNew: Bool)
     func fetchAccounts() async throws -> [Account]
@@ -65,4 +68,46 @@ public enum MerchantNormalizer {
     public static func normalize(_ name: String) -> String {
         name.lowercased().filter { !$0.isWhitespace }
     }
+}
+
+// AI 审计链（docs/04 §1）：每次 LLM 调用必须落库——可回放/Debug/Regression。
+public struct AIRun: Hashable, Codable, Sendable {
+    public enum Status: String, Codable, Sendable { case running, completed, failed }
+
+    public let id: UUID
+    public let agent: String
+    public let model: String
+    public let modelVersion: String?
+    public let promptVersion: String
+    public let schemaVersion: String
+    public let inputHash: String
+    public let outputHash: String?
+    public let status: Status
+    public let error: String?
+    public let startedAt: Date
+    public let completedAt: Date?
+
+    public init(
+        id: UUID = UUID(), agent: String, model: String, modelVersion: String? = nil,
+        promptVersion: String, schemaVersion: String, inputHash: String,
+        outputHash: String? = nil, status: Status, error: String? = nil,
+        startedAt: Date, completedAt: Date? = nil
+    ) {
+        self.id = id
+        self.agent = agent
+        self.model = model
+        self.modelVersion = modelVersion
+        self.promptVersion = promptVersion
+        self.schemaVersion = schemaVersion
+        self.inputHash = inputHash
+        self.outputHash = outputHash
+        self.status = status
+        self.error = error
+        self.startedAt = startedAt
+        self.completedAt = completedAt
+    }
+}
+
+public protocol AIRunRecordingPort: Sendable {
+    func recordAIRun(_ run: AIRun) async throws
 }

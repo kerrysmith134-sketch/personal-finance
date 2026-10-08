@@ -155,6 +155,7 @@ public struct ConfirmationCardView: View {
 public struct RecordInputView: View {
     @Binding var session: RecordSession
     @State private var input: String = ""
+    @State private var speech = SpeechInputService()
     let onSubmit: (String) -> Void
 
     public init(session: Binding<RecordSession>, onSubmit: @escaping (String) -> Void) {
@@ -172,7 +173,13 @@ public struct RecordInputView: View {
                 Spacer()
                 if session.phase == .drafting {
                     ProgressView()
+                } else if case .listening(let transcript) = speech.state {
+                    Text(transcript.isEmpty ? "聆听中…" : transcript)
+                        .font(YZTypography.caption)
+                        .foregroundStyle(.secondary)
+                    micButton
                 } else {
+                    micButton
                     Button("解析", action: submit)
                         .buttonStyle(.borderedProminent)
                         .disabled(input.trimmingCharacters(in: .whitespaces).isEmpty)
@@ -180,6 +187,29 @@ public struct RecordInputView: View {
             }
         }
         .padding(.horizontal, YZSpacing.large)
+    }
+
+    /// 长按说话 / 松手解析（PRD §9.2 冻结交互）；识别失败回落文本输入。
+    private var micButton: some View {
+        Button {
+            // 点按行为（无长按手势的辅助按钮）：开始/结束一轮
+            Task {
+                if case .listening = speech.state {
+                    let transcript = await speech.stop()
+                    if !transcript.isEmpty { input = transcript; submit() }
+                } else {
+                    await speech.start()
+                }
+            }
+        } label: {
+            Image(systemName: speech.isSupported ? "mic.circle.fill" : "mic.slash.circle")
+                .font(.title)
+        }
+        .simultaneousGesture(
+            LongPressGesture(minimumDuration: 0.2).onEnded { _ in
+                Task { await speech.start() }
+            }
+        )
     }
 
     private func submit() {

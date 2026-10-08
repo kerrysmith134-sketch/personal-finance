@@ -1,14 +1,17 @@
 import AppIntents
 import Foundation
+import YuzhangFinance
+import YuzhangData
 import YuzhangShared
 
 // Siri 快捷指令（原 PRD MVP 项回归）："用语帐记一笔 咖啡 35"。
 // 走独立组合根（AppServices），与主 App 共享同一 SQLite（WAL 多连接安全）。
 
-enum AppServices {
+final class AppServices: @unchecked Sendable {
     static let shared = AppServices()
+    private init() {}
 
-    let pipeline: RecordPipeline = {
+    private(set) lazy var pipeline: RecordPipeline = {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         // 构造失败属于致命环境问题（磁盘不可写），App 组合根选择 fatalError 语义由调用方兜底
         let store = try! LedgerStore(path: docs.appending(path: "yuzhang.sqlite").path)
@@ -26,8 +29,8 @@ enum AppServices {
 }
 
 struct QuickRecordIntent: AppIntent {
-    static var title: LocalizedStringResource = "记一笔"
-    static var description = IntentDescription("说一句话，直接记账（例：咖啡 35）")
+    static var title: LocalizedStringResource { "记一笔" }
+    static var description: IntentDescription { IntentDescription("说一句话，直接记账（例：咖啡 35）") }
 
     @Parameter(title: "内容", requestValueDialog: "想记哪一笔？")
     var content: String
@@ -43,7 +46,7 @@ struct YuzhangShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(
             intent: QuickRecordIntent(),
-            phrases: ["用语帐记一笔", "用\(.applicationName)记一笔"],
+            phrases: ["用\(.applicationName)记一笔", "\(.applicationName) 记一笔"],
             shortTitle: "记一笔",
             systemImageName: "mic.circle"
         )

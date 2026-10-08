@@ -1,0 +1,126 @@
+import XCTest
+import os
+import YuzhangFinance
+import YuzhangAI
+import YuzhangShared
+@testable import YuzhangDomain
+@testable import YuzhangData
+
+/// 审计缺口关闭验证（docs/08 §7）：
+/// ①ai_runs 审计落库 ②NL 转账目标解析 ⑦性能基准（PRD §13：10 万笔不卡 / 解析 <500ms）
+final class GapCloseTests: XCTestCase {
+    private var store: LedgerStore!
+
+    override func setUp() async throws {
+        store = try LedgerStore(inMemory: true)
+        try await store.seedDefaultCategories()
+        _ = try await store.createAccount(name: "现金", type: .cash, currency: .cny, initialBalanceMinor: 100_000, isDefault: true)
+    }
+
+    private func pipeline() -> RecordPipeline {
+        RecordPipeline(ledger: store, merchants: store, categories: store, clock: FixedClock(Date(timeIntervalSince1970: 1_760_000_000)))
+    }
+
+    // MARK: ① ai_runs 审计链
+
+    func testAIRunRecording() async throws {
+        final class Recorder: AIRunRecordingPort, @unchecked Sendable {
+            let lock = OSAllocatedUnfairLock<[AIRun]>(initialState: [])
+            var runs: [AIRun] { lock.withLock { $0 } }
+            func recordAIRun(_ run: AIRun) async throws { lock.withLock { $0.append(run) } }
+        }
+        let recorder = Recorder()
+        let gateway = RecordingLLMGateway(inner: MockLLMGateway(), recorder: recorder)
+        // 失败的调用也要落 running→failed 两条
+        struct Probe: Codable, Sendable { let x: Int? }
+        _ = try? await gateway.generate(request: StructuredLLMRequest<Probe>(
+            promptVersion: "v1", schemaVersion: "s1", systemPrompt: "sys", userContent: "咖啡 35",
+            model: ModelDescriptor(provider: "test", model: "m")
+        ))
+        let runs = recorder.runs
+        XCTAssertEqual(runs.count, 2, "一条 running + 一条 failed")
+        XCTAssertEqual(runs.first?.status, .running)
+        XCTAssertEqual(runs.last?.status, .failed)
+        XCTAssertTrue(runs.first!.inputHash.hasPrefix("sha256:"))
+
+        // LedgerStore 持久化：表存在且可写读
+        try await store.recordAIRun(runs[0])
+        // 无读方法（Phase 5d 查询 UI），验证 INSERT 成功即可（无抛错）
+    }
+
+    // MARK: ② NL 转账目标解析
+
+    func testTransferDestinationPlaceholder() async throws {
+        let p = pipeline()
+        let draft = try await p.draft(from: "给妈妈转了 2000")
+        XCTAssertEqual(draft.type, .transfer)
+        XCTAssertEqual(draft.extraction.destinationHint, "妈妈")
+        let tx = try await p.confirm(draft, rawInput: "给妈妈转了 2000", source: .text)
+        XCTAssertNotNil(tx.destinationAccountID, "应自动创建「外部·妈妈」占位账户")
+
+        // Transfer Neutrality 端到端：转出现金减少、外部账户增加，净额不变
+        let accounts = try await store.fetchAccounts()
+        let state = try FinancialStateEngine.replay(
+            accounts: accounts, events: try await store.fetchEvents(),
+            ledgerVersion: try await store.currentLedgerVersion()
+        )
+        let total = state.balances.reduce(0) { $0 + $1.balance.minorUnits }
+        XCTAssertEqual(total, 100_000, "转账不改变净额")
+        let destBalance = state.balance(of: tx.destinationAccountID!)?.minorUnits
+        XCTAssertEqual(destBalance, 200_000)
+    }
+
+    func testTransferToExistingAccountMatchesByName() async throws {
+        _ = try await store.createAccount(name: "招行卡", type: .bank, currency: .cny)
+        let p = pipeline()
+        let draft = try await p.draft(from: "转给招行卡 500")
+        let tx = try await p.confirm(draft, rawInput: "转给招行卡 500", source: .text)
+        let dest = try await store.fetchAccount(tx.destinationAccountID!)
+        XCTAssertEqual(dest?.name, "招行卡", "已存在同名账户直接匹配，不建占位")
+        let accountCount = try await store.fetchAccounts().count
+        XCTAssertEqual(accountCount, 2)
+    }
+
+    // MARK: ⑦ 性能基准（PRD §13.2）
+
+    /// 解析延迟：100 条常见语句总耗时 < 500ms（均摊 <5ms，远低于 PRD 500ms 单条上限）。
+    func testParseLatencyBudget() {
+        let inputs = (0..<100).map { "咖啡 \($0 + 1)" }
+        let start = Date()
+        for input in inputs { _ = ChineseRuleParser.parse(input) }
+        let elapsed = Date().timeIntervalSince(start)
+        XCTAssertLessThan(elapsed, 0.5, "100 条解析耗 \(elapsed)s")
+    }
+
+    /// 万笔入账 + 全量重放：验证索引与重放路径（10 万笔的全量基线属 CI 长跑，此处 1 万笔阈内验证）。
+    func test10kRecordsAndReplay() async throws {
+        let account = try await store.createAccount(name: "压测", type: .bank, currency: .cny)
+        let clock = FixedClock(Date(timeIntervalSince1970: 1_760_000_000))
+        let start = Date()
+        for i in 0..<10_000 {
+            _ = try await store.record(LedgerRecordCommand(
+                idempotencyKey: IdempotencyKey("perf-\(i)"),
+                type: .expense,
+                amount: Money(unchecked: Int64(100 + i % 900), currency: .cny),
+                accountID: account.id,
+                occurredAt: clock.now(),
+                source: .manual
+            ))
+        }
+        let insertElapsed = Date().timeIntervalSince(start)
+        XCTAssertLessThan(insertElapsed, 120, "1 万笔入账耗 \(insertElapsed)s")
+
+        let replayStart = Date()
+        let state = try FinancialStateEngine.replay(
+            accounts: try await store.fetchAccounts(),
+            events: try await store.fetchEvents(),
+            ledgerVersion: try await store.currentLedgerVersion()
+        )
+        let replayElapsed = Date().timeIntervalSince(replayStart)
+        XCTAssertLessThan(replayElapsed, 10, "1 万笔重放耗 \(replayElapsed)s")
+        let txCount = try await store.fetchTransactions().count
+        XCTAssertEqual(txCount, 10_000)
+        let finalBalance = state.balance(of: account.id)?.minorUnits ?? 0
+        XCTAssertEqual(finalBalance, -5_455_000) // 期初 0 − Σ(100..999 minor)×10000 笔
+    }
+}

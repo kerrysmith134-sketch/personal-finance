@@ -61,6 +61,15 @@ public actor LedgerStore {
         try db.rows("SELECT * FROM accounts ORDER BY created_at").map(Self.account(from:))
     }
 
+    /// LedgerPort：转账对方占位账户（同名单一账户）。
+    @discardableResult
+    public func ensureAccount(name: String, type: AccountType, currency: CurrencyCode) async throws -> Account {
+        if let existing = try await fetchAccounts().first(where: { $0.name == name }) {
+            return existing
+        }
+        return try await createAccount(name: name, type: type, currency: currency)
+    }
+
     // MARK: - Record（12 步事务契约）
 
     /// LedgerPort 协议要求的精确签名。
