@@ -61,6 +61,10 @@ let package = Package(
             name: "YuzhangDataTests",
             dependencies: ["YuzhangData", "YuzhangFinance", "YuzhangDomain", "YuzhangShared"]
         ),
+        .testTarget(
+            name: "YuzhangAITests",
+            dependencies: ["YuzhangAI", "YuzhangFinance", "YuzhangDomain"]
+        ),
     ],
     swiftLanguageModes: [.v6]
 )

@@ -71,7 +71,12 @@ public final class RecordPipeline: Sendable {
     /// 学习命中（已记住的商户→分类）在此直接应用。
     public func draft(from rawInput: String) async throws -> TransactionDraft {
         let parsed = ChineseRuleParser.parse(rawInput, config: parserConfig)
-        var extraction = parsed.extraction
+        return try await draft(fromResolved: parsed.extraction, rawInput: rawInput)
+    }
+
+    /// 接受上游（TransactionAgent 已做云端补全）的 Extraction，解析链从这里接管。
+    public func draft(fromResolved extraction: TransactionExtraction, rawInput: String) async throws -> TransactionDraft {
+        var extraction = extraction
         let reference = clock.now()
 
         var draft = TransactionDraft(extraction: extraction, type: extraction.type ?? .expense)

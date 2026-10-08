@@ -55,11 +55,12 @@ swift build && swift test   # 内核与数据层（macOS 可跑）
 - [x] **Phase 0** 规格蒸馏（docs/ 八件套）+ 7 Package 骨架 + CI
 - [x] **Phase 1** Ledger Truth 内核（12 步事务契约 / 幂等 / Replay / Transfer Neutrality）
 - [x] **Phase 2a** 中文 NL 解析管线（本地规则引擎 + DateResolver + RecordPipeline + 商户学习闭环 + FX 快照 + 33 条 Golden Cases）
-- [ ] **Phase 2b** 云端 LLM 补全（Gateway Provider 选型）+ 确认卡片 UI + Siri/锁屏小组件
-- [ ] **Phase 3** 财务智能（Personal Model / Ask 语帐 / Forecast / Goals / Safe-to-Spend 首页）
+- [x] **Phase 2b** TransactionAgent（规则引擎+云端补全合并）+ OpenAI 兼容 Provider（一套客户端通吃国产模型/OpenAI）+ FinancialAPI 门面 + SwiftUI 确认卡片/Home 视图
+- [x] **Phase 3a** 财务智能引擎（现金流/基线折算/贡献度/**Safe-to-Spend 唯一公式三档**/预测 P10-P90/目标进度）+ Ask 语帐 v0（先计算再解释）
+- [ ] **Phase 3b** AI Brief 解释层 + 每周摘要 + 订阅/周期检测 + Xcode App 工程
 - [ ] **Phase 4** 信任与产品化 → TestFlight
 - [ ] **Phase 5** Decision/Action/Chief-of-Staff v0 → 双区提审
 
 ```bash
-swift build && swift test   # 39 个测试全绿（含 33 条 Golden Cases）
+swift build && swift test   # 59 个测试全绿（含 33 条 Golden Cases）
 ```

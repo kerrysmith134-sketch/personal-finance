@@ -1,0 +1,254 @@
+import SwiftUI
+import YuzhangDomain
+import YuzhangFinance
+
+// 确认卡片 + 首页（docs/05 冻结 IA）。View 只渲染 ViewModelState，不写业务判断（INV-04）。
+// 右滑确认 / 左滑丢弃（PRD §9.2），点击展开修改面板默认聚焦金额。
+
+// MARK: - ViewModelState（Presentation Boundary）
+
+@Observable
+public final class RecordSession {
+    public enum Phase: Equatable {
+        case idle
+        case drafting
+        case pendingConfirmation
+        case recorded
+        case failed(String)
+    }
+
+    public private(set) var phase: Phase = .idle
+    public private(set) var draft: TransactionDraft?
+    public var editedAmountText: String = ""
+    public private(set) var lastInput: String = ""
+
+    public init() {}
+
+    @MainActor
+    public func beginDrafting(input: String) {
+        lastInput = input
+        phase = .drafting
+    }
+
+    public func showDraft(_ draft: TransactionDraft) {
+        self.draft = draft
+        if let amount = draft.resolvedAmount {
+            editedAmountText = String(format: "%.2f", Double(amount.minorUnits) / 100)
+        }
+        phase = .pendingConfirmation
+    }
+
+    public func markRecorded() {
+        phase = .recorded
+        draft = nil
+    }
+
+    public func fail(_ message: String) {
+        phase = .failed(message)
+    }
+
+    public func reset() {
+        phase = .idle
+        draft = nil
+    }
+}
+
+// MARK: - 确认卡片
+
+public struct ConfirmationCardView: View {
+    @Binding var session: RecordSession
+    let formatter: (Money) -> String
+    let onConfirm: () -> Void
+    let onDiscard: () -> Void
+
+    public init(
+        session: Binding<RecordSession>,
+        formatter: @escaping (Money) -> String,
+        onConfirm: @escaping () -> Void,
+        onDiscard: @escaping () -> Void
+    ) {
+        _session = session
+        self.formatter = formatter
+        self.onConfirm = onConfirm
+        self.onDiscard = onDiscard
+    }
+
+    public var body: some View {
+        if let draft = session.draft, session.phase == .pendingConfirmation {
+            card(for: draft)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
+    }
+
+    @ViewBuilder
+    private func card(for draft: TransactionDraft) -> some View {
+        VStack(alignment: .leading, spacing: YZSpacing.medium) {
+            HStack {
+                typeBadge(draft.type)
+                Spacer()
+                if draft.extraction.confidence.value >= 0.85 {
+                    Text("已记住")
+                        .font(YZTypography.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            if let merchant = draft.extraction.merchant {
+                Text(merchant).font(YZTypography.title)
+            }
+
+            TextField("金额", text: $session.editedAmountText)
+                .font(YZTypography.amount)
+                .monospacedDigit()
+                .modifier(AmountKeyboard())
+
+            HStack(spacing: YZSpacing.medium) {
+                if let category = draft.extraction.category {
+                    Label(category, systemImage: "tag")
+                }
+                if let account = draft.extraction.accountHint {
+                    Label(account, systemImage: "creditcard")
+                }
+                if let note = draft.extraction.note {
+                    Text(note).foregroundStyle(.secondary)
+                }
+            }
+            .font(YZTypography.caption)
+
+            HStack {
+                Button("丢弃", role: .destructive, action: onDiscard)
+                    .keyboardShortcut(.cancelAction)
+                Spacer()
+                Button("确认入账", action: onConfirm)
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(YZSpacing.large)
+        .background(.background.secondary, in: RoundedRectangle(cornerRadius: YZRadius.card))
+        .gesture(
+            DragGesture(minimumDistance: 30).onEnded { value in
+                // 右滑确认 / 左滑丢弃（PRD §9.2 冻结交互）
+                if value.translation.width > 60 {
+                    onConfirm()
+                } else if value.translation.width < -60 {
+                    onDiscard()
+                }
+            }
+        )
+    }
+
+    @ViewBuilder
+    private func typeBadge(_ type: TransactionType) -> some View {
+        let (text, symbol): (String, String) = switch type {
+        case .expense: ("支出", "arrow.up.circle")
+        case .income: ("收入", "arrow.down.circle")
+        case .transfer: ("转账", "arrow.left.arrow.right.circle")
+        case .refund: ("退款", "arrow.uturn.left.circle")
+        }
+        Label(text, systemImage: symbol).font(YZTypography.caption)
+    }
+}
+
+// MARK: - 记账输入区（Tell）
+
+public struct RecordInputView: View {
+    @Binding var session: RecordSession
+    @State private var input: String = ""
+    let onSubmit: (String) -> Void
+
+    public init(session: Binding<RecordSession>, onSubmit: @escaping (String) -> Void) {
+        _session = session
+        self.onSubmit = onSubmit
+    }
+
+    public var body: some View {
+        VStack(spacing: YZSpacing.medium) {
+            TextField("说一句，记笔账（例：咖啡 35）", text: $input, axis: .vertical)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit(submit)
+
+            HStack {
+                Spacer()
+                if session.phase == .drafting {
+                    ProgressView()
+                } else {
+                    Button("解析", action: submit)
+                        .buttonStyle(.borderedProminent)
+                        .disabled(input.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
+        }
+        .padding(.horizontal, YZSpacing.large)
+    }
+
+    private func submit() {
+        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        input = ""
+        onSubmit(text)
+    }
+}
+
+// MARK: - Home（State 首屏：Safe-to-Spend 第一卡）
+
+public struct SafeToSpendCard: View {
+    let state: HomeState
+
+    public init(state: HomeState) { self.state = state }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: YZSpacing.small) {
+            Text("可放心使用").font(YZTypography.caption).foregroundStyle(.secondary)
+            switch state.safeToSpend {
+            case .exact(let v):
+                Text(fmt(v)).font(YZTypography.amount).monospacedDigit()
+            case .approximate(let v):
+                Text("约 \(fmt(v))").font(YZTypography.amount).monospacedDigit()
+            case .unavailable:
+                Text("暂无法可靠估算").font(YZTypography.title).foregroundStyle(.secondary)
+            }
+            Text("本月已支出 \(fmt(state.monthSpentMinor)) · 收入 \(fmt(state.monthIncomeMinor))")
+                .font(YZTypography.caption)
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(YZSpacing.large)
+        .background(.background.secondary, in: RoundedRectangle(cornerRadius: YZRadius.card))
+        .padding(.horizontal, YZSpacing.large)
+    }
+
+    private func fmt(_ v: Int64) -> String {
+        String(format: "¥%.2f", Double(v) / 100)
+    }
+}
+
+// MARK: - 设计 tokens（Sprint 84：语义 token，不定义页面色；金融数字 monospacedDigit）
+
+public enum YZSpacing {
+    public static let small: CGFloat = 8
+    public static let medium: CGFloat = 12
+    public static let large: CGFloat = 16
+}
+
+public enum YZRadius {
+    public static let card: CGFloat = 16
+}
+
+public enum YZTypography {
+    public static let title: Font = .title3.weight(.semibold)
+    public static let caption: Font = .caption
+    /// 金融数字专用（防换行抖动 + 对齐）
+    public static let amount: Font = .system(size: 34, weight: .semibold, design: .rounded)
+}
+
+/// iOS 小数键盘；macOS 无此修饰符（跨平台编译）。
+struct AmountKeyboard: ViewModifier {
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        content.keyboardType(.decimalPad)
+        #else
+        content
+        #endif
+    }
+}

@@ -1,0 +1,276 @@
+import XCTest
+import YuzhangDomain
+@testable import YuzhangFinance
+
+// 财务智能引擎测试：所有数字必须来自确定性计算（Golden 语义，LLM 不参与）。
+
+final class IntelligenceTests: XCTestCase {
+    private let cny = CurrencyCode.cny
+    private var calendar: Calendar {
+        var c = Calendar(identifier: .gregorian)
+        c.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+        return c
+    }
+
+    /// 2026-10-20（月中）
+    private var reference: Date {
+        calendar.date(from: DateComponents(year: 2026, month: 10, day: 20, hour: 12))!
+    }
+
+    private func expense(_ yuan: Int64, day: Int, category: CategoryID? = nil) -> Transaction {
+        Transaction(
+            accountID: AccountID(),
+            type: .expense,
+            amount: Money(unchecked: yuan * 100, currency: cny),
+            occurredAt: calendar.date(from: DateComponents(year: 2026, month: 10, day: day, hour: 12))!,
+            categoryID: category,
+            source: .manual
+        )
+    }
+
+    /// 显式指定月份的支出（避免月份边界重叠污染夹具）。
+    private func expenseMonth(_ yuan: Int64, month: Int, day: Int, category: CategoryID? = nil) -> Transaction {
+        Transaction(
+            accountID: AccountID(),
+            type: .expense,
+            amount: Money(unchecked: yuan * 100, currency: cny),
+            occurredAt: calendar.date(from: DateComponents(year: 2026, month: month, day: day, hour: 12))!,
+            categoryID: category,
+            source: .manual
+        )
+    }
+
+    private func income(_ yuan: Int64, day: Int) -> Transaction {
+        Transaction(
+            accountID: AccountID(),
+            type: .income,
+            amount: Money(unchecked: yuan * 100, currency: cny),
+            occurredAt: calendar.date(from: DateComponents(year: 2026, month: 10, day: day, hour: 9))!,
+            source: .manual
+        )
+    }
+
+    // MARK: Cashflow
+
+    func testCashflowExcludesTransferAndNettsRefund() {
+        let cat = CategoryID()
+        let transactions = [
+            income(10_000, day: 1),
+            expense(2_000, day: 5, category: cat),
+            expense(500, day: 6, category: cat),
+            Transaction(
+                accountID: AccountID(), destinationAccountID: AccountID(),
+                type: .transfer, amount: Money(unchecked: 999 * 100, currency: cny),
+                occurredAt: reference, source: .manual
+            ),
+            Transaction(
+                accountID: AccountID(),
+                type: .refund, amount: Money(unchecked: 100 * 100, currency: cny),
+                occurredAt: reference, source: .manual
+            ),
+        ]
+        let period = DateInterval(start: calendar.date(from: DateComponents(year: 2026, month: 10, day: 1))!, duration: 30 * 86_400)
+        let flow = CashflowEngine.cashflow(transactions: transactions, period: period, currency: cny)
+        XCTAssertEqual(flow.incomeMinor, 1_000_000)
+        XCTAssertEqual(flow.expenseMinor, 2_400 * 100) // 2000 + 500 - 100 退款冲减
+        XCTAssertEqual(flow.netMinor, (10_000 - 2_400) * 100)
+    }
+
+    // MARK: Baseline + Contribution（period normalization）
+
+    func testBaselineComparisonNormalizesByDays() {
+        let now = reference
+        // 当前窗口：10-12 → 10-20（8 天，8×1250 元）；基线窗口：9-12 → 10-12（30 天，30×1000 元）
+        let current = DateInterval(start: now.addingTimeInterval(-8 * 86_400), duration: 8 * 86_400)
+        let baseline = DateInterval(start: now.addingTimeInterval(-38 * 86_400), duration: 30 * 86_400)
+        var transactions: [Transaction] = []
+        for day in 12...30 { transactions.append(expenseMonth(1_000, month: 9, day: day)) }
+        for day in 1...11 { transactions.append(expense(1_000, day: day)) }
+        for day in 12...19 { transactions.append(expense(1_250, day: day)) }
+
+        let comparison = SpendingEngine.compareWithBaseline(
+            transactions: transactions, current: current, baseline: baseline, currency: cny
+        )
+        XCTAssertNotNil(comparison)
+        // 当前 8 天日均 1,250 元，折算 30 天 = 37,500 vs 基线 30,000 → +25%
+        XCTAssertEqual(comparison?.currentMinor ?? 0, 10_000 * 100)
+        XCTAssertEqual(comparison?.normalizedCurrentMinor ?? 0, Int64((10_000.0 * 100) * 30.0 / 8.0))
+        let expectedPercent = Double((10_000 * 100 * 30) / 8 - 30_000 * 100) / (30_000.0 * 100) * 100
+        XCTAssertEqual(comparison?.deltaPercent ?? 0, expectedPercent, accuracy: 0.5)
+    }
+
+    func testBaselineInsufficientDataReturnsNil() {
+        let now = reference
+        let current = DateInterval(start: now.addingTimeInterval(-8 * 86_400), duration: 8 * 86_400)
+        let baseline = DateInterval(start: now.addingTimeInterval(-38 * 86_400), duration: 30 * 86_400)
+        // 基线区间没有数据 → 不下结论
+        let comparison = SpendingEngine.compareWithBaseline(
+            transactions: [expense(1_000, day: 15)], current: current, baseline: baseline, currency: cny
+        )
+        XCTAssertNil(comparison)
+    }
+
+    func testContributionShares() {
+        let dining = CategoryID()
+        let travel = CategoryID()
+        var transactions: [Transaction] = []
+        // 基线（9 月整月）：餐饮每天 100 元
+        for day in 1...28 { transactions.append(expenseMonth(100, month: 9, day: day, category: dining)) }
+        // 当前（10-12 → 10-19）：餐饮 8×100 + 旅行 400（旅行是唯一增量）
+        for day in 12...19 { transactions.append(expense(100, day: day, category: dining)) }
+        transactions.append(expense(400, day: 15, category: travel))
+
+        let current = DateInterval(start: reference.addingTimeInterval(-8 * 86_400), duration: 8 * 86_400)
+        let baseline = DateInterval(start: reference.addingTimeInterval(-38 * 86_400), duration: 30 * 86_400)
+        let categories = [
+            CategoryRecord(id: dining, name: "餐饮"),
+            CategoryRecord(id: travel, name: "旅行"),
+        ]
+        let slices = SpendingEngine.contribution(
+            transactions: transactions, categories: categories, current: current, baseline: baseline, currency: cny
+        )
+        // 餐饮当前 800 vs 基线 1,700 → 下降，不进贡献榜；旅行 +400 是唯一正贡献，占 100%
+        XCTAssertEqual(slices.count, 1)
+        XCTAssertEqual(slices.first?.categoryName, "旅行")
+        XCTAssertEqual(slices.first?.deltaMinor, 400 * 100)
+        XCTAssertEqual(slices.first?.sharePercent ?? 0, 100, accuracy: 0.1)
+    }
+
+    // MARK: Safe-to-Spend（唯一公式）
+
+    func testSafeToSpendExactWhenAllInputsPresent() {
+        let estimate = SafeToSpendEngine.compute(SafeToSpendInput(
+            availableCashMinor: 100_000,
+            reliableExpectedIncomeMinor: 50_000,
+            expectedObligationsMinor: 30_000,
+            requiredGoalContributionMinor: 10_000,
+            minimumCashBufferMinor: 20_000,
+            riskAdjustmentMinor: 5_000
+        ))
+        XCTAssertEqual(estimate, .exact(100_000 + 50_000 - 30_000 - 10_000 - 20_000 - 5_000))
+    }
+
+    func testSafeToSpendApproximateWhenPartial() {
+        let estimate = SafeToSpendEngine.compute(SafeToSpendInput(
+            availableCashMinor: 100_000,
+            minimumCashBufferMinor: 20_000
+        ))
+        XCTAssertEqual(estimate, .approximate(80_000))
+    }
+
+    func testSafeToSpendInsufficientWithoutCash() {
+        let estimate = SafeToSpendEngine.compute(SafeToSpendInput(
+            reliableExpectedIncomeMinor: 50_000,
+            minimumCashBufferMinor: 20_000
+        ))
+        XCTAssertEqual(estimate, .insufficientData)
+    }
+
+    // MARK: Forecast
+
+    func testForecastRunRate() {
+        var transactions: [Transaction] = []
+        // 20 笔各 1,000 元，全部落在 30 天回看窗口内（首笔距今 20 天 ≥ 7 天冷启动线）
+        for offset in 1...20 {
+            let date = reference.addingTimeInterval(Double(-offset) * 86_400)
+            transactions.append(Transaction(
+                accountID: AccountID(),
+                type: .expense,
+                amount: Money(unchecked: 100_000, currency: cny),
+                occurredAt: date,
+                source: .manual
+            ))
+        }
+        let forecast = ForecastEngine.expenseForecast(
+            transactions: transactions, reference: reference, lookbackDays: 30, days: 30, currency: cny
+        )
+        XCTAssertNotNil(forecast)
+        // p50 = 窗口总支出 × (30/30) = 20,000 元
+        XCTAssertEqual(forecast?.p50Minor ?? 0, 2_000_000, accuracy: 1)
+        XCTAssertLessThanOrEqual(forecast!.p10Minor, forecast!.p50Minor)
+        XCTAssertLessThanOrEqual(forecast!.p50Minor, forecast!.p90Minor)
+    }
+
+    func testForecastColdStartReturnsNil() {
+        // 唯一一笔在 2 天前 → 冷启动不出预测
+        let recent = Transaction(
+            accountID: AccountID(),
+            type: .expense,
+            amount: Money(unchecked: 10_000, currency: cny),
+            occurredAt: reference.addingTimeInterval(-2 * 86_400),
+            source: .manual
+        )
+        let forecast = ForecastEngine.expenseForecast(
+            transactions: [recent], reference: reference, currency: cny
+        )
+        XCTAssertNil(forecast)
+    }
+
+    // MARK: Goal
+
+    func testGoalOnTrackAndOffTrack() {
+        let start = calendar.date(from: DateComponents(year: 2026, month: 10, day: 1))!
+        let deadline = calendar.date(from: DateComponents(year: 2026, month: 12, day: 31))!
+        let goal = GoalDefinition(
+            name: "存 3 万", targetMinor: 3_000_000, currency: cny,
+            deadline: deadline, createdAt: start
+        )
+        // 19 天净存 19,000 → 日均 1000 元，月度 ~30,000 ≥ 需要的 ~16,000/月 → onTrack
+        var transactions: [Transaction] = [income(20_000, day: 1)]
+        transactions.append(expense(1_000, day: 5))
+        let onTrack = GoalEngine.progress(goal: goal, transactions: transactions, reference: reference)
+        XCTAssertEqual(onTrack.status, .onTrack)
+
+        // 净存仅 500 → offTrack
+        let offTrack = GoalEngine.progress(
+            goal: goal,
+            transactions: [income(1_500, day: 1), expense(1_000, day: 5)],
+            reference: reference
+        )
+        XCTAssertEqual(offTrack.status, .offTrack)
+    }
+
+    func testGoalInsufficientDuringColdStart() {
+        let start = reference.addingTimeInterval(-2 * 86_400)
+        let goal = GoalDefinition(
+            name: "新目标", targetMinor: 1_000_000, currency: cny,
+            deadline: reference.addingTimeInterval(90 * 86_400), createdAt: start
+        )
+        let progress = GoalEngine.progress(goal: goal, transactions: [], reference: reference)
+        XCTAssertEqual(progress.status, .insufficientData) // <7 天冷启动
+    }
+
+    // MARK: Ask 语帐 v0
+
+    func testAskWhySpendingMore() {
+        var transactions: [Transaction] = []
+        // 基线（AskEngine 口径：7月1日→10月1日，92 天）：每天 1,000 元
+        for day in 1...31 { transactions.append(expenseMonth(1_000, month: 7, day: day)) }
+        for day in 1...31 { transactions.append(expenseMonth(1_000, month: 8, day: day)) }
+        for day in 1...30 { transactions.append(expenseMonth(1_000, month: 9, day: day)) }
+        // 当前（10-12 → 10-19，8 天 × 4,000 元，日均 4,000 > 基线日均 1,000）
+        for day in 12...19 { transactions.append(expense(4_000, day: day)) }
+        let context = AskContext(transactions: transactions, categories: [], currency: cny, timeZone: TimeZone(identifier: "Asia/Shanghai")!)
+        let answer = AskEngine.answer("我这个月为什么花这么多？", context: context, reference: reference, calendar: calendar)
+        XCTAssertEqual(answer.intent, .whySpendingMore)
+        XCTAssertTrue(answer.headline.contains("高"), "headline: \(answer.headline)")
+        XCTAssertFalse(answer.calculations.isEmpty, "必须给出计算口径（INV-16）")
+        XCTAssertFalse(answer.caveats.isEmpty, "必须标注相关性≠因果")
+    }
+
+    func testAskHonestInsufficientData() {
+        let context = AskContext(transactions: [], categories: [], currency: cny, timeZone: TimeZone(identifier: "Asia/Shanghai")!)
+        let answer = AskEngine.answer("为什么花这么多", context: context, reference: reference, calendar: calendar)
+        XCTAssertTrue(answer.headline.contains("无法可靠") || answer.headline.contains("数据"))
+    }
+
+    func testAskRouteAndSummary() {
+        XCTAssertEqual(AskEngine.route("我这个月花了多少"), .howMuchSpent)
+        XCTAssertEqual(AskEngine.route("收入多少"), .howMuchIncome)
+        var transactions: [Transaction] = [income(5_000, day: 1), expense(1_200, day: 3)]
+        let context = AskContext(transactions: transactions, categories: [], currency: cny, timeZone: TimeZone(identifier: "Asia/Shanghai")!)
+        let answer = AskEngine.answer("本月结余多少", context: context, reference: reference, calendar: calendar)
+        XCTAssertEqual(answer.intent, .netFlow)
+        XCTAssertEqual(answer.keyMetrics.first?.valueMinor, (5_000 - 1_200) * 100)
+    }
+}
