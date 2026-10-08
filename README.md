@@ -1,0 +1,57 @@
+# 语帐 Yuzhang
+
+**个人 AI Financial OS** —— 以记账为入口，逐步理解个人财务状态、行为、目标和决策。
+
+> 说一句话，账就记好了。用得越久，语帐越懂你的钱。
+
+本仓库是「语帐 Financial OS v1.0 — Architecture Frozen」的实现工程。
+冻结规格来源：2.7MB 产品共创记录（`PRD与AI产品评估.md`，约 97 个 Sprint），
+蒸馏后的可执行规格见 [docs/](docs/)。**规格冲突时以 docs/（蒸馏自最终冻结版）为准。**
+
+## 文档
+
+| 文档 | 内容 |
+|---|---|
+| [00-evaluation](docs/00-evaluation.md) | 项目评估报告（本仓库的起点依据） |
+| [01-architecture](docs/01-architecture.md) | 冻结架构：9 层、5 Agent、Kernel/Runtime、20 条架构不变量 |
+| [02-domain-ledger](docs/02-domain-ledger.md) | Domain 类型规则与 Ledger 写入契约 |
+| [03-database](docs/03-database.md) | SQLite Schema（迁移 001）与事务边界 |
+| [04-ai-pipeline](docs/04-ai-pipeline.md) | LLM Gateway / 工具清单 / Context Compiler / Prompt 规范 |
+| [05-product](docs/05-product.md) | 4 Tab IA、三条 Golden Path、Safe-to-Spend 唯一公式 |
+| [06-testing](docs/06-testing.md) | Golden Case 体系、Property Tests、Release Gates |
+| [07-compliance](docs/07-compliance.md) | 中国区 + 全球合规清单、商标 M0、定价待办 |
+
+## 工程结构（冻结）
+
+```
+YuzhangDomain   纯领域语言。禁 SwiftUI/SQLite/Network/LLM
+YuzhangFinance  确定性金融内核：Ledger/World/State/引擎
+YuzhangAI       Agent、Runtime、Tools、LLM Gateway、Prompts
+YuzhangTrust    横切信任面：Policy/Authorization/Evidence/Audit
+YuzhangData     GRDB/SQLite 实现，Repository 依赖倒置
+YuzhangProduct  SwiftUI：Home / Ledger / Ask / Me（四 Tab，不加第五个）
+YuzhangShared   基础工具（日志、时间、Hash）
+```
+
+依赖方向（INV-20，禁止反向）：
+
+```
+Product → AI → Finance → Domain
+                    Data → Domain（经 Protocol 依赖倒置）
+             Trust（横切）
+```
+
+核心纪律：**Ledger 是唯一金融事实源；LLM 不产生金融真值、不算钱、不写账；先 Truth 后 AI。**
+
+## 开发
+
+```bash
+swift build && swift test   # 内核与数据层（macOS 可跑）
+# iOS App target 使用 Xcode 打开（后续添加）
+```
+
+## 里程碑
+
+Phase 0 规格蒸馏与奠基 → Phase 1 Ledger Truth → Phase 2 自然语言记账闭环
+→ Phase 3 财务智能 → Phase 4 信任与产品化（TestFlight）→ Phase 5 决策/主动性 + 双区提审。
+详见 [docs/00-evaluation.md](docs/00-evaluation.md) 的开发计划节。

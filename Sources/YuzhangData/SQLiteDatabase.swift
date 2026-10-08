@@ -1,0 +1,149 @@
+import Foundation
+import SQLite3
+import YuzhangShared
+
+// 系统 SQLite3 最小封装（零外部依赖，保证构建可复现；GRDB 可后续替换，接口不变）。
+// PRAGMA 冻结（docs/03 §1）：WAL + synchronous=FULL + foreign_keys=ON + busy_timeout=5000。
+// 非 Sendable：仅限所属 actor（LedgerStore）内使用。
+
+final class SQLiteDatabase: @unchecked Sendable {
+    private var handle: OpaquePointer?
+    private let path: String
+
+    
+
+    init(path: String) throws {
+        self.path = path
+        var db: OpaquePointer?
+        let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
+        guard sqlite3_open_v2(path, &db, flags, nil) == SQLITE_OK else {
+            defer { sqlite3_close(db) }
+            throw DatabaseError.openFailed(path)
+        }
+        handle = db
+        try execute("PRAGMA journal_mode=WAL")
+        try execute("PRAGMA synchronous=FULL")
+        try execute("PRAGMA foreign_keys=ON")
+        try execute("PRAGMA busy_timeout=5000")
+    }
+
+    deinit {
+        if let handle { sqlite3_close(handle) }
+    }
+
+    func execute(_ sql: String) throws {
+        var errorMessage: UnsafeMutablePointer<CChar>?
+        guard sqlite3_exec(handle, sql, nil, nil, &errorMessage) == SQLITE_OK else {
+            let message = errorMessage.map { String(cString: $0) } ?? "unknown"
+            sqlite3_free(errorMessage)
+            throw DatabaseError.executionFailed(sql: sql, message: message)
+        }
+    }
+
+    /// 返回查询结果的第一行（若有多列，按列名取值）。
+    func queryRow(_ sql: String) throws -> [String: SQLiteValue]? {
+        let statement = try prepare(sql)
+        defer { sqlite3_finalize(statement) }
+        guard sqlite3_step(statement) == SQLITE_ROW else { return nil }
+        var row: [String: SQLiteValue] = [:]
+        let count = sqlite3_column_count(statement)
+        for i in 0..<count {
+            let name = String(cString: sqlite3_column_name(statement, i))
+            switch sqlite3_column_type(statement, i) {
+            case SQLITE_INTEGER:
+                row[name] = .int(sqlite3_column_int64(statement, i))
+            case SQLITE_TEXT:
+                row[name] = .text(String(cString: sqlite3_column_text(statement, i)))
+            case SQLITE_NULL:
+                row[name] = .null
+            default:
+                row[name] = .null
+            }
+        }
+        return row
+    }
+
+    func scalarInt(_ sql: String, column: String = "v") throws -> Int64? {
+        try queryRow(sql)?[column].flatMap { if case let .int(i) = $0 { return i } else { return nil } }
+    }
+
+    func run(_ sql: String, _ binds: [SQLiteValue] = []) throws {
+        let statement = try prepare(sql)
+        defer { sqlite3_finalize(statement) }
+        for (index, value) in binds.enumerated() {
+            let i = Int32(index + 1)
+            switch value {
+            case let .int(v): sqlite3_bind_int64(statement, i, v)
+            case let .text(v): sqlite3_bind_text(statement, i, v, -1, SQLITE_TRANSIENT)
+            case .null: sqlite3_bind_null(statement, i)
+            }
+        }
+        let result = sqlite3_step(statement)
+        guard result == SQLITE_DONE || result == SQLITE_ROW else {
+            throw DatabaseError.executionFailed(sql: sql, message: lastErrorMessage())
+        }
+    }
+
+    func rows(_ sql: String, _ binds: [SQLiteValue] = []) throws -> [[String: SQLiteValue]] {
+        let statement = try prepare(sql)
+        defer { sqlite3_finalize(statement) }
+        for (index, value) in binds.enumerated() {
+            let i = Int32(index + 1)
+            switch value {
+            case let .int(v): sqlite3_bind_int64(statement, i, v)
+            case let .text(v): sqlite3_bind_text(statement, i, v, -1, SQLITE_TRANSIENT)
+            case .null: sqlite3_bind_null(statement, i)
+            }
+        }
+        var result: [[String: SQLiteValue]] = []
+        while sqlite3_step(statement) == SQLITE_ROW {
+            var row: [String: SQLiteValue] = [:]
+            let count = sqlite3_column_count(statement)
+            for i in 0..<count {
+                let name = String(cString: sqlite3_column_name(statement, i))
+                switch sqlite3_column_type(statement, i) {
+                case SQLITE_INTEGER: row[name] = .int(sqlite3_column_int64(statement, i))
+                case SQLITE_TEXT: row[name] = .text(String(cString: sqlite3_column_text(statement, i)))
+                default: row[name] = .null
+                }
+            }
+            result.append(row)
+        }
+        return result
+    }
+
+    private func prepare(_ sql: String) throws -> OpaquePointer {
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &statement, nil) == SQLITE_OK else {
+            throw DatabaseError.executionFailed(sql: sql, message: lastErrorMessage())
+        }
+        return statement!
+    }
+
+    private func lastErrorMessage() -> String {
+        String(cString: sqlite3_errmsg(handle))
+    }
+}
+
+enum DatabaseError: Error, Equatable {
+    case openFailed(String)
+    case executionFailed(sql: String, message: String)
+}
+
+enum SQLiteValue: Equatable {
+    case int(Int64)
+    case text(String)
+    case null
+
+    var text: String? {
+        if case let .text(t) = self { return t }
+        return nil
+    }
+
+    var int: Int64? {
+        if case let .int(i) = self { return i }
+        return nil
+    }
+}
+
+private let SQLITE_TRANSIENT = unsafeBitCast(OpaquePointer(bitPattern: -1), to: sqlite3_destructor_type.self)

@@ -1,0 +1,146 @@
+import Foundation
+
+// L1 Economic World（docs/01 §2）：这笔钱在经济上到底发生了什么。
+// Transaction → EconomicEvent → EconomicEffects → Account Effects。
+// 例：信用卡消费 $100 = Expense + Liability +100，而不是 Cash -100。
+
+public enum EconomicEventType: String, Codable, Sendable, CaseIterable {
+    case expense
+    case income
+    case transfer
+    case refund
+    case adjustment
+}
+
+public enum EffectDirection: String, Codable, Sendable, CaseIterable {
+    case increase
+    case decrease
+}
+
+public struct EconomicEffect: Hashable, Codable, Sendable {
+    public let id: EconomicEffectID
+    public let accountID: AccountID
+    public let direction: EffectDirection
+    public let amount: Money
+
+    public init(
+        id: EconomicEffectID = EconomicEffectID(),
+        accountID: AccountID,
+        direction: EffectDirection,
+        amount: Money
+    ) {
+        self.id = id
+        self.accountID = accountID
+        self.direction = direction
+        self.amount = amount
+    }
+}
+
+public struct EconomicEvent: Hashable, Codable, Sendable {
+    public let id: EconomicEventID
+    public let transactionID: TransactionID
+    public let type: EconomicEventType
+    public let effects: [EconomicEffect]
+    public let occurredAt: Date
+
+    public init(
+        id: EconomicEventID = EconomicEventID(),
+        transactionID: TransactionID,
+        type: EconomicEventType,
+        effects: [EconomicEffect],
+        occurredAt: Date
+    ) {
+        self.id = id
+        self.transactionID = transactionID
+        self.type = type
+        self.effects = effects
+        self.occurredAt = occurredAt
+    }
+}
+
+// 三层记账边界（docs/02 §3）：Raw Input → Extraction → Draft → Transaction。
+// Extraction/Draft 属于 inference，只有 Transaction 属于 Truth。
+
+public struct FieldConfidence: Hashable, Codable, Sendable {
+    /// 0...1，只用于推断元数据，绝不参与权限判断（INV-07：Confidence ≠ Permission）。
+    public let value: Double
+
+    public init(_ value: Double) { self.value = max(0, min(1, value)) }
+}
+
+public struct MoneyCandidate: Hashable, Codable, Sendable {
+    public let minorUnits: Int64
+    public let currency: CurrencyCode?
+    public let confidence: FieldConfidence
+
+    public init(minorUnits: Int64, currency: CurrencyCode?, confidence: FieldConfidence) {
+        self.minorUnits = minorUnits
+        self.currency = currency
+        self.confidence = confidence
+    }
+}
+
+/// AI/LLM 的语义抽取输出。日期只保留 dateExpression 原始语义（「昨天晚上」），
+/// 由确定性 DateResolver 解析 —— 时间必须可 Replay（INV-17）。
+public struct TransactionExtraction: Hashable, Codable, Sendable {
+    public var amount: MoneyCandidate?
+    public var dateExpression: String?
+    public var merchant: String?
+    public var category: String?
+    public var accountHint: String?
+    public var type: TransactionType?
+    public var note: String?
+    public var confidence: FieldConfidence
+
+    public init(
+        amount: MoneyCandidate? = nil,
+        dateExpression: String? = nil,
+        merchant: String? = nil,
+        category: String? = nil,
+        accountHint: String? = nil,
+        type: TransactionType? = nil,
+        note: String? = nil,
+        confidence: FieldConfidence = FieldConfidence(0)
+    ) {
+        self.amount = amount
+        self.dateExpression = dateExpression
+        self.merchant = merchant
+        self.category = category
+        self.accountHint = accountHint
+        self.type = type
+        self.note = note
+        self.confidence = confidence
+    }
+}
+
+/// Resolver 解析完成、等待确认的中间态。Draft ≠ Transaction。
+public struct TransactionDraft: Hashable, Codable, Sendable {
+    public let extraction: TransactionExtraction
+    public var resolvedAmount: Money?
+    public var resolvedDate: Date?
+    public var resolvedAccountID: AccountID?
+    public var resolvedDestinationAccountID: AccountID?
+    public var resolvedCategoryID: CategoryID?
+    public var resolvedMerchantID: MerchantID?
+    public var type: TransactionType
+
+    public init(
+        extraction: TransactionExtraction = TransactionExtraction(),
+        resolvedAmount: Money? = nil,
+        resolvedDate: Date? = nil,
+        resolvedAccountID: AccountID? = nil,
+        resolvedDestinationAccountID: AccountID? = nil,
+        resolvedCategoryID: CategoryID? = nil,
+        resolvedMerchantID: MerchantID? = nil,
+        type: TransactionType = .expense
+    ) {
+        self.extraction = extraction
+        self.resolvedAmount = resolvedAmount
+        self.resolvedDate = resolvedDate
+        self.resolvedAccountID = resolvedAccountID
+        self.resolvedDestinationAccountID = resolvedDestinationAccountID
+        self.resolvedCategoryID = resolvedCategoryID
+        self.resolvedMerchantID = resolvedMerchantID
+        self.type = type
+    }
+}

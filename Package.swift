@@ -1,0 +1,65 @@
+// swift-tools-version: 6.1
+import PackageDescription
+
+// 语帐 Financial OS v1.0 — 依赖方向冻结（docs/01 §2、docs/00 §6）：
+//   Product → AI → Finance → Domain；Data → Domain（经 Protocol 依赖倒置）；Trust 横切。
+// Domain 禁止依赖 SwiftUI/SQLite/Network/LLM。
+let package = Package(
+    name: "Yuzhang",
+    platforms: [
+        .iOS(.v18),
+        .macOS(.v15),
+    ],
+    products: [
+        .library(name: "YuzhangDomain", targets: ["YuzhangDomain"]),
+        .library(name: "YuzhangFinance", targets: ["YuzhangFinance"]),
+        .library(name: "YuzhangAI", targets: ["YuzhangAI"]),
+        .library(name: "YuzhangTrust", targets: ["YuzhangTrust"]),
+        .library(name: "YuzhangData", targets: ["YuzhangData"]),
+        .library(name: "YuzhangProduct", targets: ["YuzhangProduct"]),
+        .library(name: "YuzhangShared", targets: ["YuzhangShared"]),
+    ],
+    targets: [
+        .target(name: "YuzhangShared"),
+        .target(name: "YuzhangDomain"),
+        .target(
+            name: "YuzhangFinance",
+            dependencies: ["YuzhangDomain", "YuzhangShared"]
+        ),
+        .target(
+            name: "YuzhangTrust",
+            dependencies: ["YuzhangDomain", "YuzhangShared"]
+        ),
+        .target(
+            name: "YuzhangAI",
+            dependencies: ["YuzhangDomain", "YuzhangFinance", "YuzhangTrust", "YuzhangShared"]
+        ),
+        .target(
+            name: "YuzhangData",
+            dependencies: ["YuzhangDomain", "YuzhangShared"]
+        ),
+        .target(
+            name: "YuzhangProduct",
+            dependencies: [
+                "YuzhangDomain",
+                "YuzhangFinance",
+                "YuzhangAI",
+                "YuzhangTrust",
+                "YuzhangShared",
+            ]
+        ),
+        .testTarget(
+            name: "YuzhangDomainTests",
+            dependencies: ["YuzhangDomain"]
+        ),
+        .testTarget(
+            name: "YuzhangFinanceTests",
+            dependencies: ["YuzhangFinance", "YuzhangDomain"]
+        ),
+        .testTarget(
+            name: "YuzhangDataTests",
+            dependencies: ["YuzhangData", "YuzhangFinance", "YuzhangDomain"]
+        ),
+    ],
+    swiftLanguageModes: [.v6]
+)

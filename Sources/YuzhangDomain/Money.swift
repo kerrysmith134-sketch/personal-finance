@@ -1,0 +1,79 @@
+import Foundation
+
+// CurrencyCode（docs/02 §2）：ISO 4217 三位大写字母。
+public struct CurrencyCode: Hashable, Codable, Sendable, RawRepresentable, CustomStringConvertible {
+    public let rawValue: String
+
+    public init?(rawValue: String) {
+        let code = rawValue.uppercased()
+        guard code.count == 3, code.allSatisfy({ $0.isLetter && $0.isASCII }) else { return nil }
+        self.rawValue = code
+    }
+
+    public init(unchecked rawValue: String) { self.rawValue = rawValue }
+
+    public static let cny = CurrencyCode(unchecked: "CNY")
+    public static let usd = CurrencyCode(unchecked: "USD")
+    public static let jpy = CurrencyCode(unchecked: "JPY")
+    public static let eur = CurrencyCode(unchecked: "EUR")
+
+    public var description: String { rawValue }
+}
+
+// Money（INV-01 真值语义）：minorUnits 恒正，方向由 TransactionType/EconomicEffect 决定。
+// 绝对禁止 Double/Float 参与金融真值计算（docs/02 §2）。
+public struct Money: Hashable, Codable, Sendable, CustomStringConvertible {
+    public let minorUnits: Int64
+    public let currency: CurrencyCode
+
+    public init?(minorUnits: Int64, currency: CurrencyCode) {
+        guard minorUnits >= 0 else { return nil }
+        self.minorUnits = minorUnits
+        self.currency = currency
+    }
+
+    public init(unchecked minorUnits: Int64, currency: CurrencyCode) {
+        self.minorUnits = minorUnits
+        self.currency = currency
+    }
+
+    public var description: String { "\(minorUnits) \(currency.rawValue)" }
+}
+
+public enum MoneyError: Error, Equatable, Sendable {
+    case currencyMismatch(CurrencyCode, CurrencyCode)
+    case negativeAmount
+}
+
+// 币种相同才可加减；跨币种必须显式走 FX（Phase 3）。
+public enum MoneyCalculator {
+    public static func add(_ lhs: Money, _ rhs: Money) throws -> Money {
+        guard lhs.currency == rhs.currency else {
+            throw MoneyError.currencyMismatch(lhs.currency, rhs.currency)
+        }
+        let (sum, overflow) = lhs.minorUnits.addingReportingOverflow(rhs.minorUnits)
+        if overflow { throw MoneyError.negativeAmount }
+        return Money(unchecked: sum, currency: lhs.currency)
+    }
+
+    public static func subtract(_ lhs: Money, _ rhs: Money) throws -> Money {
+        guard lhs.currency == rhs.currency else {
+            throw MoneyError.currencyMismatch(lhs.currency, rhs.currency)
+        }
+        guard lhs.minorUnits >= rhs.minorUnits else { throw MoneyError.negativeAmount }
+        return Money(unchecked: lhs.minorUnits - rhs.minorUnits, currency: lhs.currency)
+    }
+}
+
+// 余额/净额可以带符号（透支），与恒正的 Money 区分。
+public struct SignedAmount: Hashable, Codable, Sendable, CustomStringConvertible {
+    public let minorUnits: Int64
+    public let currency: CurrencyCode
+
+    public init(minorUnits: Int64, currency: CurrencyCode) {
+        self.minorUnits = minorUnits
+        self.currency = currency
+    }
+
+    public var description: String { "\(minorUnits) \(currency.rawValue)" }
+}

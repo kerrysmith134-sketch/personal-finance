@@ -1,0 +1,100 @@
+import Foundation
+import YuzhangDomain
+
+// FinancialState（L2）：永远是 Ledger 的派生数据（INV-05），禁止手工修改。
+// 核心 Property：FinancialState(replay(Ledger)) == IncrementalState。
+
+public struct AccountBalance: Hashable, Codable, Sendable {
+    public let accountID: AccountID
+    public let balance: SignedAmount
+    public let ledgerVersion: Int64
+
+    public init(accountID: AccountID, balance: SignedAmount, ledgerVersion: Int64) {
+        self.accountID = accountID
+        self.balance = balance
+        self.ledgerVersion = ledgerVersion
+    }
+}
+
+public struct FinancialState: Hashable, Codable, Sendable {
+    public let ledgerVersion: Int64
+    public let balances: [AccountBalance]
+
+    public init(ledgerVersion: Int64, balances: [AccountBalance]) {
+        self.ledgerVersion = ledgerVersion
+        self.balances = balances
+    }
+
+    public func balance(of accountID: AccountID) -> SignedAmount? {
+        balances.first { $0.accountID == accountID }?.balance
+    }
+}
+
+public enum FinancialStateError: Error, Equatable, Sendable {
+    case unknownAccount(AccountID)
+    case currencyMismatch(account: CurrencyCode, effect: CurrencyCode)
+}
+
+public enum FinancialStateEngine {
+    /// 初始状态：各账户期初余额。
+    public static func initialState(
+        accounts: [Account],
+        ledgerVersion: Int64
+    ) -> FinancialState {
+        FinancialState(
+            ledgerVersion: ledgerVersion,
+            balances: accounts.map {
+                AccountBalance(
+                    accountID: $0.id,
+                    balance: SignedAmount(minorUnits: $0.initialBalanceMinor, currency: $0.currency),
+                    ledgerVersion: ledgerVersion
+                )
+            }
+        )
+    }
+
+    /// 增量应用一个经济事件。
+    public static func apply(
+        _ state: FinancialState,
+        event: EconomicEvent,
+        accountsByID: [AccountID: Account]
+    ) throws -> FinancialState {
+        var balances = Dictionary(uniqueKeysWithValues: state.balances.map { ($0.accountID, $0) })
+
+        for effect in event.effects {
+            guard let account = accountsByID[effect.accountID] else {
+                throw FinancialStateError.unknownAccount(effect.accountID)
+            }
+            guard effect.amount.currency == account.currency else {
+                throw FinancialStateError.currencyMismatch(
+                    account: account.currency,
+                    effect: effect.amount.currency
+                )
+            }
+            let existing = balances[effect.accountID]?.balance
+                ?? SignedAmount(minorUnits: account.initialBalanceMinor, currency: account.currency)
+            let delta = effect.direction == .increase ? effect.amount.minorUnits : -effect.amount.minorUnits
+            balances[effect.accountID] = AccountBalance(
+                accountID: effect.accountID,
+                balance: SignedAmount(minorUnits: existing.minorUnits + delta, currency: existing.currency),
+                ledgerVersion: state.ledgerVersion
+            )
+        }
+
+        return FinancialState(ledgerVersion: state.ledgerVersion, balances: Array(balances.values))
+    }
+
+    /// 全量重放：从期初余额开始按事件顺序重算全部状态。
+    public static func replay(
+        accounts: [Account],
+        events: [EconomicEvent],
+        ledgerVersion: Int64
+    ) throws -> FinancialState {
+        let accountsByID = Dictionary(uniqueKeysWithValues: accounts.map { ($0.id, $0) })
+        var state = initialState(accounts: accounts, ledgerVersion: 0)
+        for event in events.sorted(by: { $0.occurredAt < $1.occurredAt }) {
+            state = try apply(state, event: event, accountsByID: accountsByID)
+        }
+        return FinancialState(ledgerVersion: ledgerVersion, balances: state.balances)
+    }
+}

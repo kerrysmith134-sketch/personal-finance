@@ -1,0 +1,106 @@
+import Foundation
+
+// Ledger 写入契约（docs/02 §6）：TransactionService 是唯一 Ledger Write Gateway。
+// 访问链固定：Agent → Tool → Service → Repository → SQLite。
+// LLM → Repository 是最严重违例（INV-02/03）。
+
+public struct IdempotencyKey: Hashable, Codable, Sendable, CustomStringConvertible {
+    public let rawValue: String
+    public init(_ rawValue: String) { self.rawValue = rawValue }
+    public var description: String { rawValue }
+}
+
+public struct PrincipalID: Hashable, Codable, Sendable, CustomStringConvertible {
+    public let rawValue: String
+    public init(_ rawValue: String) { self.rawValue = rawValue }
+    public var description: String { rawValue }
+}
+
+public enum LedgerError: Error, Equatable, Sendable {
+    case accountNotFound(AccountID)
+    case accountArchived(AccountID)
+    case invalidAmount
+    case currencyMismatchWithAccount(expected: CurrencyCode, actual: CurrencyCode)
+    case transferRequiresDestination
+    case transferSourceEqualsDestination
+    case idempotencyConflict(existingTransactionID: TransactionID)
+}
+
+/// 入账命令：确认卡片「右滑确认」最终编译成它。
+public struct LedgerRecordCommand: Sendable {
+    public let id: TransactionID
+    public let idempotencyKey: IdempotencyKey
+    public let principal: PrincipalID
+    public let type: TransactionType
+    public let amount: Money
+    public let accountID: AccountID
+    public let destinationAccountID: AccountID?
+    public let occurredAt: Date
+    public let merchantID: MerchantID?
+    public let categoryID: CategoryID?
+    public let note: String?
+    public let source: TransactionSource
+
+    public init(
+        id: TransactionID = TransactionID(),
+        idempotencyKey: IdempotencyKey,
+        principal: PrincipalID = PrincipalID("user"),
+        type: TransactionType,
+        amount: Money,
+        accountID: AccountID,
+        destinationAccountID: AccountID? = nil,
+        occurredAt: Date,
+        merchantID: MerchantID? = nil,
+        categoryID: CategoryID? = nil,
+        note: String? = nil,
+        source: TransactionSource
+    ) {
+        self.id = id
+        self.idempotencyKey = idempotencyKey
+        self.principal = principal
+        self.type = type
+        self.amount = amount
+        self.accountID = accountID
+        self.destinationAccountID = destinationAccountID
+        self.occurredAt = occurredAt
+        self.merchantID = merchantID
+        self.categoryID = categoryID
+        self.note = note
+        self.source = source
+    }
+}
+
+/// 审计事件：不是 debug log，长期可审计（docs/03 §3）。
+public struct AuditEvent: Hashable, Codable, Sendable {
+    public enum ActorType: String, Codable, Sendable { case user, system, agent, llm }
+    public enum ActionType: String, Codable, Sendable { case recordTransaction, createAccount, reverseTransaction }
+
+    public let id: UUID
+    public let actorType: ActorType
+    public let actorID: String?
+    public let actionType: ActionType
+    public let targetType: String
+    public let targetID: String?
+    public let result: String
+    public let createdAt: Date
+
+    public init(
+        id: UUID = UUID(),
+        actorType: ActorType,
+        actorID: String?,
+        actionType: ActionType,
+        targetType: String,
+        targetID: String?,
+        result: String,
+        createdAt: Date = Date()
+    ) {
+        self.id = id
+        self.actorType = actorType
+        self.actorID = actorID
+        self.actionType = actionType
+        self.targetType = targetType
+        self.targetID = targetID
+        self.result = result
+        self.createdAt = createdAt
+    }
+}

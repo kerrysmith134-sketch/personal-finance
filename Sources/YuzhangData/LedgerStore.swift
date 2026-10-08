@@ -1,0 +1,317 @@
+import Foundation
+import YuzhangDomain
+import YuzhangShared
+
+// LedgerStore：L0 Ledger Kernel 的存储实现（actor 串行化，docs/02 §9）。
+// record() 实现冻结的 12 步事务契约（docs/02 §6），BEGIN IMMEDIATE 包裹，
+// 任何一步失败 ROLLBACK；幂等由 transaction_operations.idempotency_key UNIQUE 兜底。
+
+public actor LedgerStore {
+    private let db: SQLiteDatabase
+
+    public init(path: String) throws {
+        db = try SQLiteDatabase(path: path)
+        try Migrations.apply(to: db)
+    }
+
+    public init(inMemory: Bool = true) throws {
+        db = try SQLiteDatabase(path: ":memory:")
+        try Migrations.apply(to: db)
+    }
+
+    // MARK: - Accounts
+
+    public func createAccount(
+        name: String,
+        type: AccountType,
+        currency: CurrencyCode,
+        initialBalanceMinor: Int64 = 0,
+        isDefault: Bool = false,
+        clock: YuzhangClock = SystemClock()
+    ) async throws -> Account {
+        let account = Account(
+            name: name,
+            type: type,
+            currency: currency,
+            initialBalanceMinor: initialBalanceMinor,
+            isDefault: isDefault,
+            createdAt: clock.now(),
+            updatedAt: clock.now()
+        )
+        let now = ISO8601.string(from: account.createdAt)
+        try db.run(
+            "INSERT INTO accounts (id,name,type,currency_code,initial_balance_minor,is_default,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
+            [
+                .text(account.id.rawValue.uuidString), .text(name), .text(type.rawValue),
+                .text(currency.rawValue), .int(initialBalanceMinor), .int(isDefault ? 1 : 0),
+                .text(account.status.rawValue), .text(now), .text(now),
+            ]
+        )
+        try insertAudit(.init(actorType: .user, actorID: nil, actionType: .createAccount, targetType: "account", targetID: account.id.rawValue.uuidString, result: "ok", createdAt: clock.now()))
+        return account
+    }
+
+    public func fetchAccount(_ id: AccountID) async throws -> Account? {
+        let rows = try db.rows("SELECT * FROM accounts WHERE id = ?", [.text(id.rawValue.uuidString)])
+        return rows.first.map(Self.account(from:))
+    }
+
+    public func fetchAccounts() async throws -> [Account] {
+        try db.rows("SELECT * FROM accounts ORDER BY created_at").map(Self.account(from:))
+    }
+
+    // MARK: - Record（12 步事务契约）
+
+    @discardableResult
+    public func record(_ command: LedgerRecordCommand, clock: YuzhangClock = SystemClock()) async throws -> Transaction {
+        try db.execute("BEGIN IMMEDIATE")
+        do {
+            // 1. Idempotency check（返回第一次结果）
+            if let existing = try existingTransaction(for: command.idempotencyKey) {
+                try db.execute("ROLLBACK")
+                return existing
+            }
+            // 4-6. 校验账户 / 金额 / 币种（授权在 P0 由服务端 principal 占位，Phase 5 接 Permission 表）
+            guard let account = try fetchAccountLocked(command.accountID) else {
+                throw LedgerError.accountNotFound(command.accountID)
+            }
+            guard account.status == .active else { throw LedgerError.accountArchived(account.id) }
+            var destination: Account?
+            if let destID = command.destinationAccountID {
+                guard let dest = try fetchAccountLocked(destID) else {
+                    throw LedgerError.accountNotFound(destID)
+                }
+                destination = dest
+            }
+            // 7-9. Transaction + EconomicEvent + Effects（语义由 Domain 工厂裁决，这里存 Truth）
+            let event = try EconomicEventFactory.makeEvent(for: command, account: account, destination: destination)
+            let now = clock.now()
+            let transaction = Transaction(
+                id: command.id,
+                accountID: command.accountID,
+                destinationAccountID: command.destinationAccountID,
+                type: command.type,
+                amount: command.amount,
+                occurredAt: command.occurredAt,
+                merchantID: command.merchantID,
+                categoryID: command.categoryID,
+                note: command.note,
+                source: command.source,
+                createdAt: now,
+                updatedAt: now
+            )
+            try insertTransaction(transaction, idempotencyKey: command.idempotencyKey)
+            try insertEvent(event, createdAt: now)
+            // 10. LedgerVersion 原子递增
+            try db.run("UPDATE ledger_metadata SET current_version = current_version + 1 WHERE id = 1")
+            // 11. Audit
+            try insertAudit(.init(actorType: .user, actorID: command.principal.rawValue, actionType: .recordTransaction, targetType: "transaction", targetID: command.id.rawValue.uuidString, result: "ok", createdAt: now))
+            // 12. COMMIT
+            try db.execute("COMMIT")
+            return transaction
+        } catch {
+            try? db.execute("ROLLBACK")
+            throw error
+        }
+    }
+
+    // MARK: - Reads
+
+    public func currentLedgerVersion() async throws -> Int64 {
+        try db.scalarInt("SELECT current_version AS v FROM ledger_metadata WHERE id = 1") ?? 0
+    }
+
+    public func fetchTransaction(_ id: TransactionID) async throws -> Transaction? {
+        let rows = try db.rows("SELECT * FROM transactions WHERE id = ?", [.text(id.rawValue.uuidString)])
+        return rows.first.map(Self.transaction(from:))
+    }
+
+    public func fetchTransactions() async throws -> [Transaction] {
+        try db.rows("SELECT * FROM transactions ORDER BY occurred_at").map(Self.transaction(from:))
+    }
+
+    public func fetchEvents() async throws -> [EconomicEvent] {
+        let eventRows = try db.rows("SELECT * FROM economic_events ORDER BY occurred_at, created_at")
+        var events: [EconomicEvent] = []
+        for row in eventRows {
+            guard let eventIDText = row["id"]?.text,
+                  let eventID = UUID(uuidString: eventIDText),
+                  let txText = row["transaction_id"]?.text,
+                  let txID = UUID(uuidString: txText),
+                  let typeText = row["event_type"]?.text,
+                  let occurredText = row["occurred_at"]?.text,
+                  let occurred = ISO8601.date(from: occurredText) else { continue }
+            let effectRows = try db.rows(
+                "SELECT * FROM economic_effects WHERE event_id = ?",
+                [.text(eventIDText)]
+            )
+            let effects: [EconomicEffect] = effectRows.compactMap { effectRow in
+                guard let effectIDText = effectRow["id"]?.text,
+                      let effectID = UUID(uuidString: effectIDText),
+                      let accountText = effectRow["account_id"]?.text,
+                      let accountID = UUID(uuidString: accountText),
+                      let directionText = effectRow["effect_direction"]?.text,
+                      let direction = EffectDirection(rawValue: directionText),
+                      let amountMinor = effectRow["amount_minor"]?.int,
+                      let currencyText = effectRow["currency_code"]?.text else { return nil }
+                return EconomicEffect(
+                    id: EconomicEffectID(effectID),
+                    accountID: AccountID(accountID),
+                    direction: direction,
+                    amount: Money(unchecked: amountMinor, currency: CurrencyCode(unchecked: currencyText))
+                )
+            }
+            events.append(
+                EconomicEvent(
+                    id: EconomicEventID(eventID),
+                    transactionID: TransactionID(txID),
+                    type: EconomicEventType(rawValue: typeText) ?? .adjustment,
+                    effects: effects,
+                    occurredAt: occurred
+                )
+            )
+        }
+        return events
+    }
+
+    // MARK: - Private（actor 内串行，锁由 SQLite busy_timeout + actor 保证）
+
+    private func fetchAccountLocked(_ id: AccountID) throws -> Account? {
+        let rows = try db.rows("SELECT * FROM accounts WHERE id = ?", [.text(id.rawValue.uuidString)])
+        return rows.first.map(Self.account(from:))
+    }
+
+    private func existingTransaction(for key: IdempotencyKey) throws -> Transaction? {
+        let rows = try db.rows(
+            "SELECT transaction_id FROM transaction_operations WHERE idempotency_key = ?",
+            [.text(key.rawValue)]
+        )
+        guard let txText = rows.first?["transaction_id"]?.text,
+              let txID = UUID(uuidString: txText) else { return nil }
+        return try fetchTransactionLocked(TransactionID(txID))
+    }
+
+    private func fetchTransactionLocked(_ id: TransactionID) throws -> Transaction? {
+        let rows = try db.rows("SELECT * FROM transactions WHERE id = ?", [.text(id.rawValue.uuidString)])
+        return rows.first.map(Self.transaction(from:))
+    }
+
+    private func insertTransaction(_ t: Transaction, idempotencyKey: IdempotencyKey) throws {
+        try db.run(
+            """
+            INSERT INTO transactions
+            (id,account_id,destination_account_id,type,amount_minor,currency_code,occurred_at,
+             merchant_id,category_id,note,source,financial_status,workflow_status,created_at,updated_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """,
+            [
+                .text(t.id.rawValue.uuidString), .text(t.accountID.rawValue.uuidString),
+                t.destinationAccountID.map { .text($0.rawValue.uuidString) } ?? .null,
+                .text(t.type.rawValue), .int(t.amount.minorUnits), .text(t.amount.currency.rawValue),
+                .text(ISO8601.string(from: t.occurredAt)),
+                t.merchantID.map { .text($0.rawValue.uuidString) } ?? .null,
+                t.categoryID.map { .text($0.rawValue.uuidString) } ?? .null,
+                t.note.map { .text($0) } ?? .null,
+                .text(t.source.rawValue), .text(t.financialStatus.rawValue),
+                .text(t.workflowStatus.rawValue),
+                .text(ISO8601.string(from: t.createdAt)), .text(ISO8601.string(from: t.updatedAt)),
+            ]
+        )
+        try db.run(
+            "INSERT INTO transaction_operations (id,idempotency_key,operation_type,transaction_id,created_at) VALUES (?,?,?,?,?)",
+            [
+                .text(UUID().uuidString),
+                .text(idempotencyKey.rawValue),
+                .text("record"),
+                .text(t.id.rawValue.uuidString),
+                .text(ISO8601.string(from: t.createdAt)),
+            ]
+        )
+    }
+
+    private func insertEvent(_ event: EconomicEvent, createdAt: Date) throws {
+        try db.run(
+            "INSERT INTO economic_events (id,transaction_id,event_type,occurred_at,created_at) VALUES (?,?,?,?,?)",
+            [
+                .text(event.id.rawValue.uuidString), .text(event.transactionID.rawValue.uuidString),
+                .text(event.type.rawValue), .text(ISO8601.string(from: event.occurredAt)),
+                .text(ISO8601.string(from: createdAt)),
+            ]
+        )
+        for effect in event.effects {
+            try db.run(
+                "INSERT INTO economic_effects (id,event_id,account_id,effect_direction,amount_minor,currency_code) VALUES (?,?,?,?,?,?)",
+                [
+                    .text(effect.id.rawValue.uuidString), .text(event.id.rawValue.uuidString),
+                    .text(effect.accountID.rawValue.uuidString), .text(effect.direction.rawValue),
+                    .int(effect.amount.minorUnits), .text(effect.amount.currency.rawValue),
+                ]
+            )
+        }
+    }
+
+    private func insertAudit(_ audit: AuditEvent) throws {
+        try db.run(
+            "INSERT INTO audit_events (id,actor_type,actor_id,action_type,target_type,target_id,result,created_at) VALUES (?,?,?,?,?,?,?,?)",
+            [
+                .text(audit.id.uuidString), .text(audit.actorType.rawValue),
+                audit.actorID.map { .text($0) } ?? .null, .text(audit.actionType.rawValue),
+                .text(audit.targetType), audit.targetID.map { .text($0) } ?? .null,
+                .text(audit.result), .text(ISO8601.string(from: audit.createdAt)),
+            ]
+        )
+    }
+
+    // MARK: - Row mapping
+
+    private static func account(from row: [String: SQLiteValue]) -> Account {
+        Account(
+            id: AccountID(UUID(uuidString: row["id"]?.text ?? "") ?? UUID()),
+            name: row["name"]?.text ?? "",
+            type: AccountType(rawValue: row["type"]?.text ?? "") ?? .cash,
+            currency: CurrencyCode(unchecked: row["currency_code"]?.text ?? "CNY"),
+            initialBalanceMinor: row["initial_balance_minor"]?.int ?? 0,
+            isDefault: (row["is_default"]?.int ?? 0) == 1,
+            status: AccountStatus(rawValue: row["status"]?.text ?? "") ?? .active,
+            createdAt: ISO8601.date(from: row["created_at"]?.text ?? "") ?? Date(),
+            updatedAt: ISO8601.date(from: row["updated_at"]?.text ?? "") ?? Date()
+        )
+    }
+
+    private static func transaction(from row: [String: SQLiteValue]) -> Transaction {
+        Transaction(
+            id: TransactionID(UUID(uuidString: row["id"]?.text ?? "") ?? UUID()),
+            accountID: AccountID(UUID(uuidString: row["account_id"]?.text ?? "") ?? UUID()),
+            destinationAccountID: row["destination_account_id"]?.text
+                .flatMap(UUID.init(uuidString:)).map(AccountID.init),
+            type: TransactionType(rawValue: row["type"]?.text ?? "") ?? .expense,
+            amount: Money(
+                unchecked: row["amount_minor"]?.int ?? 0,
+                currency: CurrencyCode(unchecked: row["currency_code"]?.text ?? "CNY")
+            ),
+            occurredAt: ISO8601.date(from: row["occurred_at"]?.text ?? "") ?? Date(),
+            merchantID: row["merchant_id"]?.text.flatMap(UUID.init(uuidString:)).map(MerchantID.init),
+            categoryID: row["category_id"]?.text.flatMap(UUID.init(uuidString:)).map(CategoryID.init),
+            note: row["note"]?.text,
+            source: TransactionSource(rawValue: row["source"]?.text ?? "") ?? .manual,
+            financialStatus: FinancialStatus(rawValue: row["financial_status"]?.text ?? "") ?? .active,
+            workflowStatus: WorkflowStatus(rawValue: row["workflow_status"]?.text ?? "") ?? .confirmed,
+            createdAt: ISO8601.date(from: row["created_at"]?.text ?? "") ?? Date(),
+            updatedAt: ISO8601.date(from: row["updated_at"]?.text ?? "") ?? Date()
+        )
+    }
+}
+
+// ISO8601 固定格式（UTC + 毫秒）：字符串排序 == 时间排序，且时间可 Replay（INV-17）。
+// ISO8601DateFormatter 非 Sendable，按调用创建（v1 量级足够；热路径优化延后）。
+enum ISO8601 {
+    private static func makeFormatter() -> ISO8601DateFormatter {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        f.timeZone = TimeZone(identifier: "UTC")!
+        return f
+    }
+
+    static func string(from date: Date) -> String { makeFormatter().string(from: date) }
+    static func date(from string: String) -> Date? { makeFormatter().date(from: string) }
+}
