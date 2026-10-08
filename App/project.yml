@@ -1,0 +1,39 @@
+name: yuzhang
+options:
+  bundleIdPrefix: com.yuzhang
+  deploymentTarget:
+    iOS: "18.0"
+  createIntermediateGroups: true
+packages:
+  YuzhangPackage:
+    path: ..
+targets:
+  yuzhang:
+    type: application
+    platform: iOS
+    sources:
+      - path: YuzhangApp
+    dependencies:
+      - package: YuzhangPackage
+        products:
+          - YuzhangDomain
+          - YuzhangFinance
+          - YuzhangAI
+          - YuzhangTrust
+          - YuzhangData
+          - YuzhangProduct
+          - YuzhangShared
+    settings:
+      base:
+        SWIFT_VERSION: "6.0"
+        SWIFT_STRICT_CONCURRENCY: complete
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.yuzhang.app
+        TARGETED_DEVICE_FAMILY: "1,2"
+schemes:
+  yuzhang:
+    build:
+      targets:
+        yuzhang: all

@@ -74,6 +74,16 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory {
         return record
     }
 
+    public func fetchCategories() async throws -> [CategoryRecord] {
+        try db.rows("SELECT id, name, is_default FROM categories ORDER BY sort_order").map { row in
+            CategoryRecord(
+                id: CategoryID(UUID(uuidString: row["id"]?.text ?? "") ?? UUID()),
+                name: row["name"]?.text ?? "",
+                isDefault: (row["is_default"]?.int ?? 0) == 1
+            )
+        }
+    }
+
     /// 冷启动预置分类（PRD §7.1：首次启动预置，不要求用户确认）。
     public func seedDefaultCategories() async throws {
         let defaults = [
