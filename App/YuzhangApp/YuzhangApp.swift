@@ -43,6 +43,7 @@ final class AppModel {
     private(set) var bootstrapError: String?
     private(set) var ledgerVersion: Int64 = 0
     private(set) var csvExport: String?
+    var importMessage: String?
     private(set) var autonomySummary: [(String, String)] = [
         ("分类", "自动"), ("提醒", "自动"), ("洞察", "自动"),
         ("记账确认", "需确认"), ("转账", "需确认"),
@@ -87,7 +88,7 @@ final class AppModel {
             let gateway: (any LLMGateway)? = nil // Provider 配置接入设置页后: RecordingLLMGateway(inner: OpenAICompatibleProvider(...), recorder: store)
             self.api = FinancialAPI(
                 pipeline: pipeline,
-                agent: TransactionAgent(gateway: gateway),
+                agent: TransactionAgent(gateway: gateway, onDeviceGateway: FoundationModelsProvider()),
                 clock: clock, timeZone: timeZone
             )
             _ = UserNotificationReminderPort() // 提醒调度端口（ActionKernel 接线 Phase 5d）
@@ -146,6 +147,24 @@ final class AppModel {
                 merchantNames: merchantNames,
                 categoryNames: Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0.name) })
             )
+        }
+    }
+
+    /// 账单文件导入（升级 2：支付宝/微信账单自动探测解析）。
+    @MainActor
+    func importBillFile(_ data: Data) async -> String {
+        guard let store else { return "存储未就绪" }
+        guard let text = BillTextDecoder.decode(data) else { return "文件编码无法识别（需 UTF-8 或 GBK）" }
+        let (rows, errors, platform) = BillImporter.parse(text: text)
+        guard platform != nil, !rows.isEmpty else {
+            return errors.first.map { "导入失败：\($0.reason)" } ?? "未识别的账单格式"
+        }
+        do {
+            let result = try await CSVImporter.confirm(rows: rows, ledger: store, merchants: store, categories: store)
+            await refresh()
+            return "已从\(platform ?? "")导入 \(result.imported) 笔" + (result.failed.isEmpty ? "" : "，失败 \(result.failed.count) 笔")
+        } catch {
+            return "导入失败：\(error)"
         }
     }
 

@@ -71,6 +71,7 @@ struct MeScreen: View {
     @Environment(AppModel.self) private var model
     @State private var newAccountName = ""
     @State private var showExportShare = false
+    @State private var showBillImporter = false
 
     var body: some View {
         NavigationStack {
@@ -106,6 +107,10 @@ struct MeScreen: View {
                 Section("数据") {
                     Button("导出 CSV") { showExportShare = true }
                     Button("JSON 备份") { Task { await model.exportBackup() } }
+                    Button("导入支付宝/微信账单") { showBillImporter = true }
+                    if let message = model.importMessage {
+                        Text(message).font(.caption).foregroundStyle(.secondary)
+                    }
                 }
 
                 Section("隐私") {
@@ -129,6 +134,15 @@ struct MeScreen: View {
             .sheet(isPresented: $showExportShare) {
                 if let csv = model.csvExport {
                     ShareSheet(items: [csv])
+                }
+            }
+            .fileImporter(isPresented: $showBillImporter, allowedContentTypes: [.data]) { result in
+                if case let .success(url) = result {
+                    let secured = url.startAccessingSecurityScopedResource()
+                    defer { if secured { url.stopAccessingSecurityScopedResource() } }
+                    if let data = try? Data(contentsOf: url) {
+                        Task { model.importMessage = await model.importBillFile(data) }
+                    }
                 }
             }
         }

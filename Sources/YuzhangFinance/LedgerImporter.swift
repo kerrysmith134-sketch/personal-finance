@@ -107,6 +107,19 @@ public enum CSVImporter {
 
     // MARK: - Confirm（走 LedgerPort 唯一写路径；幂等键兜底重复导入）
 
+    /// 账单适配器直接产出的行走同一确认链路。
+    @discardableResult
+    public static func confirm(
+        rows: [ImportRow],
+        ledger: any LedgerPort,
+        merchants: any MerchantDirectory,
+        categories: any CategoryDirectory,
+        fx: any FXProvider = ConstantFXProvider()
+    ) async throws -> ImportResult {
+        try await confirm(ImportPreview(valid: rows, errors: [], skippedInactive: 0),
+                          ledger: ledger, merchants: merchants, categories: categories, fx: fx)
+    }
+
     @discardableResult
     public static func confirm(
         _ preview: ImportPreview,

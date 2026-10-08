@@ -62,6 +62,8 @@ swift build && swift test   # 内核与数据层（macOS 可跑）
 - [x] **Phase 4b** CSV 导入/导出往返（幂等键 import:<id>）+ JSON Backup
 - [x] **Phase 5b** ActionKernel v0（授权四段隔离 + 目标持久化，迁移 002）+ 每周 Review + Ask 解释层（数字幻觉防火墙）
 - [x] **Phase 5c** What-if/Scenario + Planning（Plan Drift 分级）+ IncomeModel + LifeEventDetector + AutonomyPolicy（自主阶梯）+ ProactiveEngine（注意力预算队列）+ CachedFXProvider（会话缓存）+ Siri 快捷指令（App Intents）
+- [x] **v1.1 升级 1** Apple Foundation Models 端侧 Provider（三层路由：规则→端侧→云端，免费/离线/私有）
+- [x] **v1.1 升级 2** 支付宝/微信账单导入适配器（GBK 解码 + 交易号幂等 + 状态过滤，Me 页入口）
 - [ ] **Phase 4c** TestFlight（需 Apple 开发者账号）
 - [ ] **Phase 5** Decision/Action/Chief-of-Staff v0 → 双区提审
 

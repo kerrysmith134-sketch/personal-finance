@@ -34,39 +34,43 @@ public struct LLMExtractionResponse: Codable, Sendable {
 
 public final class TransactionAgent: Sendable {
     public let gateway: (any LLMGateway)?
+    /// 端侧中间层（Apple Foundation Models）：免费/离线/私有，先于云端尝试（docs/09 升级 1）
+    public let onDeviceGateway: (any LLMGateway)?
     public let config: NLParserConfig
 
     public static let promptVersion = "tx-extract-v1"
     public static let schemaVersion = "extraction-1"
 
-    public init(gateway: (any LLMGateway)?, config: NLParserConfig = .standard) {
+    public init(gateway: (any LLMGateway)?, config: NLParserConfig = .standard, onDeviceGateway: (any LLMGateway)? = nil) {
         self.gateway = gateway
         self.config = config
+        self.onDeviceGateway = onDeviceGateway
     }
 
-    /// 解析一条自然语言输入：本地规则 → （可选）云端补全 → 合并。
+    /// 三层路由（冻结：本地规则 → 端侧 FM → 云端）：
+    /// 任一层返回即合并；全部不可用 → 本地结果兜底（INV-18）。
     public func extract(_ rawInput: String) async -> TransactionExtraction {
         let local = ChineseRuleParser.parse(rawInput, config: config)
-        guard local.needsCloudCompletion, let gateway else {
-            return local.extraction
-        }
+        guard local.needsCloudCompletion else { return local.extraction }
 
-        let request = StructuredLLMRequest<LLMExtractionResponse>(
-            promptVersion: Self.promptVersion,
-            schemaVersion: Self.schemaVersion,
-            systemPrompt: Self.systemPrompt,
-            userContent: rawInput,
-            model: ModelDescriptor(provider: "gateway", model: "router", version: nil),
-            maxTokens: 512
-        )
-        do {
-            let response = try await gateway.generate(request: request)
-            return Self.merge(local: local.extraction, cloud: response, config: config)
-        } catch {
-            // Fail open to local：降级模式，记账不中断
-            YuzhangLog.info("LLM 补全失败，使用本地解析结果: \(error)")
-            return local.extraction
+        for tier in [(onDeviceGateway, "on-device"), (gateway, "cloud")] {
+            guard let tierGateway = tier.0 else { continue }
+            let request = StructuredLLMRequest<LLMExtractionResponse>(
+                promptVersion: Self.promptVersion,
+                schemaVersion: Self.schemaVersion,
+                systemPrompt: Self.systemPrompt,
+                userContent: rawInput,
+                model: ModelDescriptor(provider: tier.1, model: "router", version: nil),
+                maxTokens: 512
+            )
+            do {
+                let response = try await tierGateway.generate(request: request)
+                return Self.merge(local: local.extraction, cloud: response, config: config)
+            } catch {
+                YuzhangLog.info("\(tier.1) 层补全失败，降级: \(error)")
+            }
         }
+        return local.extraction
     }
 
     /// 合并策略（冻结）：LLM 只填本地为 nil 的字段；类型必须能映射到枚举，否则丢弃。

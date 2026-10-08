@@ -38,14 +38,20 @@
 
 ## 三、升级路线
 
-### 升级 1 · Apple Foundation Models 端侧 Provider（v1.1，最高优先）
+### 升级 1 · Apple Foundation Models 端侧 Provider（v1.1，最高优先）✅ 已实现
+> `FoundationModelsProvider`（canImport + iOS 26 可用性检查 + 老系统回落）已落地；
+> TransactionAgent 三层路由（规则→端侧→云端，逐层降级 INV-18）已接线 App；
+> 验收：9 个 UpgradeTests 全绿（端层优先/云层回退/本地兜底/不可用路径）。
 - `FoundationModelsProvider: LLMGateway`（`#if canImport(FoundationModels)` + iOS 26 可用性检查，老系统自动回落）
 - `@Generable` 定义 `TransactionExtractionResponse`——引导式生成天然满足 Schema-first，JSON 解析失败率趋零
 - Model Router 三层：规则（置信度≥0.7）→ 端侧 FM → 云端（用户显式开启）
 - 验收：端侧路径 Golden Cases 通过率 ≥ 本地规则；App 内无 Key 可用
 - 影响：免费版可用性大增；订阅卖点转向「云端深度洞察」而非「基础 AI」
 
-### 升级 2 · 支付宝/微信账单导入适配器（v1.1，中国区获客）
+### 升级 2 · 支付宝/微信账单导入适配器（v1.1，中国区获客）✅ 已实现
+> `AlipayBillAdapter`/`WechatBillAdapter`（格式探测 + 状态过滤 + 不计收支跳过 +
+> 交易号稳定 UUID 幂等）+ `BillTextDecoder`（UTF-8→GB18030 回落）+ Me 页导入入口；
+> 验收：幂等重导入零新增、退款→income、不计收支跳过（9 个用例含于 UpgradeTests）。
 - `BillFormatAdapter` 协议：`detect(format) / parse(lines) -> [ImportRow]`
 - 支付宝 CSV（GBK 编码、交易号做幂等键）、微信 CSV（同构）；复用既有 Preview→Confirm 链路
 - 验收：真实导出样本导入成功率 ≥99%、重复导入零新增
