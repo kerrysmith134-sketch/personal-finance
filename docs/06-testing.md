@@ -53,7 +53,7 @@ L1 Unit  L2 Property  L3 Golden  L4 Integration  L5 End-to-End
 
 **不要一开始就做自主 AI CFO。**
 
-## 5. 本仓库已落地的测试（96 个用例全绿）
+## 5. 本仓库已落地的测试（95 个用例全绿）
 
 - `MoneyTests`（7）：加/减/乘、币种不匹配抛错、恒正约束、minor units、强类型 ID
 - `FinancialStateEngineTests`（4）：**Replay 一致性**（随机 100 笔增量==重放）、**Transfer Neutrality**、转账校验、效应方向恒正

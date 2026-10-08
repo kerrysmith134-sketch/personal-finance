@@ -65,6 +65,6 @@ swift build && swift test   # 内核与数据层（macOS 可跑）
 - [ ] **Phase 5** Decision/Action/Chief-of-Staff v0 → 双区提审
 
 ```bash
-swift build && swift test   # 96 个测试全绿（Golden Cases + 注入红队 + 导入往返 + Action/Review/解释层）
+swift build && swift test   # 95 个测试全绿（Golden Cases + 注入红队 + 导入往返 + Action/Review/解释层）
 cd App && xcodegen generate  # 生成 iOS 工程（需要 brew install xcodegen）
 ```
