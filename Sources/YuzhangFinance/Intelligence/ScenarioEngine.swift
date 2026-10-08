@@ -172,8 +172,10 @@ public enum PlanningEngine {
             driftDays = Int((projected.timeIntervalSince(deadline) / 86_400).rounded())
         }
         let level: DriftLevel
-        let behind = (milestones.last.map { !$0.achieved } ?? false) || (driftDays ?? 0) > 0
-        if (driftDays ?? 0) > 60 { level = .constraintBreach }
+        let deadlinePassed = deadline < reference
+        let behind = (milestones.last.map { !$0.achieved } ?? false) || (driftDays ?? 0) > 0 || deadlinePassed
+        if deadlinePassed && progress.remainingMinor > 0 { level = .constraintBreach }
+        else if (driftDays ?? 0) > 60 { level = .constraintBreach }
         else if behind && (driftDays ?? 30) > 30 { level = .severe }
         else if behind { level = .mild }
         else { level = .noDrift }

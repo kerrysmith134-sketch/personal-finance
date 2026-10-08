@@ -45,7 +45,13 @@ public enum CSVImporter {
 
     // MARK: - Parse + Validate + Preview
 
+    /// 调试用：暴露内部行解析（Phase 4b 验证后可移除）。
+    public static func debugSplit(_ text: String) -> [[String]] {
+        splitLines(text)
+    }
+
     public static func preview(_ text: String) -> ImportPreview {
+        let text = text.hasPrefix("\u{FEFF}") ? String(text.dropFirst()) : text
         var valid: [ImportRow] = []
         var errors: [ImportError] = []
         var skippedInactive = 0
@@ -78,8 +84,12 @@ public enum CSVImporter {
             guard fields[9] == "active" else {
                 skippedInactive += 1; continue
             }
-            // Normalize：金额 → minor units（恒正）
-            let minor = NSDecimalNumber(decimal: amount * 100).rounding(accordingToBehavior: decimalHandler).int64Value
+            // Normalize：金额 → minor units（恒正）；超 Int64 的巨额行报错而非 trap（R10 发现）
+            let scaled = amount * 100
+            guard scaled <= Decimal(Int64.max) else {
+                errors.append(ImportError(line: lineNo, reason: "amount 超出可表示范围")); continue
+            }
+            let minor = NSDecimalNumber(decimal: scaled).rounding(accordingToBehavior: decimalHandler).int64Value
             valid.append(ImportRow(
                 id: TransactionID(txID),
                 type: type,
@@ -187,6 +197,8 @@ public enum CSVImporter {
                 switch c {
                 case "\"": inQuotes = true
                 case ",": endField()
+                // CR+LF 在 Swift 中是单个字素簇（grapheme cluster），必须显式匹配（R6 TDD 发现）
+                case "\r\n": endRecord()
                 case "\r": break
                 case "\n": endRecord()
                 default: field.append(c)

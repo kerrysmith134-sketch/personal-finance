@@ -42,7 +42,13 @@ public enum ChineseRuleParser {
     // MARK: - 入口
 
     public static func parse(_ rawInput: String, config: NLParserConfig = .standard) -> ParsedRecord {
-        let text = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        var text = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        // 口语「1块5 / 3块8」→「1.5块 / 3.8块」（R1 TDD：高频口语金额）
+        text = text.replacingOccurrences(
+            of: "(\\d+(?:\\.\\d+)?)块([0-9])(?!分)",
+            with: "$1.$2块",
+            options: .regularExpression
+        )
 
         var notes: [String] = []
         var confidence = 0.4
@@ -172,6 +178,13 @@ public enum ChineseRuleParser {
 
         var results: [MoneyCandidate] = []
         for match in matches(pattern, in: text) {
+            // 0 元不是有效金额候选（PRD：amount > 0）
+            func isZero(_ group: String?) -> Bool {
+                guard let g = group, let d = Double(g.replacingOccurrences(of: ",", with: "")) else { return false }
+                return d == 0
+            }
+            if isZero(substring(text, match.range(at: 1))) || isZero(substring(text, match.range(at: 2)))
+                || isZero(substring(text, match.range(at: 3))) { continue }
             // 符号前缀形式
             if let g1 = substring(text, match.range(at: 1)) {
                 if let candidate = makeCandidate(g1, multiplier: 1, currency: "CNY", defaultCurrency: defaultCurrency) {
@@ -224,6 +237,8 @@ public enum ChineseRuleParser {
         guard var value = Decimal(string: numberText.replacingOccurrences(of: ",", with: "")) else { return nil }
         value *= multiplier          // 万
         value *= 100                 // → minor units
+        // Int64 溢出防护（R10 模糊测试发现：'99999999999999万' 直接 trap）——超界丢弃候选
+        guard value <= Decimal(Int64.max), value >= 0 else { return nil }
         let rounded = NSDecimalNumber(decimal: value).rounding(accordingToBehavior:
             NSDecimalNumberHandler(roundingMode: .plain, scale: 0, raiseOnExactness: false, raiseOnOverflow: false, raiseOnUnderflow: false, raiseOnDivideByZero: false))
         let minor = rounded.int64Value

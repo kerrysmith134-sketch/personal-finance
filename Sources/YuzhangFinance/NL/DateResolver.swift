@@ -32,6 +32,10 @@ public enum DateResolver {
         else if expression.hasPrefix("前天") { dayOffset = -2; base = String(expression.dropFirst(2)) }
         else if expression.hasPrefix("昨天") || expression == "昨晚" { dayOffset = -1; base = expression == "昨晚" ? "晚上" : String(expression.dropFirst(2)) }
         else if expression.hasPrefix("今天") || expression == "今早" { dayOffset = 0; base = expression == "今早" ? "早上" : String(expression.dropFirst(2)) }
+        else if expression.hasPrefix("明天") { dayOffset = 1; base = String(expression.dropFirst(2)) }
+        else if expression.hasPrefix("后天") { dayOffset = 2; base = String(expression.dropFirst(2)) }
+        else if expression.hasPrefix("大后天") { dayOffset = 3; base = String(expression.dropFirst(3)) }
+        else if expression == "去年" { return calendar.date(byAdding: .year, value: -1, to: reference) }
         else if expression == "上周" || expression == "本周" || expression == "这周" {
             return calendar.date(byAdding: .day, value: expression == "上周" ? -7 : 0, to: reference)
         } else if expression == "上个月" {
@@ -84,10 +88,16 @@ public enum DateResolver {
         comps.hour = hour
         comps.minute = minute
         guard let date = calendar.date(from: comps) else { return nil }
+        // 往返校验：2月30日 这类不存在日期会被 Calendar 归一化滚动，必须拒绝（R2 TDD）
+        let roundTrip = calendar.dateComponents([.year, .month, .day], from: date)
+        if roundTrip.month != comps.month || roundTrip.day != comps.day { return nil }
         // 未来日期取去年（「最近一次」语义：10 月说「5月20日」指今年 5 月）
         if date > reference {
             comps.year = (comps.year ?? calendar.component(.year, from: reference)) - 1
-            return calendar.date(from: comps)
+            guard let rolled = calendar.date(from: comps) else { return nil }
+            let r2 = calendar.dateComponents([.month, .day], from: rolled)
+            if r2.month != comps.month || r2.day != comps.day { return nil }
+            return rolled
         }
         return date
     }

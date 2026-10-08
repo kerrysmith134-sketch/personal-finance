@@ -54,7 +54,7 @@ let package = Package(
         ),
         .testTarget(
             name: "YuzhangFinanceTests",
-            dependencies: ["YuzhangFinance", "YuzhangDomain"],
+            dependencies: ["YuzhangFinance", "YuzhangAI", "YuzhangDomain", "YuzhangData", "YuzhangShared"],
             resources: [.copy("GoldenCases")]
         ),
         .testTarget(

@@ -60,7 +60,7 @@ public final class ExplanationAgent: Sendable {
     // MARK: - Numeric Verification
 
     /// 允许出现的数字全集：headline/metrics/evidence/calculations 里出现过的所有数值。
-    static func allowedNumbers(in answer: FinancialAnswer) -> Set<String> {
+    public static func allowedNumbers(in answer: FinancialAnswer) -> Set<String> {
         var allowed: Set<String> = []
         let texts = [answer.headline] + answer.keyMetrics.map { $0.label } + answer.keyMetrics.map { fmt($0.valueMinor) } + answer.evidence + answer.calculations + answer.caveats
         for text in texts {
@@ -74,7 +74,7 @@ public final class ExplanationAgent: Sendable {
         return allowed
     }
 
-    static func introducesNewNumbers(_ text: String, allowed: Set<String>) -> Bool {
+    public static func introducesNewNumbers(_ text: String, allowed: Set<String>) -> Bool {
         let cleaned = text.replacingOccurrences(of: ",", with: "")
         for match in numberRegex.matches(in: cleaned, range: NSRange(cleaned.startIndex..., in: cleaned)) {
             if let range = Range(match.range, in: cleaned) {
