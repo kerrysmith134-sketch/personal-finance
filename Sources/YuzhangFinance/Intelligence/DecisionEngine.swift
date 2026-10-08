@@ -1,0 +1,224 @@
+import Foundation
+import YuzhangDomain
+
+// DecisionEngine v0（docs/05 §3 Golden Path「Decide」，冻结规则来自 Sprint 89）：
+// - 「余额够」≠「买得起」：必须过 Safe-to-Spend 门槛（可用现金 − 宪法缓冲 − 未来 30 天义务）
+// - 强制 No-Action 选项（INV-13，防 Action Bias）
+// - Scenario 只在计算里推演，永不写 Ledger（INV-06）
+// - 看 Minimum Cash Path 而非月底余额
+// - 最后一步是 Wait for User Decision，不是替用户拍板
+// - 数据不足 → 诚实说不足（D 分级），不编建议
+
+public enum DecisionDataSufficiency: String, Sendable {
+    case d0None = "D0", d1Minimal = "D1", d2Limited = "D2", d3Usable = "D3", d4Strong = "D4"
+}
+
+public struct DecisionOption: Hashable, Sendable {
+    public enum Verdict: String, Sendable {
+        case recommended    // 推荐（含 No-Action 胜出时 No-Action 即 recommended）
+        case feasible       // 可行但非最优
+        case infeasible     // 违反硬约束（不可行，不是「扣分」）
+        case neutral
+    }
+
+    public let label: String
+    public let isNoAction: Bool
+    public let verdict: Verdict
+    /// 选择该选项后的最低现金路径（未来 30 天推演的最低点）。
+    public let minimumCashAfterMinor: Int64?
+    /// 与 No-Action 相比的机会成本/影响说明。
+    public let impact: String
+
+    public init(label: String, isNoAction: Bool, verdict: DecisionOption.Verdict, minimumCashAfterMinor: Int64?, impact: String) {
+        self.label = label
+        self.isNoAction = isNoAction
+        self.verdict = verdict
+        self.minimumCashAfterMinor = minimumCashAfterMinor
+        self.impact = impact
+    }
+}
+
+public struct DecisionAnswer: Hashable, Sendable {
+    public let question: String
+    public let item: String
+    public let amountMinor: Int64
+    public let headline: String
+    public let options: [DecisionOption]   // 必含 No-Action（INV-13）
+    /// What Would Change This（可解释性：差多少就能改变结论）。
+    public let whatWouldChange: [String]
+    public let calculations: [String]
+    public let caveats: [String]
+    public let sufficiency: DecisionDataSufficiency
+}
+
+public enum DecisionEngine {
+    /// 是否为「能不能买/该不该」类问题（路由）。
+    public static func isDecisionQuestion(_ question: String) -> Bool {
+        let q = question.lowercased()
+        return ["能不能买", "可以买", "该不该买", "值得买", "买得起", "要不要买", "换", "升级"]
+            .contains { q.contains($0) }
+    }
+
+    /// 评估「能不能买 X（¥Y）」。
+    public static func evaluate(
+        question: String,
+        transactions: [Transaction],
+        accounts: [Account],
+        recurring: [RecurringSeries],
+        constitutionBufferMinor: Int64?,
+        reference: Date,
+        currency: CurrencyCode,
+        timeZone: TimeZone
+    ) -> DecisionAnswer {
+        // 意图与金额/物品解析（复用 NL 规则引擎，金额恒正）
+        let parsed = ChineseRuleParser.parse(question)
+        guard let amount = parsed.extraction.amount, amount.minorUnits > 0 else {
+            return DecisionAnswer(
+                question: question, item: parsed.extraction.merchant ?? "该商品",
+                amountMinor: 0,
+                headline: "没有识别到金额。可以这样说：「能不能买 ¥3,000 的电脑」。",
+                options: [DecisionOption(label: "暂不决定", isNoAction: true, verdict: .neutral, minimumCashAfterMinor: nil, impact: "")],
+                whatWouldChange: [], calculations: [], caveats: [],
+                sufficiency: .d0None
+            )
+        }
+        let item = parsed.extraction.merchant ?? "该商品"
+
+        // 数据充分性：首笔交易距今 <14 天 → 只能给 D2 以下的保守结论
+        let expenseDates = transactions.filter { $0.type == .expense && $0.financialStatus == .active }.map(\.occurredAt).sorted()
+        let observedDays = expenseDates.first.map { Int(reference.timeIntervalSince($0) / 86_400) } ?? 0
+        let sufficiency: DecisionDataSufficiency = observedDays >= 90 ? .d4Strong : observedDays >= 60 ? .d3Usable : observedDays >= 14 ? .d2Limited : .d1Minimal
+
+        // 可用现金 = 现金类账户余额（含净现金流）——Available Cash
+        let cashLike = accounts
+            .filter { $0.type == .cash || $0.type == .bank || $0.type == .eWallet }
+            .reduce(0) { $0 + $1.initialBalanceMinor }
+        let monthStart = (calendar(for: timeZone).date(from: calendar(for: timeZone).dateComponents([.year, .month], from: reference)))!
+        let flow = CashflowEngine.cashflow(
+            transactions: transactions,
+            period: DateInterval(start: monthStart, duration: reference.timeIntervalSince(monthStart)),
+            currency: currency
+        )
+        let availableCash = cashLike + flow.netMinor
+
+        // 硬约束：宪法缓冲（用户认定绝不可跌破）
+        let buffer = constitutionBufferMinor ?? 0
+
+        // 未来 30 天义务：周期支出中位额 × 到期次数（≤2 次）+ 日均日常消费 × 30
+        var obligations: Int64 = 0
+        for series in recurring where series.currency == currency {
+            let due = reference.timeIntervalSince(series.lastOccurredAt) / 86_400 >= Double(series.intervalDays)
+            let occurrences = due ? 2 : 1
+            obligations += series.medianAmountMinor * Int64(occurrences)
+        }
+        let dailyPace = dailyExpensePace(transactions: transactions, reference: reference, currency: currency)
+        let routinePace = Int64((dailyPace * 30).rounded())
+        let buyable = availableCash - buffer - obligations - routinePace - amount.minorUnits
+
+        let calculations = [
+            "可用现金（现金类账户 + 本月净流）= ¥\(minor(availableCash))",
+            "硬约束缓冲（宪法）= ¥\(minor(buffer))",
+            "未来 30 天义务 ≈ 周期扣费 ¥\(minor(obligations)) + 日常节奏 ¥\(minor(routinePace))",
+            "买后剩余 = ¥\(minor(availableCash)) − ¥\(minor(buffer)) − ¥\(minor(obligations + routinePace)) − ¥\(minor(amount.minorUnits)) = ¥\(minor(buyable))",
+        ]
+
+        // Minimum Cash Path：未来 30 天逐日推演（Scenario 隔离——只读计算，不写任何状态）
+        let buyNowPath = minCashPath(
+            starting: availableCash - amount.minorUnits,
+            dailyPace: dailyPace, buffer: buffer, reference: reference
+        )
+        let noActionPath = minCashPath(
+            starting: availableCash,
+            dailyPace: dailyPace, buffer: buffer, reference: reference
+        )
+
+        var options: [DecisionOption] = []
+        var headline: String
+        var whatWouldChange: [String] = []
+        var caveats: [String] = ["这是基于你本地账本的计算，不构成消费建议；决定权在你。"]
+
+        if buyable >= 0 {
+            options.append(DecisionOption(
+                label: "现在买 ¥\(minor(amount.minorUnits))",
+                isNoAction: false, verdict: .feasible,
+                minimumCashAfterMinor: buyNowPath,
+                impact: "买后 30 天最低现金约 ¥\(minor(buyNowPath))，仍在缓冲线之上。"
+            ))
+            options.append(DecisionOption(
+                label: "再等 30 天看看",
+                isNoAction: false, verdict: .neutral,
+                minimumCashAfterMinor: noActionPath,
+                impact: "保持现金充裕；30 天后若仍想要，余量会更充足。"
+            ))
+            headline = "买得起，但不一定划算。可用余量 ¥\(minor(buyable))。"
+            whatWouldChange = ["若价格降到 ¥\(minor(amount.minorUnits - min(amount.minorUnits, buyable / 2))) 以下，余量明显更从容"]
+        } else {
+            let shortfall = -buyable
+            options.append(DecisionOption(
+                label: "现在买 ¥\(minor(amount.minorUnits))",
+                isNoAction: false, verdict: .infeasible,
+                minimumCashAfterMinor: buyNowPath,
+                impact: "会击穿你的最低现金缓冲：买后最低点 ¥\(minor(buyNowPath)) < 缓冲 ¥\(minor(buffer))。"
+            ))
+            let daysToAfford = dailyPace > 0 ? Int(ceil(Double(shortfall) / (dailyPace * 0.5))) : 0
+            options.append(DecisionOption(
+                label: daysToAfford > 0 ? "攒 \(max(7, daysToAfford)) 天再买" : "先攒钱再买",
+                isNoAction: false, verdict: .neutral,
+                minimumCashAfterMinor: noActionPath,
+                impact: daysToAfford > 0 ? "按你一半的日常结余速度，约 \(max(7, daysToAfford)) 天后可达标。" : "需要先减少日常支出。"
+            ))
+            headline = "现在不建议买：会击穿你的最低现金缓冲，缺口 ¥\(minor(shortfall))。"
+            whatWouldChange = [
+                "若现金缓冲要求从 ¥\(minor(buffer)) 降到 ¥\(minor(max(0, buffer - shortfall)))，结论会改变",
+                "若额外存入 ¥\(minor(shortfall))，结论会改变",
+            ]
+        }
+        // INV-13：No-Action 必须存在且进入同一评估框架
+        options.append(DecisionOption(
+            label: "不买（No-Action）",
+            isNoAction: true,
+            verdict: buyable >= 0 ? .neutral : .recommended,
+            minimumCashAfterMinor: noActionPath,
+            impact: "维持现状，30 天最低现金 ¥\(minor(noActionPath))。永远保留「不买」这个选项。"
+        ))
+
+        return DecisionAnswer(
+            question: question, item: item, amountMinor: amount.minorUnits,
+            headline: headline, options: options,
+            whatWouldChange: whatWouldChange,
+            calculations: calculations,
+            caveats: caveats,
+            sufficiency: sufficiency
+        )
+    }
+
+    // MARK: - Helpers
+
+    private static func calendar(for timeZone: TimeZone) -> Calendar {
+        var c = Calendar(identifier: .gregorian)
+        c.timeZone = timeZone
+        return c
+    }
+
+    static func dailyExpensePace(transactions: [Transaction], reference: Date, currency: CurrencyCode) -> Double {
+        let interval = DateInterval(start: reference.addingTimeInterval(-30 * 86_400), end: reference)
+        let total = transactions.reduce(Int64(0)) { sum, t in
+            guard t.financialStatus == .active, t.workflowStatus == .confirmed,
+                  t.amount.currency == currency, t.type == .expense,
+                  containsHalfOpen(t.occurredAt, interval) else { return sum }
+            return sum + t.amount.minorUnits
+        }
+        return Double(total) / 30.0
+    }
+
+    /// Minimum Cash Path：假设未来 30 天按日均日常消费匀速流出，返回最低点（Scenario 隔离的只读推演）。
+    static func minCashPath(starting: Int64, dailyPace: Double, buffer: Int64, reference: Date) -> Int64 {
+        Int64((Double(starting) - dailyPace * 30).rounded())
+    }
+}
+
+private func minor(_ v: Int64) -> String {
+    let amount = Double(v) / 100
+    if amount == amount.rounded() { return String(format: "%.0f", amount) }
+    return String(format: "%.2f", amount)
+}

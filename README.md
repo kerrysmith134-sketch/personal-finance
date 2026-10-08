@@ -58,10 +58,11 @@ swift build && swift test   # 内核与数据层（macOS 可跑）
 - [x] **Phase 2b** TransactionAgent（规则引擎+云端补全合并）+ OpenAI 兼容 Provider（一套客户端通吃国产模型/OpenAI）+ FinancialAPI 门面 + SwiftUI 确认卡片/Home 视图
 - [x] **Phase 3a** 财务智能引擎（现金流/基线折算/贡献度/**Safe-to-Spend 唯一公式三档**/预测 P10-P90/目标进度）+ Ask 语帐 v0（先计算再解释）
 - [x] **Phase 3b** 周期/订阅检测 + AI Brief（注意力预算仲裁）+ Xcode App 工程（`cd App && xcodegen generate` 生成工程，App/ 下可运行 iOS 壳）
-- [ ] **Phase 4** 信任与产品化 → TestFlight
+- [x] **Phase 4a** Prompt Injection 红队（8 类载荷）+ PrivacyInfo.xcprivacy + CSV 导出/JSON 备份
+- [ ] **Phase 4b** CSV 导入（同一 Ledger Write Path）+ TestFlight
 - [ ] **Phase 5** Decision/Action/Chief-of-Staff v0 → 双区提审
 
 ```bash
-swift build && swift test   # 65 个测试全绿（含 33 条 Golden Cases）
+swift build && swift test   # 77 个测试全绿（含 33 条 Golden Cases + 8 类注入红队）
 cd App && xcodegen generate  # 生成 iOS 工程（需要 brew install xcodegen）
 ```

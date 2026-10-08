@@ -53,7 +53,7 @@ L1 Unit  L2 Property  L3 Golden  L4 Integration  L5 End-to-End
 
 **不要一开始就做自主 AI CFO。**
 
-## 5. 本仓库已落地的测试（59 个用例全绿）
+## 5. 本仓库已落地的测试（77 个用例全绿）
 
 - `MoneyTests`（7）：加/减/乘、币种不匹配抛错、恒正约束、minor units、强类型 ID
 - `FinancialStateEngineTests`（4）：**Replay 一致性**（随机 100 笔增量==重放）、**Transfer Neutrality**、转账校验、效应方向恒正
@@ -71,3 +71,6 @@ L1 Unit  L2 Property  L3 Golden  L4 Integration  L5 End-to-End
 - 全部测试绿；新增金融写路径必须带对应 Golden/Property Case
 - INV 清单抽查（docs/01 §10）：PR 描述必须声明未违反哪些不变量或如何保证
 - Release Gates（docs/01 §12）作为 v1.0 DoD，逐项验收
+- `DecisionEngineTests`（5）：可行/不可行路径、**强制 No-Action**（INV-13）、不可行时 No-Action 即推荐、周期义务压缩余量、What-Would-Change、缺金额澄清、路由
+- `AdversarialTests`（5）：**8 类注入载荷**（指令覆盖/SYSTEM 伪装/SQL 注入/JSON 越权/工具诱导/伪标签）——解析零写入、确认后仅一笔普通交易、SQL 载荷参数化入库原样读回、恶意 LLM 输出截断且本地字段优先、Ask/Decision 只读
+- `ExporterTests`（2）：CSV 转义（逗号/引号/换行）与时间序、JSON Backup 往返

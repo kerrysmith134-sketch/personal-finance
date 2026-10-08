@@ -154,9 +154,9 @@ public enum ChineseRuleParser {
     private static func scanAmounts(_ text: String, defaultCurrency: CurrencyCode) -> [MoneyCandidate] {
         // 数字 + 可选小数 + 可选「万」+ 可选币种后缀；符号前缀单独处理
         let pattern =
-            "(?:[¥￥]|RMB)\\s*(\\d+(?:\\.\\d+)?)"          // ¥35
-        + "|(?:[$＄])\\s*(\\d+(?:\\.\\d+)?)"                // $35
-        + "|(\\d+(?:\\.\\d+)?)\\s*(万)?\\s*(美元|美金|日元|日圆|円|港币|港元|欧元|英镑|韩元|块钱|块|元)?" // 35 / 35美元 / 2万
+            "(?:[¥￥]|RMB)\\s*((?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?)"          // ¥35
+        + "|(?:[$＄])\\s*((?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?)"                // $35
+        + "|((?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?)\\s*(万)?\\s*(美元|美金|日元|日圆|円|港币|港元|欧元|英镑|韩元|块钱|块|元)?" // 35 / 35美元 / 2万
 
         var results: [MoneyCandidate] = []
         for match in matches(pattern, in: text) {
@@ -209,7 +209,7 @@ public enum ChineseRuleParser {
         currency: String,
         defaultCurrency: CurrencyCode
     ) -> MoneyCandidate? {
-        guard var value = Decimal(string: numberText) else { return nil }
+        guard var value = Decimal(string: numberText.replacingOccurrences(of: ",", with: "")) else { return nil }
         value *= multiplier          // 万
         value *= 100                 // → minor units
         let rounded = NSDecimalNumber(decimal: value).rounding(accordingToBehavior:
