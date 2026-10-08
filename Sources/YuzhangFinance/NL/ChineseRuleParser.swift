@@ -1,0 +1,281 @@
+import Foundation
+import YuzhangDomain
+
+// 中文自然语言记账·本地规则引擎（docs/04 §3，PRD §10.1 冻结管道的第一段）。
+// 覆盖常见表达（目标 80%+），置信度 < 0.7 时由管线决定是否调用云端 LLM 补全。
+// 全部确定性：同样输入 + 同样 referenceDate 永远得到同样输出（INV-17）。
+
+public struct NLParserConfig: Sendable {
+    /// 未标明币种时的默认币种（中国区优先；管线会再按账户币种覆盖）。
+    public var defaultCurrency: CurrencyCode
+    public var cloudThreshold: Double
+
+    public init(defaultCurrency: CurrencyCode = .cny, cloudThreshold: Double = 0.7) {
+        self.defaultCurrency = defaultCurrency
+        self.cloudThreshold = cloudThreshold
+    }
+
+    public static let standard = NLParserConfig()
+}
+
+public struct ParsedRecord: Sendable {
+    public let extraction: TransactionExtraction
+    /// 置信度低于阈值，建议云端 LLM 补全（用户开启云端时）。
+    public let needsCloudCompletion: Bool
+    /// 残余文本（剔除金额/时间/类型后的首个名词段），供调试与 Golden Case。
+    public let residualText: String
+}
+
+public enum ChineseRuleParser {
+    // MARK: - Regex 工具
+
+    private static func matches(_ pattern: String, in text: String) -> [NSTextCheckingResult] {
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        let range = NSRange(text.startIndex..., in: text)
+        return regex.matches(in: text, range: range)
+    }
+
+    private static func substring(_ text: String, _ range: NSRange) -> String? {
+        Range(range, in: text).map { String(text[$0]) }
+    }
+
+    // MARK: - 入口
+
+    public static func parse(_ rawInput: String, config: NLParserConfig = .standard) -> ParsedRecord {
+        let text = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        var notes: [String] = []
+        var confidence = 0.4
+
+        // 1. 交易类型（transfer > income > expense，PRD §6.2）
+        let (type, typeKeywordFound, matchedTypeKeyword) = detectType(text)
+        if typeKeywordFound { confidence += 0.2 } else { confidence += 0.05 }
+        if typeKeywordFound == false {
+            notes.append("若为转账请修改")
+        }
+        if type == .income, text.contains("退款") { notes.append("退款") }
+
+        // 2. 金额（数量词、日期、时间点一律排除）
+        let amountCandidates = scanAmounts(text, defaultCurrency: config.defaultCurrency)
+        let isAA = Knowledge.detectAA(text)
+        var chosen: MoneyCandidate?
+        if let last = amountCandidates.last {
+            chosen = isAA ? last : (amountCandidates.first { $0.minorUnits > 0 } ?? last)
+            confidence += 0.25
+        }
+        if isAA {
+            notes.append("AA分摊")
+            // AA 后实付金额 = 最后一个数字（PRD 场景 B）
+        }
+
+        // 3. 周期性标记（不是日期）
+        if let recurring = matches(Knowledge.recurringPattern, in: text).first,
+           let matched = substring(text, recurring.range) {
+            notes.append("周期性：\(matched)")
+            confidence += 0.05
+        }
+
+        // 4. 时间词
+        var dateExpression: String?
+        outer: for pattern in Knowledge.timePatterns {
+            for match in matches(pattern, in: text) {
+                if let matched = substring(text, match.range) {
+                    dateExpression = matched
+                    confidence += 0.05
+                    break outer
+                }
+            }
+        }
+
+        // 5. 账户线索
+        var accountHint: String?
+        if let hint = matches(Knowledge.accountPattern, in: text).first,
+           let group = substring(text, hint.range(at: 1)) {
+            accountHint = group
+            confidence += 0.05
+        } else if let wallet = matches(Knowledge.walletPattern, in: text).first,
+                  let group = substring(text, wallet.range(at: 1)) {
+            accountHint = group
+            confidence += 0.05
+        }
+
+        // 6. 商户（M1 词典 > 活动型 > M2 动宾 > M3 残余名词段 > 类型名词兜底）
+        let (merchant, residual) = extractMerchant(text: text, type: type, matchedTypeKeyword: matchedTypeKeyword)
+        if merchant != nil { confidence += 0.1 }
+
+        // 7. 分类关键词（内容优先于内置商户默认；学习映射在管线层解析）
+        var categoryHint: String?
+        for (category, keywords) in Knowledge.categoryKeywords {
+            let lower = text.lowercased()
+            if keywords.contains(where: { lower.contains($0.lowercased()) }) {
+                categoryHint = category
+                break
+            }
+        }
+        if categoryHint == nil, let merchant {
+            let normalized = MerchantNormalizer.normalize(merchant)
+            for (builtin, category) in Knowledge.builtinMerchantCategories where normalized.contains(builtin) {
+                categoryHint = category
+                break
+            }
+        }
+
+        confidence = min(confidence, 0.95)
+
+        let extraction = TransactionExtraction(
+            amount: chosen,
+            dateExpression: dateExpression,
+            merchant: merchant,
+            category: categoryHint,
+            accountHint: accountHint,
+            type: type,
+            note: notes.isEmpty ? nil : notes.joined(separator: "；"),
+            confidence: FieldConfidence(confidence)
+        )
+
+        return ParsedRecord(
+            extraction: extraction,
+            needsCloudCompletion: confidence < config.cloudThreshold,
+            residualText: residual
+        )
+    }
+
+    // MARK: - 类型识别
+
+    private static func detectType(_ text: String) -> (TransactionType, Bool, String?) {
+        for keyword in Knowledge.transferKeywords where text.contains(keyword) { return (.transfer, true, keyword) }
+        for keyword in Knowledge.incomeKeywords where text.contains(keyword) { return (.income, true, keyword) }
+        for keyword in Knowledge.expenseKeywords where text.contains(keyword) { return (.expense, true, keyword) }
+        return (.expense, false, nil) // PRD §6.2：无法判断默认支出
+    }
+
+    // MARK: - 金额扫描
+
+    private static func scanAmounts(_ text: String, defaultCurrency: CurrencyCode) -> [MoneyCandidate] {
+        // 数字 + 可选小数 + 可选「万」+ 可选币种后缀；符号前缀单独处理
+        let pattern =
+            "(?:[¥￥]|RMB)\\s*(\\d+(?:\\.\\d+)?)"          // ¥35
+        + "|(?:[$＄])\\s*(\\d+(?:\\.\\d+)?)"                // $35
+        + "|(\\d+(?:\\.\\d+)?)\\s*(万)?\\s*(美元|美金|日元|日圆|円|港币|港元|欧元|英镑|韩元|块钱|块|元)?" // 35 / 35美元 / 2万
+
+        var results: [MoneyCandidate] = []
+        for match in matches(pattern, in: text) {
+            // 符号前缀形式
+            if let g1 = substring(text, match.range(at: 1)) {
+                if let candidate = makeCandidate(g1, multiplier: 1, currency: "CNY", defaultCurrency: defaultCurrency) {
+                    results.append(candidate)
+                }
+                continue
+            }
+            if let g2 = substring(text, match.range(at: 2)) {
+                if let candidate = makeCandidate(g2, multiplier: 1, currency: "USD", defaultCurrency: defaultCurrency) {
+                    results.append(candidate)
+                }
+                continue
+            }
+            guard let numberText = substring(text, match.range(at: 3)) else { continue }
+
+            // 排除：日期（10月12日 / 8号）、数量词（两张/3杯）、时间点（3点）
+            let after = Range(match.range, in: text).map { String(text[$0.upperBound...]) } ?? ""
+            let trimmedAfter = after.drop { $0 == " " }
+            if let first = trimmedAfter.first {
+                if "月日号点时分秒".contains(first) { continue }
+                if let unitRegex = try? NSRegularExpression(pattern: "^(张|个|只|次|杯|瓶|盒|份|碗|盘|件|套|本|台|部|斤|克|升|米|双|条)"),
+                   unitRegex.firstMatch(in: String(trimmedAfter), range: NSRange(String(trimmedAfter).startIndex..., in: String(trimmedAfter))) != nil {
+                    continue
+                }
+            }
+            // 数字本身是数量词的一部分（两张 → 数字 两 不是 \d，跳过；12张 → 12 已被上面排除）
+
+            let multiplier: Decimal = substring(text, match.range(at: 4)) != nil ? 10_000 : 1
+            let currencyWord = substring(text, match.range(at: 5))
+            var currencyCode = defaultCurrency.rawValue
+            if let word = currencyWord,
+               let found = Knowledge.currencyWords.first(where: { $0.suffix == word }) {
+                currencyCode = found.code
+            } else if currencyWord == nil {
+                currencyCode = defaultCurrency.rawValue
+            }
+            if let candidate = makeCandidate(numberText, multiplier: multiplier, currency: currencyCode, defaultCurrency: defaultCurrency) {
+                results.append(candidate)
+            }
+        }
+        return results
+    }
+
+    private static func makeCandidate(
+        _ numberText: String,
+        multiplier: Decimal,
+        currency: String,
+        defaultCurrency: CurrencyCode
+    ) -> MoneyCandidate? {
+        guard var value = Decimal(string: numberText) else { return nil }
+        value *= multiplier          // 万
+        value *= 100                 // → minor units
+        let rounded = NSDecimalNumber(decimal: value).rounding(accordingToBehavior:
+            NSDecimalNumberHandler(roundingMode: .plain, scale: 0, raiseOnExactness: false, raiseOnOverflow: false, raiseOnUnderflow: false, raiseOnDivideByZero: false))
+        let minor = rounded.int64Value
+        guard minor >= 0 else { return nil }
+        let code = CurrencyCode(rawValue: currency) ?? defaultCurrency
+        return MoneyCandidate(minorUnits: minor, currency: code, confidence: FieldConfidence(0.9))
+    }
+
+    // MARK: - 商户提取
+
+    private static func extractMerchant(
+        text: String,
+        type: TransactionType,
+        matchedTypeKeyword: String?
+    ) -> (String?, String) {
+        let lower = text.lowercased()
+
+        // M1：已知词典最长匹配
+        for known in Knowledge.knownMerchants.sorted(by: { $0.count > $1.count }) {
+            if lower.contains(known) {
+                let display = known == "icloud" ? "iCloud" : (known == "uber" ? "Uber" : known)
+                return (display, "")
+            }
+        }
+
+        // M1.5：活动型商户（打车/加油/停车——动宾整体即商户）
+        for activity in Knowledge.activityMerchants where text.contains(activity) {
+            return (activity, "")
+        }
+
+        // M2：动宾结构 —— (吃|喝|买|点|叫|充)(了|值)?(个/一碗/数量/瓶)?(对象)
+        let verbPattern = "(?:吃|喝|买|点|叫|充)(?:了|值)?(?:[个碗瓶件本杯只次盒份套部]|[一二三四五六七八九十两\\d]{1,3}(?:张|个|只|次|杯|瓶|盒|份|碗|盘|件|套|本|部|斤|克|升|米|双|条))?([一-龥a-zA-Z]{1,10}?)(?=花了|花费|用了|付了|支付|，|,|。|！|？|\\s|\\d|$|就|再|又)"
+        if let match = matches(verbPattern, in: text).first,
+           let object = substring(text, match.range(at: 1)), !object.isEmpty {
+            return (object, "")
+        }
+
+        // M3：剔除金额/时间/类型词/账户线索后的残余名词段（取第一个非空段）
+        var residual = text
+        for pattern in [Knowledge.quantityPattern] + Knowledge.timePatterns + Knowledge.transferKeywords + Knowledge.incomeKeywords + Knowledge.expenseKeywords + Knowledge.activityMerchants + [Knowledge.accountPattern, Knowledge.walletPattern, "[¥￥$＄]?\\s*\\d+(?:\\.\\d+)?\\s*(?:万)?\\s*(?:美元|美金|日元|日圆|円|港币|港元|欧元|英镑|韩元|块钱|块|元)?", "一笔", "AA", "平摊", "分摊"] {
+            residual = residual.replacingOccurrences(of: pattern, with: " ", options: .regularExpression)
+        }
+        let trimSet = CharacterSet(charactersIn: "和跟与在到给就也都很有的")
+        for run in matches("[一-龥a-zA-Z]{1,12}", in: residual) {
+            if let runText = substring(residual, run.range) {
+                let cleaned = runText.trimmingCharacters(in: trimSet)
+                if !cleaned.isEmpty {
+                    return (cleaned, residual)
+                }
+            }
+        }
+
+        // 兜底：收入语义优先用工资产词（「工资到账」「收到红包」），再退到类型名词
+        for fallback in Knowledge.incomeMerchantFallback where text.contains(fallback) {
+            return (fallback, residual)
+        }
+        if let keyword = matchedTypeKeyword {
+            return (keyword, residual)
+        }
+        switch type {
+        case .income: return ("收入", residual)
+        case .transfer: return ("转账", residual)
+        case .refund: return ("退款", residual)
+        case .expense: return ("消费", residual)
+        }
+    }
+}

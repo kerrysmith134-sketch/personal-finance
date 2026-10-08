@@ -25,6 +25,7 @@ struct Money: Codable, Hashable, Sendable {
 - **绝对禁止 Double/Float 参与金融真值**；跨币种必须显式 FX
 - **交易金额恒正，方向由 TransactionType 决定**（Expense 和 Income 的 amount 都是 +100）——防 double negative
 - 方向由 **EconomicEffect** 承载：`{accountID, effect: increase|decrease, amount: Money}`
+- **多币种语义（实现定稿）**：`Transaction.amount` 保留原币种（真值，PRD §8.3）；`LedgerRecordCommand.effectAmount` 携带**账户币种**的效应金额，由 FX Provider 在**写入时快照汇率**折算——效应入库后余额重放永远确定（INV-17）。所有币种统一 ×100 minor 缩放（JPY 等零小数币种 v1 同样处理，已在代码注释文档化）
 - 金额计算经 `MoneyCalculator`（add/subtract/multiply），币种不匹配抛错
 - 账户余额 `AccountBalance` 必须带 `ledgerVersion`，否则无法判断是否过期
 

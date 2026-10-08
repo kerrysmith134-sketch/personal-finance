@@ -7,7 +7,8 @@ import YuzhangShared
 // 任何一步失败 ROLLBACK；幂等由 transaction_operations.idempotency_key UNIQUE 兜底。
 
 public actor LedgerStore {
-    private let db: SQLiteDatabase
+    // internal：同模块的 LedgerStore+Ports.swift 扩展需要访问。
+    let db: SQLiteDatabase
 
     public init(path: String) throws {
         db = try SQLiteDatabase(path: path)
@@ -62,8 +63,14 @@ public actor LedgerStore {
 
     // MARK: - Record（12 步事务契约）
 
+    /// LedgerPort 协议要求的精确签名。
     @discardableResult
-    public func record(_ command: LedgerRecordCommand, clock: YuzhangClock = SystemClock()) async throws -> Transaction {
+    public func record(_ command: LedgerRecordCommand) async throws -> Transaction {
+        try await record(command, clock: SystemClock())
+    }
+
+    @discardableResult
+    public func record(_ command: LedgerRecordCommand, clock: YuzhangClock) async throws -> Transaction {
         try db.execute("BEGIN IMMEDIATE")
         do {
             // 1. Idempotency check（返回第一次结果）

@@ -1,0 +1,59 @@
+import Foundation
+
+// 端口协议（依赖倒置，docs/01 §2 / Sprint 74 §20-23）：
+// Finance 层的解析管线只依赖这里的协议；YuzhangData 提供实现。
+// 访问链不变：Agent → Tool → Service → [Port] → SQLite（INV-03）。
+
+public struct MerchantRecord: Hashable, Codable, Sendable {
+    public let id: MerchantID
+    public let name: String
+    /// 归一化名（小写、去空白），查找键。
+    public let normalizedName: String
+    /// 已学习的默认分类（用户确认后记住，docs/00 §6 裁决：学习映射优先级最高）。
+    public let defaultCategoryID: CategoryID?
+
+    public init(id: MerchantID = MerchantID(), name: String, normalizedName: String, defaultCategoryID: CategoryID? = nil) {
+        self.id = id
+        self.name = name
+        self.normalizedName = normalizedName
+        self.defaultCategoryID = defaultCategoryID
+    }
+}
+
+public struct CategoryRecord: Hashable, Codable, Sendable {
+    public let id: CategoryID
+    public let name: String
+    public let isDefault: Bool
+
+    public init(id: CategoryID = CategoryID(), name: String, isDefault: Bool = false) {
+        self.id = id
+        self.name = name
+        self.isDefault = isDefault
+    }
+}
+
+/// Ledger 写入与读取端口（TransactionService 的下游）。
+public protocol LedgerPort: Sendable {
+    func record(_ command: LedgerRecordCommand) async throws -> Transaction
+    func fetchAccounts() async throws -> [Account]
+    func currentLedgerVersion() async throws -> Int64
+}
+
+/// 商户目录：查找（学习命中）+ 写入（确认后学习）。
+public protocol MerchantDirectory: Sendable {
+    func findMerchant(normalizedName: String) async throws -> MerchantRecord?
+    func upsertMerchant(name: String, categoryID: CategoryID?) async throws -> MerchantRecord
+}
+
+/// 分类目录：扁平分类体系（PRD §7：无层级，缺失时自动建「其他」）。
+public protocol CategoryDirectory: Sendable {
+    func findCategory(named: String) async throws -> CategoryRecord?
+    func ensureCategory(named: String) async throws -> CategoryRecord
+}
+
+public enum MerchantNormalizer {
+    /// 归一化商户名：去空白、小写。查找与学习的稳定键。
+    public static func normalize(_ name: String) -> String {
+        name.lowercased().filter { !$0.isWhitespace }
+    }
+}

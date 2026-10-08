@@ -52,6 +52,14 @@ swift build && swift test   # 内核与数据层（macOS 可跑）
 
 ## 里程碑
 
-Phase 0 规格蒸馏与奠基 → Phase 1 Ledger Truth → Phase 2 自然语言记账闭环
-→ Phase 3 财务智能 → Phase 4 信任与产品化（TestFlight）→ Phase 5 决策/主动性 + 双区提审。
-详见 [docs/00-evaluation.md](docs/00-evaluation.md) 的开发计划节。
+- [x] **Phase 0** 规格蒸馏（docs/ 八件套）+ 7 Package 骨架 + CI
+- [x] **Phase 1** Ledger Truth 内核（12 步事务契约 / 幂等 / Replay / Transfer Neutrality）
+- [x] **Phase 2a** 中文 NL 解析管线（本地规则引擎 + DateResolver + RecordPipeline + 商户学习闭环 + FX 快照 + 33 条 Golden Cases）
+- [ ] **Phase 2b** 云端 LLM 补全（Gateway Provider 选型）+ 确认卡片 UI + Siri/锁屏小组件
+- [ ] **Phase 3** 财务智能（Personal Model / Ask 语帐 / Forecast / Goals / Safe-to-Spend 首页）
+- [ ] **Phase 4** 信任与产品化 → TestFlight
+- [ ] **Phase 5** Decision/Action/Chief-of-Staff v0 → 双区提审
+
+```bash
+swift build && swift test   # 39 个测试全绿（含 33 条 Golden Cases）
+```

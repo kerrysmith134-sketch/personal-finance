@@ -32,7 +32,10 @@ public struct LedgerRecordCommand: Sendable {
     public let idempotencyKey: IdempotencyKey
     public let principal: PrincipalID
     public let type: TransactionType
+    /// 交易原币种金额（真值恒正）。跨境交易保留原币种（PRD §8.3）。
     public let amount: Money
+    /// 效应侧金额（账户币种）。缺省 = amount；跨境交易由 FX 快照折算，保证余额可重放。
+    public var effectAmount: Money?
     public let accountID: AccountID
     public let destinationAccountID: AccountID?
     public let occurredAt: Date
@@ -47,6 +50,7 @@ public struct LedgerRecordCommand: Sendable {
         principal: PrincipalID = PrincipalID("user"),
         type: TransactionType,
         amount: Money,
+        effectAmount: Money? = nil,
         accountID: AccountID,
         destinationAccountID: AccountID? = nil,
         occurredAt: Date,
@@ -60,6 +64,7 @@ public struct LedgerRecordCommand: Sendable {
         self.principal = principal
         self.type = type
         self.amount = amount
+        self.effectAmount = effectAmount
         self.accountID = accountID
         self.destinationAccountID = destinationAccountID
         self.occurredAt = occurredAt
@@ -68,6 +73,9 @@ public struct LedgerRecordCommand: Sendable {
         self.note = note
         self.source = source
     }
+
+    /// 效应金额（缺省等于原金额）。
+    public var resolvedEffectAmount: Money { effectAmount ?? amount }
 }
 
 /// 审计事件：不是 debug log，长期可审计（docs/03 §3）。

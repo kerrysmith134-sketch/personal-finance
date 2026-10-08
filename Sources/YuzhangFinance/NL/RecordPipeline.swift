@@ -1,0 +1,215 @@
+import Foundation
+import CryptoKit
+import YuzhangDomain
+import YuzhangShared
+
+// RecordPipeline：自然语言 → Draft → 确认 → Ledger 的编排器（TransactionService 角色，docs/02 §7）。
+// 链路冻结（docs/04 §3）：规则解析 → 确定性 Resolver → Draft → 用户确认 → LedgerPort.record。
+// LLM 永不直接写 Ledger；confirm 是唯一入账入口（INV-02/03）。
+
+public enum RecordPipelineError: Error, Equatable, Sendable {
+    case missingAmount
+    case missingAccount
+    case accountHintNotFound(String)
+    case missingMerchantResolution
+    case fxRateUnavailable(from: CurrencyCode, to: CurrencyCode)
+}
+
+/// FX 供给协议（Phase 3 接公开汇率源 + 本地缓存；INV-17：写入时快照汇率，保证可重放）。
+public protocol FXProvider: Sendable {
+    /// 1 单位 from = ? 单位 to。
+    func rate(from: CurrencyCode, to: CurrencyCode) async -> Decimal?
+}
+
+/// 同币种恒等；跨币种由真实 Provider 提供（测试用固定汇率）。
+public struct ConstantFXProvider: FXProvider {
+    public init() {}
+    public func rate(from: CurrencyCode, to: CurrencyCode) async -> Decimal? {
+        from == to ? 1 : nil
+    }
+}
+
+/// 固定汇率表（测试/演示）。
+public struct FixedRateFXProvider: FXProvider {
+    private let table: [String: Decimal]
+    public init(_ table: [String: Decimal]) { self.table = table }
+    public func rate(from: CurrencyCode, to: CurrencyCode) async -> Decimal? {
+        table["\(from.rawValue)-\(to.rawValue)"]
+    }
+}
+
+public final class RecordPipeline: Sendable {
+    public let ledger: any LedgerPort
+    public let merchants: any MerchantDirectory
+    public let categories: any CategoryDirectory
+    public let clock: YuzhangClock
+    public let timeZone: TimeZone
+    public let parserConfig: NLParserConfig
+    public let fx: any FXProvider
+
+    public init(
+        ledger: any LedgerPort,
+        merchants: any MerchantDirectory,
+        categories: any CategoryDirectory,
+        clock: YuzhangClock = SystemClock(),
+        timeZone: TimeZone = .current,
+        parserConfig: NLParserConfig = .standard,
+        fx: any FXProvider = ConstantFXProvider()
+    ) {
+        self.ledger = ledger
+        self.merchants = merchants
+        self.categories = categories
+        self.clock = clock
+        self.timeZone = timeZone
+        self.parserConfig = parserConfig
+        self.fx = fx
+    }
+
+    // MARK: - Draft
+
+    /// 说一句话 → 待确认卡片的数据（Draft ≠ Transaction）。
+    /// 学习命中（已记住的商户→分类）在此直接应用。
+    public func draft(from rawInput: String) async throws -> TransactionDraft {
+        let parsed = ChineseRuleParser.parse(rawInput, config: parserConfig)
+        var extraction = parsed.extraction
+        let reference = clock.now()
+
+        var draft = TransactionDraft(extraction: extraction, type: extraction.type ?? .expense)
+
+        // 金额解析：币种未标明 → 默认账户币种（在 resolveAccount 后回填）；已标明 → 原币种
+        if let candidate = extraction.amount {
+            draft.resolvedAmount = Money(
+                minorUnits: candidate.minorUnits,
+                currency: candidate.currency ?? parserConfig.defaultCurrency
+            )
+        }
+
+        // 时间解析（确定性）
+        draft.resolvedDate = DateResolver.resolve(
+            expression: extraction.dateExpression,
+            reference: reference,
+            timeZone: timeZone
+        ) ?? reference
+
+        // 账户解析：显式线索（模糊包含匹配）> 默认账户
+        let accounts = try await ledger.fetchAccounts()
+        let resolvedAccount = resolveAccount(hint: extraction.accountHint, accounts: accounts)
+        draft.resolvedAccountID = resolvedAccount?.id
+        if let account = resolvedAccount, extraction.amount?.currency == parserConfig.defaultCurrency,
+           extraction.amount != nil, !hasExplicitCurrency(rawInput) {
+            // 未标明币种 → 跟随账户币种
+            draft.resolvedAmount = extraction.amount.flatMap { Money(minorUnits: $0.minorUnits, currency: account.currency) }
+        }
+
+        // 商户与分类解析：学习映射 > 内容关键词（extraction.category）> 其他
+        if let merchantText = extraction.merchant {
+            let normalized = MerchantNormalizer.normalize(merchantText)
+            if let learned = try await merchants.findMerchant(normalizedName: normalized) {
+                draft.resolvedMerchantID = learned.id
+                if let learnedCategory = learned.defaultCategoryID {
+                    draft.resolvedCategoryID = learnedCategory
+                }
+            }
+        }
+        if draft.resolvedCategoryID == nil, let hint = extraction.category {
+            if let category = try await categories.findCategory(named: hint) {
+                draft.resolvedCategoryID = category.id
+            } else if hint != Knowledge.fallbackCategory {
+                let created = try await categories.ensureCategory(named: hint)
+                draft.resolvedCategoryID = created.id
+            }
+        }
+        if draft.resolvedCategoryID == nil {
+            let fallback = try await categories.ensureCategory(named: Knowledge.fallbackCategory)
+            draft.resolvedCategoryID = fallback.id
+        }
+        if draft.resolvedMerchantID == nil, let merchantText = extraction.merchant {
+            // 新商户：确认时创建（学习发生在 confirm 之后）
+            let created = try await merchants.upsertMerchant(name: merchantText, categoryID: nil)
+            draft.resolvedMerchantID = created.id
+        }
+
+        return draft
+    }
+
+    // MARK: - Confirm（唯一入账入口）
+
+    /// 用户右滑确认。幂等键 = 原始输入 + 参考日期（同输入同日重复确认只入一笔）。
+    @discardableResult
+    public func confirm(
+        _ draft: TransactionDraft,
+        rawInput: String,
+        source: TransactionSource
+    ) async throws -> Transaction {
+        guard let amount = draft.resolvedAmount else { throw RecordPipelineError.missingAmount }
+        guard let accountID = draft.resolvedAccountID else { throw RecordPipelineError.missingAccount }
+
+        // 多币种折算（写入时快照汇率，PRD §8.3 + docs/02 §2）：原币种保留在 amount，效应按账户币种。
+        let accounts = try await ledger.fetchAccounts()
+        guard let account = accounts.first(where: { $0.id == accountID }) else {
+            throw LedgerError.accountNotFound(accountID)
+        }
+        var effectAmount: Money?
+        if amount.currency != account.currency {
+            guard let rate = await fx.rate(from: amount.currency, to: account.currency) else {
+                throw RecordPipelineError.fxRateUnavailable(from: amount.currency, to: account.currency)
+            }
+            // minor×rate 直接得到目标币种 minor（统一 ×100 缩放；JPY 等零小数币种 v1 同样按 ×100 存储并文档化）
+            var converted = Decimal(amount.minorUnits) * rate
+            converted = NSDecimalNumber(decimal: converted).rounding(accordingToBehavior:
+                NSDecimalNumberHandler(roundingMode: .plain, scale: 0, raiseOnExactness: false, raiseOnOverflow: false, raiseOnUnderflow: false, raiseOnDivideByZero: false)).decimalValue
+            effectAmount = try Money(minorUnits: NSDecimalNumber(decimal: converted).int64Value, currency: account.currency)
+        }
+
+        let command = LedgerRecordCommand(
+            idempotencyKey: IdempotencyKey(Self.idempotencyKey(rawInput: rawInput, reference: clock.now())),
+            type: draft.type,
+            amount: amount,
+            effectAmount: effectAmount,
+            accountID: accountID,
+            destinationAccountID: draft.resolvedDestinationAccountID,
+            occurredAt: draft.resolvedDate ?? clock.now(),
+            merchantID: draft.resolvedMerchantID,
+            categoryID: draft.resolvedCategoryID,
+            note: draft.extraction.note,
+            source: source
+        )
+        let transaction = try await ledger.record(command)
+
+        // 学习闭环（L1）：确认即学习 merchant→category（显式确认是最高价值信号，docs/01 §6）
+        if draft.resolvedMerchantID != nil, let categoryID = draft.resolvedCategoryID {
+            _ = try? await merchants.upsertMerchant(
+                name: draft.extraction.merchant ?? "",
+                categoryID: categoryID
+            )
+        }
+        return transaction
+    }
+
+    // MARK: - Helpers
+
+    private func resolveAccount(hint: String?, accounts: [Account]) -> Account? {
+        guard !accounts.isEmpty else { return nil }
+        if let hint {
+            let normalized = MerchantNormalizer.normalize(hint)
+            if let matched = accounts.first(where: { MerchantNormalizer.normalize($0.name).contains(normalized) }) {
+                return matched
+            }
+            // 找不到线索账户 → 回落默认账户（不阻塞记账，INV-18）
+        }
+        return accounts.first { $0.isDefault } ?? accounts.first
+    }
+
+    private func hasExplicitCurrency(_ rawInput: String) -> Bool {
+        let lower = rawInput.lowercased()
+        if lower.contains("¥") || lower.contains("￥") || lower.contains("$") || lower.contains("＄") { return true }
+        return Knowledge.currencyWords.contains(where: { rawInput.contains($0.suffix) })
+    }
+
+    static func idempotencyKey(rawInput: String, reference: Date) -> String {
+        let day = Int(reference.timeIntervalSince1970 / 86_400)
+        let payload = "\(rawInput.trimmingCharacters(in: .whitespacesAndNewlines))|\(day)"
+        let digest = SHA256.hash(data: Data(payload.utf8))
+        return "nl:" + digest.map { String(format: "%02x", $0) }.joined()
+    }
+}

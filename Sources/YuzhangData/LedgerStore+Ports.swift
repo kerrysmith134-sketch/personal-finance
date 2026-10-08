@@ -1,0 +1,92 @@
+import Foundation
+import YuzhangDomain
+
+// LedgerStore 对 Domain 端口协议的实现（依赖倒置，docs/01 §2）：
+// Finance 层只看 LedgerPort / MerchantDirectory / CategoryDirectory，不知道 SQLite。
+
+extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory {
+    // MARK: - MerchantDirectory
+
+    public func findMerchant(normalizedName: String) async throws -> MerchantRecord? {
+        let rows = try db.rows(
+            "SELECT m.id, m.name, m.normalized_name, m.default_category_id FROM merchants m WHERE m.normalized_name = ?",
+            [.text(normalizedName)]
+        )
+        guard let row = rows.first,
+              let idText = row["id"]?.text, let id = UUID(uuidString: idText),
+              let name = row["name"]?.text else { return nil }
+        let categoryID = row["default_category_id"]?.text.flatMap(UUID.init(uuidString:)).map(CategoryID.init)
+        return MerchantRecord(
+            id: MerchantID(id),
+            name: name,
+            normalizedName: row["normalized_name"]?.text ?? normalizedName,
+            defaultCategoryID: categoryID
+        )
+    }
+
+    /// 确认后学习 / 新商户建档。同一 normalized_name 只有一行，更新 default_category_id。
+    @discardableResult
+    public func upsertMerchant(name: String, categoryID: CategoryID?) async throws -> MerchantRecord {
+        let normalized = MerchantNormalizer.normalize(name)
+        if let existing = try await findMerchant(normalizedName: normalized) {
+            if let categoryID {
+                try db.run(
+                    "UPDATE merchants SET default_category_id = ? WHERE id = ?",
+                    [.text(categoryID.rawValue.uuidString), .text(existing.id.rawValue.uuidString)]
+                )
+            }
+            return MerchantRecord(
+                id: existing.id,
+                name: existing.name,
+                normalizedName: existing.normalizedName,
+                defaultCategoryID: categoryID ?? existing.defaultCategoryID
+            )
+        }
+        let record = MerchantRecord(name: name, normalizedName: normalized, defaultCategoryID: categoryID)
+        try db.run(
+            "INSERT INTO merchants (id, name, normalized_name, default_category_id) VALUES (?,?,?,?)",
+            [
+                .text(record.id.rawValue.uuidString), .text(name), .text(normalized),
+                categoryID.map { .text($0.rawValue.uuidString) } ?? .null,
+            ]
+        )
+        return record
+    }
+
+    // MARK: - CategoryDirectory
+
+    public func findCategory(named name: String) async throws -> CategoryRecord? {
+        let rows = try db.rows("SELECT id, name, is_default FROM categories WHERE name = ?", [.text(name)])
+        guard let row = rows.first,
+              let idText = row["id"]?.text, let id = UUID(uuidString: idText),
+              let name_ = row["name"]?.text else { return nil }
+        return CategoryRecord(id: CategoryID(id), name: name_, isDefault: (row["is_default"]?.int ?? 0) == 1)
+    }
+
+    @discardableResult
+    public func ensureCategory(named name: String) async throws -> CategoryRecord {
+        if let existing = try await findCategory(named: name) { return existing }
+        let record = CategoryRecord(name: name)
+        try db.run(
+            "INSERT INTO categories (id, name, sort_order, is_default) VALUES (?,?,0,0)",
+            [.text(record.id.rawValue.uuidString), .text(name)]
+        )
+        return record
+    }
+
+    /// 冷启动预置分类（PRD §7.1：首次启动预置，不要求用户确认）。
+    public func seedDefaultCategories() async throws {
+        let defaults = [
+            "餐饮", "咖啡饮品", "外卖", "交通", "加油", "购物", "日用", "服饰", "数码",
+            "娱乐", "旅行", "医疗", "教育", "住房", "通讯", "订阅", "人情", "宠物", "运动", "其他",
+        ]
+        for (index, name) in defaults.enumerated() {
+            if try await findCategory(named: name) != nil { continue }
+            let record = CategoryRecord(name: name)
+            try db.run(
+                "INSERT INTO categories (id, name, sort_order, is_default) VALUES (?,?,?,?)",
+                [.text(record.id.rawValue.uuidString), .text(name), .int(Int64(index)), .int(1)]
+            )
+        }
+    }
+}

@@ -16,16 +16,17 @@ public enum EconomicEventFactory {
         destination: Account?
     ) throws -> EconomicEvent {
         try validate(command: command, account: account, destination: destination)
+        let effectAmount = command.resolvedEffectAmount
 
         var effects: [EconomicEffect] = []
         switch command.type {
         case .expense:
-            effects.append(.init(accountID: account.id, direction: .decrease, amount: command.amount))
+            effects.append(.init(accountID: account.id, direction: .decrease, amount: effectAmount))
         case .income, .refund:
-            effects.append(.init(accountID: account.id, direction: .increase, amount: command.amount))
+            effects.append(.init(accountID: account.id, direction: .increase, amount: effectAmount))
         case .transfer:
-            effects.append(.init(accountID: account.id, direction: .decrease, amount: command.amount))
-            effects.append(.init(accountID: command.destinationAccountID!, direction: .increase, amount: command.amount))
+            effects.append(.init(accountID: account.id, direction: .decrease, amount: effectAmount))
+            effects.append(.init(accountID: command.destinationAccountID!, direction: .increase, amount: effectAmount))
         }
 
         return EconomicEvent(
@@ -36,17 +37,20 @@ public enum EconomicEventFactory {
         )
     }
 
-    /// 4-6 步校验：账户 / 金额 / 币种（事务契约的纯函数部分）。
+    /// 4-6 步校验：金额恒正；效应金额（账户币种）与账户匹配；转账双边存在、不同账户。
+    /// 原币种 amount 只要求 > 0 —— 跨币种由 effectAmount 携带账户币种。
     public static func validate(
         command: LedgerRecordCommand,
         account: Account,
         destination: Account?
     ) throws {
         guard command.amount.minorUnits > 0 else { throw LedgerError.invalidAmount }
-        guard command.amount.currency == account.currency else {
+        let effectAmount = command.resolvedEffectAmount
+        guard effectAmount.minorUnits > 0 else { throw LedgerError.invalidAmount }
+        guard effectAmount.currency == account.currency else {
             throw LedgerError.currencyMismatchWithAccount(
                 expected: account.currency,
-                actual: command.amount.currency
+                actual: effectAmount.currency
             )
         }
         if command.type == .transfer {
@@ -54,10 +58,10 @@ public enum EconomicEventFactory {
                 throw LedgerError.transferRequiresDestination
             }
             guard destID != account.id else { throw LedgerError.transferSourceEqualsDestination }
-            guard dest.currency == command.amount.currency else {
+            guard dest.currency == effectAmount.currency else {
                 throw LedgerError.currencyMismatchWithAccount(
                     expected: dest.currency,
-                    actual: command.amount.currency
+                    actual: effectAmount.currency
                 )
             }
         }

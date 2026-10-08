@@ -24,16 +24,20 @@ protocol LLMGateway {
 
 本地规则引擎始终兜底：低复杂度表达（「咖啡 35」）不调用云端（成本与离线可用，INV-18）。
 
-## 3. Resolution Pipeline（TransactionAgent 的真相，Sprint 87）
+## 3. Resolution Pipeline（TransactionAgent 的真相，Sprint 87）——✅ 本地段已实现
 
 TransactionAgent **不是**让 LLM 生成交易，而是受约束的解析管线：
 
 ```
 用户输入 → [本地] 规则预解析（金额/时间词/类型）→ [本地] 分类匹配（商户映射）
-        → 置信度不足 → [云端] LLM 语义抽取（只输出 Extraction 候选）
+        → 置信度不足 → [云端] LLM 语义抽取（只输出 Extraction 候选）   ← Phase 2b
         → 确定性 Resolver：DateResolver / MoneyResolver / MerchantResolver / CategoryResolver / AccountResolver
         → TransactionDraft → 确认卡片 → 用户确认/修改 → TransactionService → Ledger
 ```
+
+**已实现**（`YuzhangFinance/NL/`）：`ChineseRuleParser`（类型关键词→币种金额扫描→周期标记→时间词→账户线索→商户 M1 词典/活动型/M2 动宾/M3 残余→分类关键词）、`DateResolver`（时段小时表冻结：早8/中12/下15/晚20/半夜23）、`RecordPipeline`（draft/confirm、幂等键=输入+日、学习闭环：确认即写 merchant→category，已学映射优先于关键词建议）、FX 快照折算（`FXProvider` 协议 + 常量/固定实现，真实汇率源 Phase 3）。
+
+**分类优先级（实现裁决，覆盖冻结链）**：显式指定 > **已学习商户映射** > 内容关键词 > 内置商户默认 > 其他。理由：平台型商户（淘宝/京东）信息量低，「淘宝买键盘」应按内容归类；学习来自用户显式确认，高于一切猜测。
 
 - LLM 输出的日期永远是 `dateExpression`（「昨天晚上」），确定性解析
 - 币种/分类优先级链见 docs/02 §10

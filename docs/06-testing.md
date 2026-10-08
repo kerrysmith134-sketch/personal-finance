@@ -53,12 +53,14 @@ L1 Unit  L2 Property  L3 Golden  L4 Integration  L5 End-to-End
 
 **不要一开始就做自主 AI CFO。**
 
-## 5. 本仓库已落地的首批测试
+## 5. 本仓库已落地的测试（39 个用例全绿）
 
-- `MoneyTests`：加/减/乘、币种不匹配抛错、恒正约束、minor units
-- `TransferNeutralityTests`：转账前后 Income/Expense/净现金流不变
-- `IdempotencyTests`：同 key 两次 record → 单笔交易
-- `ReplayTests`：增量状态 == 全量重放状态（随机操作序列，固定种子）
+- `MoneyTests`（7）：加/减/乘、币种不匹配抛错、恒正约束、minor units、强类型 ID
+- `FinancialStateEngineTests`（4）：**Replay 一致性**（随机 100 笔增量==重放）、**Transfer Neutrality**、转账校验、效应方向恒正
+- `LedgerStoreTests`（10）：**幂等**（同 key 单笔）、不同 key 分笔、校验失败整体回滚、重放余额、转账端到端、迁移可重入、跨实例持久化、审计链
+- `DateResolverTests`（8）：时段表、相对日、上月、显式日期、确定性
+- `GoldenRunnerTests`（2）：**33 条 NL Golden Cases**（`Tests/YuzhangFinanceTests/GoldenCases/nl_record.json`，覆盖 PRD 全部 15 条基准 + 多币种/数量词/周期/AA/账户指定）+ 解析确定性
+- `RecordPipelineTests`（8）：端到端 账户线索/默认账户/入账重放/**幂等确认**/**学习覆盖关键词（已记住）**/多币种 FX 快照/分类自动建目/置信度门控
 
 ## 6. Phase 门禁（合并到 main 的最低要求）
 

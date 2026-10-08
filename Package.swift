@@ -54,11 +54,12 @@ let package = Package(
         ),
         .testTarget(
             name: "YuzhangFinanceTests",
-            dependencies: ["YuzhangFinance", "YuzhangDomain"]
+            dependencies: ["YuzhangFinance", "YuzhangDomain"],
+            resources: [.copy("GoldenCases")]
         ),
         .testTarget(
             name: "YuzhangDataTests",
-            dependencies: ["YuzhangData", "YuzhangFinance", "YuzhangDomain"]
+            dependencies: ["YuzhangData", "YuzhangFinance", "YuzhangDomain", "YuzhangShared"]
         ),
     ],
     swiftLanguageModes: [.v6]
