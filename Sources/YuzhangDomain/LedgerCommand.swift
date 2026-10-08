@@ -18,6 +18,7 @@ public struct PrincipalID: Hashable, Codable, Sendable, CustomStringConvertible 
 
 public enum LedgerError: Error, Equatable, Sendable {
     case accountNotFound(AccountID)
+    case categoryNameTaken(String)
     case accountArchived(AccountID)
     case invalidAmount
     case currencyMismatchWithAccount(expected: CurrencyCode, actual: CurrencyCode)

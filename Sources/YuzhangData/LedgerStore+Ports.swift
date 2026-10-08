@@ -125,6 +125,56 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory {
         )
     }
 
+    /// 重命名分类（同名单向重名拒绝）。
+    public func renameCategory(_ id: CategoryID, to newName: String) async throws {
+        if let existing = try await findCategory(named: newName), existing.id != id {
+            throw LedgerError.categoryNameTaken(newName)
+        }
+        try db.run("UPDATE categories SET name = ? WHERE id = ?",
+                   [.text(newName), .text(id.rawValue.uuidString)])
+    }
+
+    /// 删除分类（PRD §7.3：该分类下交易移至「其他」）。
+    public func deleteCategory(_ id: CategoryID) async throws {
+        guard let fallback = try await findCategory(named: "其他") else {
+            throw LedgerError.accountNotFound(AccountID()) // 复用错误通道；「其他」必存在（冷启动预置）
+        }
+        if fallback.id == id { return } // 「其他」本身不可删
+        try db.execute("BEGIN IMMEDIATE")
+        do {
+            try db.run("UPDATE transactions SET category_id = ? WHERE category_id = ?",
+                       [.text(fallback.id.rawValue.uuidString), .text(id.rawValue.uuidString)])
+            try db.run("UPDATE merchants SET default_category_id = ? WHERE default_category_id = ?",
+                       [.text(fallback.id.rawValue.uuidString), .text(id.rawValue.uuidString)])
+            try db.run("DELETE FROM categories WHERE id = ?",
+                       [.text(id.rawValue.uuidString)])
+            try db.execute("COMMIT")
+        } catch {
+            try? db.execute("ROLLBACK")
+            throw error
+        }
+    }
+
+    /// 设默认账户：先清空其他默认，再置位（唯一默认不变量）。
+    public func setDefaultAccount(_ id: AccountID) async throws {
+        try db.execute("BEGIN IMMEDIATE")
+        do {
+            try db.run("UPDATE accounts SET is_default = 0")
+            try db.run("UPDATE accounts SET is_default = 1, updated_at = ? WHERE id = ?",
+                       [.text(ISO8601.string(from: Date())), .text(id.rawValue.uuidString)])
+            try db.execute("COMMIT")
+        } catch {
+            try? db.execute("ROLLBACK")
+            throw error
+        }
+    }
+
+    /// 重命名账户。
+    public func renameAccount(_ id: AccountID, to newName: String) async throws {
+        try db.run("UPDATE accounts SET name = ?, updated_at = ? WHERE id = ?",
+                   [.text(newName), .text(ISO8601.string(from: Date())), .text(id.rawValue.uuidString)])
+    }
+
     public func findCategoryName(_ id: CategoryID) async throws -> String? {
         let rows = try db.rows("SELECT name FROM categories WHERE id = ?", [.text(id.rawValue.uuidString)])
         return rows.first?["name"]?.text

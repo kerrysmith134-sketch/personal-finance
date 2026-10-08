@@ -124,3 +124,48 @@ final class GapCloseTests: XCTestCase {
         XCTAssertEqual(finalBalance, -5_455_000) // 期初 0 − Σ(100..999 minor)×10000 笔
     }
 }
+
+/// 管理操作不变量（R13 TDD 附加轮）：分类删除归「其他」、默认账户唯一、重命名。
+extension GapCloseTests {
+    func testR13_DeleteCategoryReassignsToOther() async throws {
+        let dining = try await store.findCategory(named: "餐饮")!
+        let account = try await store.fetchAccounts().first!
+        _ = try await store.record(LedgerRecordCommand(
+            idempotencyKey: IdempotencyKey("cat-del-1"), type: .expense,
+            amount: Money(unchecked: 1_000, currency: .cny), accountID: account.id,
+            occurredAt: Date(), categoryID: dining.id, source: .manual
+        ))
+        try await store.deleteCategory(dining.id)
+
+        let other = try await store.findCategory(named: "其他")!
+        let txs = try await store.fetchTransactions()
+        XCTAssertEqual(txs.first?.categoryID, other.id, "被删分类的交易必须移至「其他」（PRD §7.3）")
+        let diningGone = try await store.findCategory(named: "餐饮")
+        XCTAssertNil(diningGone)
+    }
+
+    func testR13_OtherCategoryNotDeletable() async throws {
+        let other = try await store.findCategory(named: "其他")!
+        try await store.deleteCategory(other.id)
+        let stillThere = try await store.findCategory(named: "其他")
+        XCTAssertNotNil(stillThere, "「其他」不可删除")
+    }
+
+    func testR13_DefaultAccountUniqueness() async throws {
+        let bank = try await store.createAccount(name: "银行卡", type: .bank, currency: .cny)
+        try await store.setDefaultAccount(bank.id)
+        let accounts = try await store.fetchAccounts()
+        XCTAssertEqual(accounts.filter { $0.isDefault }.count, 1, "默认账户必须唯一")
+        XCTAssertEqual(accounts.first { $0.isDefault }?.id, bank.id)
+    }
+
+    func testR13_RenameCategoryDuplicateRejected() async throws {
+        let dining = try await store.findCategory(named: "餐饮")!
+        do {
+            try await store.renameCategory(dining.id, to: "交通") // 与已有分类重名
+            XCTFail("重名应被拒绝")
+        } catch let error as LedgerError {
+            XCTAssertEqual(error, .categoryNameTaken("交通"))
+        }
+    }
+}
