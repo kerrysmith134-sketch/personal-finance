@@ -69,14 +69,27 @@ public actor LedgerStore {
         try await record(command, clock: SystemClock())
     }
 
+    /// 导入等批量场景：区分「新建」与「幂等命中」，调用方可统计真实新增数。
+    public func recordIfNew(_ command: LedgerRecordCommand) async throws -> (transaction: Transaction, isNew: Bool) {
+        try await recordIfNew(command, clock: SystemClock())
+    }
+
+    public func recordIfNew(_ command: LedgerRecordCommand, clock: YuzhangClock) async throws -> (transaction: Transaction, isNew: Bool) {
+        try await recordDetailed(command, clock: clock)
+    }
+
     @discardableResult
     public func record(_ command: LedgerRecordCommand, clock: YuzhangClock) async throws -> Transaction {
+        try await recordDetailed(command, clock: clock).transaction
+    }
+
+    private func recordDetailed(_ command: LedgerRecordCommand, clock: YuzhangClock) async throws -> (transaction: Transaction, isNew: Bool) {
         try db.execute("BEGIN IMMEDIATE")
         do {
             // 1. Idempotency check（返回第一次结果）
             if let existing = try existingTransaction(for: command.idempotencyKey) {
                 try db.execute("ROLLBACK")
-                return existing
+                return (existing, false)
             }
             // 4-6. 校验账户 / 金额 / 币种（授权在 P0 由服务端 principal 占位，Phase 5 接 Permission 表）
             guard let account = try fetchAccountLocked(command.accountID) else {
@@ -115,7 +128,7 @@ public actor LedgerStore {
             try insertAudit(.init(actorType: .user, actorID: command.principal.rawValue, actionType: .recordTransaction, targetType: "transaction", targetID: command.id.rawValue.uuidString, result: "ok", createdAt: now))
             // 12. COMMIT
             try db.execute("COMMIT")
-            return transaction
+            return (transaction, true)
         } catch {
             try? db.execute("ROLLBACK")
             throw error

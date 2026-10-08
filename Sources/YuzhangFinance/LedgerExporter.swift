@@ -78,4 +78,16 @@ enum ISO8601Format {
         f.timeZone = TimeZone(identifier: "UTC")!
         return f.string(from: date)
     }
+
+    /// 兼容带/不带毫秒两种格式（内部存储带毫秒，CSV 导出不带）。
+    static func date(from string: String) -> Date? {
+        let plain = ISO8601DateFormatter()
+        plain.formatOptions = [.withInternetDateTime]
+        plain.timeZone = TimeZone(identifier: "UTC")!
+        if let d = plain.date(from: string) { return d }
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        fractional.timeZone = TimeZone(identifier: "UTC")!
+        return fractional.date(from: string)
+    }
 }

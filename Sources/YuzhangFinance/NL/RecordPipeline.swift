@@ -154,17 +154,9 @@ public final class RecordPipeline: Sendable {
         guard let account = accounts.first(where: { $0.id == accountID }) else {
             throw LedgerError.accountNotFound(accountID)
         }
-        var effectAmount: Money?
-        if amount.currency != account.currency {
-            guard let rate = await fx.rate(from: amount.currency, to: account.currency) else {
-                throw RecordPipelineError.fxRateUnavailable(from: amount.currency, to: account.currency)
-            }
-            // minor×rate 直接得到目标币种 minor（统一 ×100 缩放；JPY 等零小数币种 v1 同样按 ×100 存储并文档化）
-            var converted = Decimal(amount.minorUnits) * rate
-            converted = NSDecimalNumber(decimal: converted).rounding(accordingToBehavior:
-                NSDecimalNumberHandler(roundingMode: .plain, scale: 0, raiseOnExactness: false, raiseOnOverflow: false, raiseOnUnderflow: false, raiseOnDivideByZero: false)).decimalValue
-            effectAmount = try Money(minorUnits: NSDecimalNumber(decimal: converted).int64Value, currency: account.currency)
-        }
+        let effectAmount = try await Self.resolveEffectAmount(
+            amount: amount, accountCurrency: account.currency, fx: fx
+        )
 
         let command = LedgerRecordCommand(
             idempotencyKey: IdempotencyKey(Self.idempotencyKey(rawInput: rawInput, reference: clock.now())),
@@ -192,6 +184,21 @@ public final class RecordPipeline: Sendable {
     }
 
     // MARK: - Helpers
+
+    /// 跨币种效应折算（写入时汇率快照；同币种返回 nil 表示无需 effectAmount）。
+    /// minor×rate 直接得到目标币种 minor（统一 ×100 缩放；JPY 等零小数币种 v1 同样按 ×100 存储并文档化）。
+    public static func resolveEffectAmount(
+        amount: Money, accountCurrency: CurrencyCode, fx: FXProvider
+    ) async throws -> Money? {
+        guard amount.currency != accountCurrency else { return nil }
+        guard let rate = await fx.rate(from: amount.currency, to: accountCurrency) else {
+            throw RecordPipelineError.fxRateUnavailable(from: amount.currency, to: accountCurrency)
+        }
+        var converted = Decimal(amount.minorUnits) * rate
+        converted = NSDecimalNumber(decimal: converted).rounding(accordingToBehavior:
+            NSDecimalNumberHandler(roundingMode: .plain, scale: 0, raiseOnExactness: false, raiseOnOverflow: false, raiseOnUnderflow: false, raiseOnDivideByZero: false)).decimalValue
+        return try Money(minorUnits: NSDecimalNumber(decimal: converted).int64Value, currency: accountCurrency)
+    }
 
     private func resolveAccount(hint: String?, accounts: [Account]) -> Account? {
         guard !accounts.isEmpty else { return nil }

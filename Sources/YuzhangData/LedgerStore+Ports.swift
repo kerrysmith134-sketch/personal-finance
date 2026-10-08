@@ -55,6 +55,25 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory {
 
     // MARK: - CategoryDirectory
 
+    public func findMerchant(id: MerchantID) async throws -> MerchantRecord? {
+        let rows = try db.rows(
+            "SELECT id, name, normalized_name, default_category_id FROM merchants WHERE id = ?",
+            [.text(id.rawValue.uuidString)]
+        )
+        guard let row = rows.first, let name = row["name"]?.text else { return nil }
+        return MerchantRecord(
+            id: id,
+            name: name,
+            normalizedName: row["normalized_name"]?.text ?? "",
+            defaultCategoryID: row["default_category_id"]?.text.flatMap(UUID.init(uuidString:)).map(CategoryID.init)
+        )
+    }
+
+    public func findCategoryName(_ id: CategoryID) async throws -> String? {
+        let rows = try db.rows("SELECT name FROM categories WHERE id = ?", [.text(id.rawValue.uuidString)])
+        return rows.first?["name"]?.text
+    }
+
     public func findCategory(named name: String) async throws -> CategoryRecord? {
         let rows = try db.rows("SELECT id, name, is_default FROM categories WHERE name = ?", [.text(name)])
         guard let row = rows.first,

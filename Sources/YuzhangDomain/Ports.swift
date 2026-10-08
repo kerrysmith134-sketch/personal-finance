@@ -35,6 +35,8 @@ public struct CategoryRecord: Hashable, Codable, Sendable {
 /// Ledger 写入与读取端口（TransactionService 的下游）。
 public protocol LedgerPort: Sendable {
     func record(_ command: LedgerRecordCommand) async throws -> Transaction
+    /// 批量导入用：区分新建与幂等命中。
+    func recordIfNew(_ command: LedgerRecordCommand) async throws -> (transaction: Transaction, isNew: Bool)
     func fetchAccounts() async throws -> [Account]
     func currentLedgerVersion() async throws -> Int64
 }
