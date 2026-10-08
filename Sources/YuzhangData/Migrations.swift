@@ -4,7 +4,7 @@ import Foundation
 // 001 基线对应 Migrations/001_initial.sql；两处必须同步维护（测试校验一致性）。
 
 enum Migrations {
-    static let latestVersion: Int64 = 1
+    static let latestVersion: Int64 = 2
 
     static let migration001 = """
     -- 语帐 Ledger 基线（Truth 表族 + 版本表）
@@ -117,15 +117,61 @@ enum Migrations {
             )
         }
         if current < 1 {
-            try db.execute("BEGIN IMMEDIATE")
-            do {
-                try db.execute(migration001)
-                try db.execute("PRAGMA user_version = 1")
-                try db.execute("COMMIT")
-            } catch {
-                try? db.execute("ROLLBACK")
-                throw error
-            }
+            try applyStep(db, migration001, toVersion: 1)
+        }
+        if current < 2 {
+            try applyStep(db, migration002GoalsActions, toVersion: 2)
         }
     }
+
+    /// 单步迁移：独立事务 + 版本戳；失败整体回滚（docs/03 §4）。
+    private static func applyStep(_ db: SQLiteDatabase, _ sql: String, toVersion v: Int64) throws {
+        try db.execute("BEGIN IMMEDIATE")
+        do {
+            try db.execute(sql)
+            try db.execute("PRAGMA user_version = \(v)")
+            try db.execute("COMMIT")
+        } catch {
+            try? db.execute("ROLLBACK")
+            throw error
+        }
+    }
+
+    static let migration002GoalsActions = """
+    -- 目标 + 动作（Phase 5a：ActionKernel v0 落地）
+    CREATE TABLE goals (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        target_minor INTEGER NOT NULL CHECK (target_minor > 0),
+        currency_code TEXT NOT NULL,
+        deadline TEXT,
+        priority INTEGER NOT NULL DEFAULT 5,
+        status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','paused','achieved','abandoned')),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE actions (
+        id TEXT PRIMARY KEY,
+        type TEXT NOT NULL,
+        parameters_json TEXT NOT NULL,
+        risk_level TEXT NOT NULL,
+        requires_confirmation INTEGER NOT NULL,
+        authorization_scope_json TEXT,
+        status TEXT NOT NULL CHECK (status IN ('proposed','awaitingConfirmation','authorized','executing','completed','failed','unknownOutcome','rejected','cancelled')),
+        idempotency_key TEXT UNIQUE,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE action_executions (
+        id TEXT PRIMARY KEY,
+        action_id TEXT NOT NULL REFERENCES actions(id),
+        state TEXT NOT NULL CHECK (state IN ('executing','completed','failed','unknownOutcome')),
+        idempotency_key TEXT NOT NULL UNIQUE,
+        verification_json TEXT,
+        started_at TEXT,
+        completed_at TEXT
+    );
+    """
 }

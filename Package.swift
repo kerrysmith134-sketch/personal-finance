@@ -24,7 +24,7 @@ let package = Package(
         .target(name: "YuzhangDomain"),
         .target(
             name: "YuzhangFinance",
-            dependencies: ["YuzhangDomain", "YuzhangShared"]
+            dependencies: ["YuzhangDomain", "YuzhangTrust", "YuzhangShared"]
         ),
         .target(
             name: "YuzhangTrust",

@@ -41,6 +41,13 @@ public protocol LedgerPort: Sendable {
     func currentLedgerVersion() async throws -> Int64
 }
 
+/// 目标端口（ActionKernel 的执行下游）。
+public protocol GoalsPort: Sendable {
+    func createGoal(_ goal: GoalDefinition) async throws -> GoalDefinition
+    func fetchGoals() async throws -> [GoalDefinition]
+    func findGoal(id: GoalID) async throws -> GoalDefinition?
+}
+
 /// 商户目录：查找（学习命中）+ 写入（确认后学习）。
 public protocol MerchantDirectory: Sendable {
     func findMerchant(normalizedName: String) async throws -> MerchantRecord?

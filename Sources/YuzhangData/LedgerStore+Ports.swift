@@ -4,6 +4,45 @@ import YuzhangDomain
 // LedgerStore 对 Domain 端口协议的实现（依赖倒置，docs/01 §2）：
 // Finance 层只看 LedgerPort / MerchantDirectory / CategoryDirectory，不知道 SQLite。
 
+extension LedgerStore: GoalsPort {
+    @discardableResult
+    public func createGoal(_ goal: GoalDefinition) async throws -> GoalDefinition {
+        let now = ISO8601.string(from: goal.createdAt)
+        try db.run(
+            "INSERT OR REPLACE INTO goals (id,name,target_minor,currency_code,deadline,priority,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
+            [
+                .text(goal.id.rawValue.uuidString), .text(goal.name), .int(goal.targetMinor),
+                .text(goal.currency.rawValue),
+                goal.deadline.map { .text(ISO8601.string(from: $0)) } ?? .null,
+                .int(5), .text("active"), .text(now), .text(now),
+            ]
+        )
+        return goal
+    }
+
+    public func fetchGoals() async throws -> [GoalDefinition] {
+        try db.rows("SELECT * FROM goals ORDER BY created_at").compactMap(Self.goal(from:))
+    }
+
+    public func findGoal(id: GoalID) async throws -> GoalDefinition? {
+        let rows = try db.rows("SELECT * FROM goals WHERE id = ?", [.text(id.rawValue.uuidString)])
+        return rows.first.flatMap(Self.goal(from:))
+    }
+
+    private static func goal(from row: [String: SQLiteValue]) -> GoalDefinition? {
+        guard let idText = row["id"]?.text, let id = UUID(uuidString: idText),
+              let name = row["name"]?.text,
+              let target = row["target_minor"]?.int,
+              let currencyText = row["currency_code"]?.text else { return nil }
+        return GoalDefinition(
+            id: GoalID(id), name: name, targetMinor: target,
+            currency: CurrencyCode(unchecked: currencyText),
+            deadline: row["deadline"]?.text.flatMap(ISO8601.date(from:)),
+            createdAt: ISO8601.date(from: row["created_at"]?.text ?? "") ?? Date()
+        )
+    }
+}
+
 extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory {
     // MARK: - MerchantDirectory
 

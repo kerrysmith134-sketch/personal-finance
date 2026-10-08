@@ -1,0 +1,116 @@
+import XCTest
+import YuzhangDomain
+@testable import YuzhangFinance
+
+/// 每周 Review（Chief-of-Staff v0 产品面）：30 秒读完，数字全部确定性。
+final class WeeklyReviewTests: XCTestCase {
+    private let cny = CurrencyCode.cny
+    private var calendar: Calendar {
+        var c = Calendar(identifier: .gregorian)
+        c.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+        return c
+    }
+    private var reference: Date {
+        calendar.date(from: DateComponents(year: 2026, month: 10, day: 20, hour: 12))!
+    }
+
+    private func tx(_ type: TransactionType, _ yuan: Int64, daysAgo: Double) -> Transaction {
+        Transaction(
+            accountID: AccountID(),
+            type: type,
+            amount: Money(unchecked: yuan * 100, currency: cny),
+            occurredAt: reference.addingTimeInterval(-daysAgo * 86_400),
+            source: .manual
+        )
+    }
+
+    func testWeeklyNumbersAndChange() {
+        var txs: [Transaction] = []
+        // 本周（1-7 天前）：收入 20,000，支出 3,000
+        txs.append(tx(.income, 20_000, daysAgo: 2))
+        txs.append(tx(.expense, 3_000, daysAgo: 3))
+        // 上周（8-14 天前）：支出 2,000
+        txs.append(tx(.expense, 2_000, daysAgo: 10))
+        // 转账不计入（Transfer Neutrality）
+        txs.append(Transaction(
+            accountID: AccountID(), destinationAccountID: AccountID(),
+            type: .transfer, amount: Money(unchecked: 9_999 * 100, currency: cny),
+            occurredAt: reference.addingTimeInterval(-1 * 86_400), source: .manual
+        ))
+
+        let review = WeeklyReviewEngine.weekly(
+            transactions: txs, goals: [], recurring: [],
+            reference: reference, currency: cny,
+            timeZone: TimeZone(identifier: "Asia/Shanghai")!
+        )
+        let cashflowSection = review.sections.first { $0.title == "本周收支" }
+        XCTAssertNotNil(cashflowSection)
+        XCTAssertTrue(cashflowSection!.lines[0].contains("20,000") || cashflowSection!.lines[0].contains("20000"), cashflowSection!.lines[0])
+        XCTAssertTrue(cashflowSection!.lines[0].contains("3,000") || cashflowSection!.lines[0].contains("3000"))
+        // 变化：3,000 vs 2,000 → 多花 50%
+        let change = review.sections.first { $0.title == "变化" }
+        XCTAssertTrue(change!.lines[0].contains("50%"), change!.lines[0])
+    }
+
+    func testQuietWeekReportsFlat() {
+        let review = WeeklyReviewEngine.weekly(
+            transactions: [tx(.expense, 100, daysAgo: 20)],
+            goals: [], recurring: [],
+            reference: reference, currency: cny,
+            timeZone: TimeZone(identifier: "Asia/Shanghai")!
+        )
+        let change = review.sections.first { $0.title == "变化" }
+        XCTAssertTrue(change!.lines[0].contains("持平"))
+    }
+
+    func testGoalLineAndUpcomingSubscription() {
+        let goalStart = calendar.date(from: DateComponents(year: 2026, month: 9, day: 1))!
+        let goal = GoalDefinition(
+            name: "应急金", targetMinor: 5_000_000, currency: cny,
+            deadline: calendar.date(from: DateComponents(year: 2026, month: 12, day: 31))!,
+            createdAt: goalStart
+        )
+        var txs: [Transaction] = [tx(.income, 8_000, daysAgo: 10), tx(.expense, 1_000, daysAgo: 10)]
+        for day in 1...20 { txs.append(tx(.expense, 100, daysAgo: Double(21 - day))) }
+
+        let icloud = MerchantID()
+        let subCategory = CategoryID()
+        var recurringTx: [Transaction] = []
+        for offset in [85, 55, 25] {
+            recurringTx.append(Transaction(
+                accountID: AccountID(),
+                type: .expense,
+                amount: Money(unchecked: 600, currency: cny),
+                occurredAt: reference.addingTimeInterval(Double(-offset) * 86_400),
+                merchantID: icloud,
+                categoryID: subCategory,
+                source: .manual
+            ))
+        }
+        txs.append(contentsOf: recurringTx)
+        let recurring = RecurringEngine.detect(
+            transactions: txs,
+            categories: [CategoryRecord(id: subCategory, name: "订阅")],
+            currency: cny, reference: reference
+        )
+        // 周期 [-85,-55,-25]：间隔 30 天，下次预期 = -25+30 = +5 天 → 落入 7 天预告
+        let recurring2 = RecurringEngine.detect(
+            transactions: recurringTx,
+            categories: [CategoryRecord(id: subCategory, name: "订阅")],
+            currency: cny, reference: reference
+        )
+        _ = recurring
+
+        let review = WeeklyReviewEngine.weekly(
+            transactions: txs, goals: [goal], recurring: recurring2,
+            reference: reference, currency: cny,
+            timeZone: TimeZone(identifier: "Asia/Shanghai")!
+        )
+        let goalSection = review.sections.first { $0.title == "目标" }
+        XCTAssertNotNil(goalSection)
+        XCTAssertTrue(goalSection!.lines[0].contains("应急金"))
+        let upcoming = review.sections.first { $0.title == "下周预告" }
+        XCTAssertTrue(upcoming!.lines[0].contains("订阅"), upcoming!.lines[0])
+        XCTAssertTrue(upcoming!.lines[0].contains("天") || upcoming!.lines[0].contains("今天"))
+    }
+}

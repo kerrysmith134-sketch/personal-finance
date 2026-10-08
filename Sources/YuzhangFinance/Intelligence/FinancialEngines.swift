@@ -295,31 +295,6 @@ public enum ForecastEngine {
 
 // MARK: - Goal（目标进度与偏离）
 
-public struct GoalDefinition: Hashable, Codable, Sendable {
-    public let id: GoalID
-    public var name: String
-    public var targetMinor: Int64
-    public var currency: CurrencyCode
-    public var deadline: Date?
-    public var createdAt: Date
-
-    public init(
-        id: GoalID = GoalID(), name: String, targetMinor: Int64,
-        currency: CurrencyCode, deadline: Date?, createdAt: Date
-    ) {
-        self.id = id
-        self.name = name
-        self.targetMinor = targetMinor
-        self.currency = currency
-        self.deadline = deadline
-        self.createdAt = createdAt
-    }
-}
-
-public enum GoalStatus: String, Sendable {
-    case onTrack, atRisk, offTrack, achieved, insufficientData
-}
-
 public struct GoalProgress: Hashable, Sendable {
     public let goal: GoalDefinition
     public let savedMinor: Int64
@@ -327,7 +302,7 @@ public struct GoalProgress: Hashable, Sendable {
     public let percent: Double
     public let requiredMonthlyMinor: Int64?
     public let projectedNetPaceMonthlyMinor: Int64?
-    public let status: GoalStatus
+    public let status: GoalPaceStatus
 }
 
 public enum GoalEngine {
@@ -345,7 +320,7 @@ public enum GoalEngine {
 
         var requiredMonthly: Int64?
         var projected: Int64?
-        var status: GoalStatus = .insufficientData
+        var status: GoalPaceStatus = .insufficientData
 
         let elapsedDays = max(1, interval.duration / 86_400)
         let netPace = Double(flow.netMinor) / Double(elapsedDays) * 30

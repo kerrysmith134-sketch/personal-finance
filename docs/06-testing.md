@@ -53,7 +53,7 @@ L1 Unit  L2 Property  L3 Golden  L4 Integration  L5 End-to-End
 
 **不要一开始就做自主 AI CFO。**
 
-## 5. 本仓库已落地的测试（82 个用例全绿）
+## 5. 本仓库已落地的测试（96 个用例全绿）
 
 - `MoneyTests`（7）：加/减/乘、币种不匹配抛错、恒正约束、minor units、强类型 ID
 - `FinancialStateEngineTests`（4）：**Replay 一致性**（随机 100 笔增量==重放）、**Transfer Neutrality**、转账校验、效应方向恒正
@@ -75,3 +75,6 @@ L1 Unit  L2 Property  L3 Golden  L4 Integration  L5 End-to-End
 - `AdversarialTests`（5）：**8 类注入载荷**（指令覆盖/SYSTEM 伪装/SQL 注入/JSON 越权/工具诱导/伪标签）——解析零写入、确认后仅一笔普通交易、SQL 载荷参数化入库原样读回、恶意 LLM 输出截断且本地字段优先、Ask/Decision 只读
 - `ExporterTests`（2）：CSV 转义（逗号/引号/换行）与时间序、JSON Backup 往返
 - `ImporterTests`（4）：导出→导入往返幂等（重复导入零新增，`recordIfNew` 区分新建/命中）、坏行逐行报告、CSV 注入载荷转义安全、表头拒绝
+- `ActionKernelTests`（5）：拒绝的 proof 零副作用（INV-08）、目标持久化+幂等重试、**unknownOutcome 绝不冒充 completed**（INV-10）、未实现动作显式声明、迁移 002 可重入
+- `WeeklyReviewTests`（3）：周收支数字（转账中性）、平静周「持平」、目标行+订阅 7 天预告
+- `ExplanationAgentTests`（4）：忠实重述采纳、**编造数字被防火墙拦截退回确定性文案**、网关失败回落（INV-18）、允许集提取（含千分位归一）
