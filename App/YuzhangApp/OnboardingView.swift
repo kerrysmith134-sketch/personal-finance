@@ -40,9 +40,11 @@ struct OnboardingView: View {
 
     private var welcome: some View {
         VStack(spacing: 16) {
-            Image(systemName: "waveform.circle.fill")
-                .font(.system(size: 72))
-                .foregroundStyle(.tint)
+            Image("AppIconPreview")
+                .resizable()
+                .frame(width: 104, height: 104)
+                .clipShape(RoundedRectangle(cornerRadius: 104 * 0.2237, style: .continuous))
+                .shadow(color: .black.opacity(0.15), radius: 14, y: 6)
                 .symbolEffect(.bounce, options: .repeat(2))
             Text("语帐").font(.largeTitle.bold())
             Text("说一句话，账就记好了")
