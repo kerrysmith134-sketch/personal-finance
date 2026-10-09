@@ -1,0 +1,232 @@
+import Foundation
+import YuzhangDomain
+import YuzhangFinance
+
+// Agent 工具注册表：把确定性引擎封装成模型可调用的只读工具。
+// 每个工具 = 规格里 P0 工具清单中的一项（GetCashflow/GetSpending/GetForecast/CalculateScenario…），
+// 输出是 JSON（进入答案的数字唯一来源），执行零副作用（INV-03：循环内无写账本通道）。
+
+/// Agent 工作上下文：App 一次性注入的确定性快照（都是引擎产物，不由模型提供）。
+public struct AgentSnapshot: Sendable {
+    public var transactions: [Transaction]
+    public var categories: [CategoryRecord]
+    public var accounts: [Account]
+    public var goals: [(goal: GoalDefinition, progress: GoalProgress)]
+    public var recurring: [RecurringSeries]
+    public var incomeModel: IncomeModel?
+    public var forecast: ExpenseForecast?
+    public var profile: PersonalProfile?
+    public var sheet: BalanceSheet?
+    public var timeline: CashFlowTimeline?
+    public var bufferMinor: Int64?
+    public var merchantNames: [MerchantID: String]
+    public var reference: Date
+    public var timeZone: TimeZone
+
+    public init(
+        transactions: [Transaction], categories: [CategoryRecord], accounts: [Account],
+        goals: [(goal: GoalDefinition, progress: GoalProgress)], recurring: [RecurringSeries],
+        incomeModel: IncomeModel?, forecast: ExpenseForecast?, profile: PersonalProfile?,
+        sheet: BalanceSheet?, timeline: CashFlowTimeline?, bufferMinor: Int64?,
+        merchantNames: [MerchantID: String] = [:],
+        reference: Date, timeZone: TimeZone
+    ) {
+        self.transactions = transactions
+        self.categories = categories
+        self.accounts = accounts
+        self.goals = goals
+        self.recurring = recurring
+        self.incomeModel = incomeModel
+        self.forecast = forecast
+        self.profile = profile
+        self.sheet = sheet
+        self.timeline = timeline
+        self.bufferMinor = bufferMinor
+        self.merchantNames = merchantNames
+        self.reference = reference
+        self.timeZone = timeZone
+    }
+}
+
+public enum AgentTools {
+    /// 组装注册表（顺序即给模型看的菜单顺序；每个都只读）。
+    public static func registry(for snapshot: AgentSnapshot) -> [AgentTool] {
+        let calendar = {
+            var c = Calendar(identifier: .gregorian)
+            c.timeZone = snapshot.timeZone
+            return c
+        }()
+
+        return [
+            AgentTool(
+                name: "get_financial_state",
+                description: "当前财务状态：净值、流动性覆盖天数、负债、本月储蓄率、健康度",
+                arguments: []
+            ) { _ in
+                let savings = SavingsEngine.summary(
+                    transactions: snapshot.transactions,
+                    period: Self.monthInterval(reference: snapshot.reference, calendar: calendar),
+                    currency: .cny
+                )
+                guard let sheet = snapshot.sheet else {
+                    return "{\"available\":false,\"reason\":\"账本还在初始化\"}"
+                }
+                return """
+                {"net_worth_minor":\(sheet.netWorthMinor),"liquid_minor":\(sheet.liquidAssetsMinor),\
+                "liabilities_minor":\(sheet.totalLiabilitiesMinor),\
+                "liquidity_days":\(sheet.liquidityDays.map(String.init) ?? "null"),\
+                "month_savings_rate":\(savings.ratePercent.map { String(format: "%.0f", $0) } ?? "null"),\
+                "health":"\(sheet.health.level.rawValue)"}
+                """
+            },
+
+            AgentTool(
+                name: "get_cashflow",
+                description: "本月收入/支出/结余（周期扣费与预测请用别的工具）",
+                arguments: []
+            ) { _ in
+                let flow = CashflowEngine.cashflow(
+                    transactions: snapshot.transactions,
+                    period: Self.monthInterval(reference: snapshot.reference, calendar: calendar),
+                    currency: .cny
+                )
+                return """
+                {"month_income_minor":\(flow.incomeMinor),"month_expense_minor":\(flow.expenseMinor),\
+                "month_net_minor":\(flow.netMinor)}
+                """
+            },
+
+            AgentTool(
+                name: "get_spending",
+                description: "支出结构：分类金额与环比、消费去向 Top 商户",
+                arguments: []
+            ) { _ in
+                let interval = Self.monthInterval(reference: snapshot.reference, calendar: calendar)
+                let previous = DateInterval(
+                    start: interval.start.addingTimeInterval(-interval.duration), end: interval.start
+                )
+                let trends = LedgerAnalytics.categoryTrends(
+                    transactions: snapshot.transactions, categories: snapshot.categories,
+                    current: interval, previous: previous, currency: .cny
+                )
+                let top = LedgerAnalytics.topMerchants(
+                    transactions: snapshot.transactions, merchantNames: snapshot.merchantNames,
+                    period: interval, currency: .cny
+                )
+                let trendJSON = trends.map { trend in
+                    let change = trend.changePercent.map { String(format: "%.0f", $0) } ?? "null"
+                    return "{\"name\":\"\(trend.name)\",\"minor\":\(trend.currentMinor),\"change_percent\":\(change)}"
+                }.joined(separator: ",")
+                let merchantJSON = top.map { "{\"name\":\"\($0.name)\",\"minor\":\($0.amountMinor),\"count\":\($0.count)}" }
+                    .joined(separator: ",")
+                return "{\"categories\":[\(trendJSON)],\"top_merchants\":[\(merchantJSON)]}"
+            },
+
+            AgentTool(
+                name: "get_goals",
+                description: "目标列表与进度（所需月供、节奏状态）",
+                arguments: []
+            ) { _ in
+                let json = snapshot.goals.map { entry in
+                    let required = entry.progress.requiredMonthlyMinor.map(String.init) ?? "null"
+                    let percent = String(format: "%.0f", entry.progress.percent)
+                    return "{\"name\":\"\(entry.goal.name)\",\"target_minor\":\(entry.goal.targetMinor),\"saved_minor\":\(entry.progress.savedMinor),\"remaining_minor\":\(entry.progress.remainingMinor),\"progress_percent\":\(percent),\"required_monthly_minor\":\(required)}"
+                }.joined(separator: ",")
+                return "{\"goals\":[\(json)],\"count\":\(snapshot.goals.count)}"
+            },
+
+            AgentTool(
+                name: "get_forecast",
+                description: "本月剩余支出预测 P10/P50/P90 与预计结余",
+                arguments: []
+            ) { _ in
+                guard let forecast = snapshot.forecast else {
+                    return "{\"available\":false,\"reason\":\"记账不足一周，无法预测\"}"
+                }
+                let flow = CashflowEngine.cashflow(
+                    transactions: snapshot.transactions,
+                    period: Self.monthInterval(reference: snapshot.reference, calendar: calendar),
+                    currency: .cny
+                )
+                return """
+                {"p10_minor":\(forecast.p10Minor),"p50_minor":\(forecast.p50Minor),\
+                "p90_minor":\(forecast.p90Minor),"month_income_minor":\(flow.incomeMinor)}
+                """
+            },
+
+            AgentTool(
+                name: "get_cash_timeline",
+                description: "未来 30 天现金流推演：最低点及日期、是否会击穿安全底线",
+                arguments: []
+            ) { _ in
+                guard let timeline = snapshot.timeline else {
+                    return "{\"available\":false,\"reason\":\"暂无推演数据\"}"
+                }
+                return """
+                {"minimum_minor":\(timeline.minimum.balanceMinor),\
+                "minimum_date":"\(Self.dayString(timeline.minimum.date, calendar: calendar))",\
+                "breach_date":\(timeline.breachDate.map { "\"\(Self.dayString($0, calendar: calendar))\"" } ?? "null"),\
+                "end_minor":\(timeline.endBalanceMinor)}
+                """
+            },
+
+            AgentTool(
+                name: "get_profile",
+                description: "个人财务画像：月均支出、储蓄率、周末强度、最大商户、数据充分度",
+                arguments: []
+            ) { _ in
+                guard let profile = snapshot.profile else {
+                    return "{\"available\":false,\"reason\":\"数据还在积累\"}"
+                }
+                return """
+                {"monthly_avg_expense_minor":\(profile.monthlyAverageExpenseMinor.map(String.init) ?? "null"),\
+                "savings_rate":\(profile.savingsRatePercent.map { String(format: "%.0f", $0) } ?? "null"),\
+                "weekend_intensity":\(profile.weekendIntensity.map { String(format: "%.1f", $0) } ?? "null"),\
+                "sufficiency":"\(profile.sufficiency)"}
+                """
+            },
+
+            AgentTool(
+                name: "calculate_scenario",
+                description: "What-if 推演：每月支出变化 amount_yuan 元，30 天后的现金与结余变化（只推演，不改账本）",
+                arguments: ["amount_yuan（正=多花，负=少花）"]
+            ) { args in
+                guard let yuan = Double(args["amount_yuan"] ?? ""), yuan != 0 else {
+                    return "{\"error\":\"需要 amount_yuan 参数\"}"
+                }
+                let question = ScenarioQuestion(
+                    monthlyExpenseDeltaMinor: Int64((yuan * 100).rounded()),
+                    horizonDays: 30
+                )
+                let result = ScenarioEngine.simulate(
+                    question: question,
+                    transactions: snapshot.transactions,
+                    accounts: snapshot.accounts,
+                    goals: snapshot.goals.map(\.goal),
+                    bufferMinor: snapshot.bufferMinor ?? 0,
+                    reference: snapshot.reference,
+                    currency: .cny
+                )
+                guard let result else { return "{\"available\":false,\"reason\":\"数据不足无法推演\"}" }
+                return """
+                {"now_minimum_minor":\(result.baseMinimumCashMinor),"after_minimum_minor":\(result.scenarioMinimumCashMinor),\
+                "now_end_minor":\(result.baseEndCashMinor),"after_end_minor":\(result.scenarioEndCashMinor),\
+                "goal_days_delta":\(result.goalCompletionDeltaDays.map(String.init) ?? "null")}
+                """
+            },
+        ]
+    }
+
+    static func monthInterval(reference: Date, calendar: Calendar) -> DateInterval {
+        let monthStart = calendar.date(from: calendar.dateComponents([.year, .month], from: reference)) ?? reference
+        return DateInterval(start: monthStart, duration: reference.timeIntervalSince(monthStart))
+    }
+
+    static func dayString(_ date: Date, calendar: Calendar) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.calendar = calendar
+        formatter.dateFormat = "M月d日"
+        return formatter.string(from: date)
+    }
+}

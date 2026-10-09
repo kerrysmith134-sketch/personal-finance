@@ -1127,15 +1127,40 @@ final class AppModel {
             )
             lastAskResult = .analysis(answer)
             askHistory.append(AskExchange(question: question, result: .analysis(answer), grounded: lastGrounded, at: Date()))
-            // 解释层：确定性答案先出，LLM 只做语言组织（数字防火墙 Fail Closed）。
-            // 未开启云端 AI 时不调用，产品照常可用（INV-18）。
+            // 解释层：确定性答案先出。开启云端 AI 时升级为 **Agentic 编排**——
+            // LLM 决定查哪些确定性工具 → 工具执行（唯一数字来源）→ LLM 综合作答 →
+            // 数字防火墙（工具结果之外的数字 = 整体拒绝）。任何失败都退回纯确定性路径（INV-18）。
             lastExplanation = nil
             lastExplanationIsAI = false
+            lastAgentTools = []
             if cloudAIEnabled, let gateway = buildCloudGateway() {
-                let explained = await ExplanationAgent(gateway: gateway).explain(answer)
-                if explained != answer.headline {
-                    lastExplanation = explained
+                let snapshot = AgentSnapshot(
+                    transactions: transactions, categories: categories, accounts: accounts,
+                    goals: goalProgress, recurring: recurring,
+                    incomeModel: incomeModel, forecast: forecast, profile: profile,
+                    sheet: sheet, timeline: cashTimeline, bufferMinor: bufferMinorValue(),
+                    merchantNames: merchantNames,
+                    reference: Date(), timeZone: timeZone
+                )
+                let turn = await AgentLoop.run(
+                    question: question,
+                    availableTools: AgentTools.registry(for: snapshot),
+                    planner: LLMAgentPlanner(gateway: gateway)
+                )
+                if turn.usedAI {
+                    lastExplanation = turn.answer
                     lastExplanationIsAI = true
+                    lastAgentTools = turn.toolCalls.map(\.tool)
+                } else if turn.toolCalls.isEmpty == false {
+                    // 走了编排但被防火墙拦下：如实告知，证据链仍在
+                    lastAgentTools = turn.toolCalls.map(\.tool)
+                } else {
+                    // Agentic 不可用 → 至少做措辞层（同样受防火墙约束）
+                    let explained = await ExplanationAgent(gateway: gateway).explain(answer)
+                    if explained != answer.headline {
+                        lastExplanation = explained
+                        lastExplanationIsAI = true
+                    }
                 }
             }
         }
@@ -1146,6 +1171,8 @@ final class AppModel {
     /// 解释层文本（LLM 组织语言，数字仍来自引擎）。为 nil 时 UI 用确定性 headline。
     private(set) var lastExplanation: String?
     private(set) var lastExplanationIsAI = false
+    /// 本次回答 Agent 实际调用的工具名（让「AI 在做什么」看得见）。
+    private(set) var lastAgentTools: [String] = []
 
     /// 「如果每月少花 500」「每月多存 1000 会怎样」→（月度支出变化, 30 天）
     static func parseWhatIf(_ question: String) -> (Int64, Int)? {
@@ -1588,7 +1615,16 @@ struct RootView: View {
                         .foregroundStyle(authorityTint(grounded.chain.weakestAuthority))
                 }
             }
-            // 解释层（可选）：措辞由 AI 组织，数字一律来自引擎（超出即被防火墙拦下）
+            // Agentic 轨迹：本次回答调用了哪些确定性工具（AI 在做什么，看得见）
+            if !model.lastAgentTools.isEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: "wrench.and.screwdriver.fill")
+                        .font(.caption2).foregroundStyle(Color.accentColor)
+                    Text("AI 查询了 " + model.lastAgentTools.map { Self.toolLabel($0) }.joined(separator: "、"))
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            // 解释层（可选）：措辞由 AI 组织，数字一律来自工具输出（超出即被防火墙拦下）
             if model.lastExplanationIsAI, let explained = model.lastExplanation {
                 HStack(alignment: .top, spacing: 6) {
                     Image(systemName: "text.bubble").font(.caption2).foregroundStyle(Color.accentColor)
@@ -1653,6 +1689,20 @@ struct RootView: View {
         case .observed: return .secondary
         case .modelPrediction: return .orange
         case .aiHypothesis: return .red
+        }
+    }
+
+    static func toolLabel(_ name: String) -> String {
+        switch name {
+        case "get_financial_state": return "财务状态"
+        case "get_cashflow": return "收支"
+        case "get_spending": return "支出结构"
+        case "get_goals": return "目标"
+        case "get_forecast": return "预测"
+        case "get_cash_timeline": return "30 天现金流"
+        case "get_profile": return "画像"
+        case "calculate_scenario": return "情景推演"
+        default: return name
         }
     }
 
