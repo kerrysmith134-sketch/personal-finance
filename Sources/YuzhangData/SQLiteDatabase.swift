@@ -8,7 +8,8 @@ import YuzhangShared
 
 final class SQLiteDatabase: @unchecked Sendable {
     private var handle: OpaquePointer?
-    private let path: String
+    /// 数据库文件路径（`:memory:` 表示内存库）；存储诊断与 WAL 维护需要。
+    let path: String
 
     
 

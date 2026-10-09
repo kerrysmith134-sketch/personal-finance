@@ -428,6 +428,27 @@ extension LedgerStore {
     }
 }
 
+// MARK: - WAL 维护（启动性能与稳定性）
+
+extension LedgerStore {
+    /// 把 WAL 内容合并回主库并截断（PRAGMA wal_checkpoint(TRUNCATE)）。
+    /// 为什么需要：WAL 长期不 checkpoint 会持续增大，下次冷启动要重放整个 WAL
+    /// （实测：2MB WAL → 启动时 store-open 达 2.5s）。在 App 退到后台时做一次，
+    /// 既缩短下次启动，也让强杀/崩溃后的恢复成本可控。
+    public func checkpoint() {
+        try? db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    }
+
+    /// 数据库文件与 WAL 的字节数（诊断用）。
+    public func storageFootprint() -> (main: Int64, wal: Int64) {
+        func size(_ path: String) -> Int64 {
+            (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? Int64).flatMap { $0 } ?? 0
+        }
+        guard db.path != ":memory:" else { return (0, 0) }
+        return (size(db.path), size(db.path + "-wal"))
+    }
+}
+
 // MARK: - Chief-of-Staff Runtime（迁移 005）
 
 /// Episode 的存储表示（Data 层不依赖 Finance 的模型类型，用 primitive 承载）。

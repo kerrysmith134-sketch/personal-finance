@@ -19,10 +19,28 @@ import YuzhangProduct
 enum LaunchMetrics {
     static let processStart = Date()
     private static let logger = Logger(subsystem: "app.yuzhang", category: "launch")
+    /// 最近一次冷启动各阶段耗时（ms）。Strict Concurrency 下用锁保护（启动路径可能跨线程）。
+    private static let stagesBox = OSAllocatedUnfairLock(initialState: [String: Int]())
 
     static func mark(_ label: String) {
         let ms = Int(Date().timeIntervalSince(processStart) * 1000)
+        let snapshot = stagesBox.withLock { stages -> [String: Int] in
+            stages[label] = ms
+            return stages
+        }
         logger.info("[launch] \(label, privacy: .public) +\(ms, privacy: .public)ms")
+        // 关键里程碑落盘：便于在设备上无 Xcode 时也能量化冷启动（首帧 = 用户真正看到内容）
+        if label == "home-first-frame" {
+            UserDefaults.standard.set(ms, forKey: "yuzhang.lastLaunchMs")
+            UserDefaults.standard.set(snapshot, forKey: "yuzhang.lastLaunchStages")
+        } else if label == "refresh-done", UserDefaults.standard.object(forKey: "yuzhang.lastLaunchMs") == nil {
+            UserDefaults.standard.set(ms, forKey: "yuzhang.lastRefreshMs")
+        }
+    }
+
+    /// 冷启动总时长（到首页首帧），未记录时为 nil。
+    static var lastLaunchMs: Int? {
+        UserDefaults.standard.object(forKey: "yuzhang.lastLaunchMs") as? Int
     }
 }
 
@@ -153,7 +171,7 @@ final class AppModel {
     @MainActor
     func loadEvidence(categoryName: String) async {
         evidenceTitle = categoryName
-        evidenceTransactions = await transactions(categoryName: categoryName)
+        evidenceTransactions = transactions(categoryName: categoryName)
     }
     /// Evidence 下钻：按分类名过滤的交易（Ask 页点击证据行触发）。
     @MainActor
@@ -201,18 +219,16 @@ final class AppModel {
         await refresh()
     }
 
-    /// 证据下钻：某分类本月交易。
+    /// 证据下钻：某分类的交易。
+    /// 性能：原先对每笔交易各发一次 findCategoryName（O(n) 次数据库往返），
+    /// 改为用已缓存的 categories 建一次 id→name 映射（O(1) 查表）。
     @MainActor
-    func transactions(categoryName: String) async -> [YuzhangDomain.Transaction] {
-        guard let store else { return [] }
-        var result: [YuzhangDomain.Transaction] = []
-        for tx in transactions {
-            guard let cid = tx.categoryID else { continue }
-            if let name = try? await store.findCategoryName(cid), name == categoryName {
-                result.append(tx)
-            }
+    func transactions(categoryName: String) -> [YuzhangDomain.Transaction] {
+        let nameByID = Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0.name) })
+        return transactions.filter { tx in
+            guard let cid = tx.categoryID else { return false }
+            return nameByID[cid] == categoryName
         }
-        return result
     }
     /// 自主授权矩阵（AutonomyPolicy 的冻结默认表，逐能力可解释）。
     var autonomySummary: [(String, String)] {
@@ -780,6 +796,22 @@ final class AppModel {
         set { UserDefaults.standard.set(Int(newValue), forKey: "yuzhang.cashBufferMinor") }
     }
 
+    /// 退到后台时落盘：合并并截断 WAL。既缩短下次冷启动（免去重放整个 WAL），
+    /// 也把强杀/崩溃后的恢复成本控制在小范围内。
+    @MainActor
+    func persistOnBackground() async {
+        guard let store else { return }
+        await store.checkpoint()
+    }
+
+    /// 存储占用（诊断/隐私页可展示）。
+    @MainActor
+    func storageFootprint() async -> (main: Int64, wal: Int64)? {
+        guard let store else { return nil }
+        let footprint = await store.storageFootprint()
+        return (footprint.main, footprint.wal)
+    }
+
     /// 账本 Tab 专用的重活：事件表延迟加载（不阻塞首页首帧）。
     @MainActor
     func loadEventsIfNeeded() async {
@@ -938,20 +970,14 @@ final class AppModel {
         await refresh()
     }
 
+    /// CSV 导出。性能：原实现逐笔查商户（O(n) 次往返），改用已缓存的 merchantNames 一次完成。
     @MainActor
     func exportCSV() {
-        var merchantNames: [YuzhangDomain.MerchantID: String] = [:]
-        Task { @MainActor in
-            guard let store else { return }
-            for tx in transactions {
-                if let mid = tx.merchantID { merchantNames[mid] = (try? await store.findMerchant(id: mid))?.name }
-            }
-            csvExport = LedgerExporter.csv(
-                transactions: transactions,
-                merchantNames: merchantNames,
-                categoryNames: Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0.name) })
-            )
-        }
+        csvExport = LedgerExporter.csv(
+            transactions: transactions,
+            merchantNames: merchantNames,
+            categoryNames: Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0.name) })
+        )
     }
 
     /// 账单文件导入（升级 2：支付宝/微信账单自动探测解析）。
@@ -1002,14 +1028,27 @@ final class AppModel {
     var pendingDraftCount: Int { pendingDrafts.count }
 
     /// 批量确认（PRD §9.2：连续多笔语音输入堆叠，可批量确认）。
+    /// 批量确认。稳定性：逐笔收集失败原因，绝不「吞掉失败还报成功」——
+    /// 未写进账本的草稿保留在队列里，用户可以重试。
     @MainActor
     func confirmAll() async {
         guard let api else { return }
+        var failed: [(TransactionDraft, String)] = []
+        var reasons: [String] = []
         for (draft, raw) in pendingDrafts {
-            _ = try? await api.confirm(draft, rawInput: raw, source: .voice)
+            do {
+                _ = try await api.confirm(draft, rawInput: raw, source: .voice)
+            } catch {
+                failed.append((draft, raw))
+                reasons.append(String(describing: error))
+            }
         }
-        pendingDrafts.removeAll()
-        session.markRecorded()
+        pendingDrafts = failed
+        if failed.isEmpty {
+            session.markRecorded()
+        } else {
+            session.fail("有 \(failed.count) 笔未写入：" + (reasons.first ?? ""))
+        }
         await refresh()
     }
     private var pendingDrafts: [(TransactionDraft, String)] = []
@@ -1102,6 +1141,7 @@ final class AppModel {
 // MARK: - 根视图（Home = State，首卡 Safe-to-Spend）
 
 struct RootView: View {
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(AppModel.self) private var model
 
     /// 符号可用性兜底：确保任何系统版本上 Tab 图标不空显。
@@ -1161,6 +1201,12 @@ struct RootView: View {
         }
         .onChange(of: selectedTab) { _, _ in
             Haptics.selection() // 切换触觉（iOS 原生手感）
+        }
+        .onChange(of: scenePhase) { _, phase in
+            // 退到后台即落盘（WAL checkpoint）：下次启动更快，崩溃恢复成本更小
+            if phase != .active {
+                Task { await model.persistOnBackground() }
+            }
         }
         .sheet(isPresented: Binding(
             get: { !model.onboardingDone },
