@@ -153,12 +153,15 @@ extension BillFormatAdapter {
             let maxIndex = max(billNumberColumn, max(timeColumn, max(counterpartyColumn, max(itemColumn, max(amountColumn, max(directionColumn, statusColumn))))))
             guard fields.count > maxIndex else { continue }
 
-            // 状态过滤：仅成功交易入账
+            // 状态过滤：成功交易入账；全额退款 → refund 类型入账（R4 TDD 发现被整行丢弃）
             let status = fields[statusColumn].trimmingCharacters(in: .whitespaces)
-            guard status.contains("成功") || status.contains("已确认") || status == "已存入零钱" || status == "已存入余额" else { continue }
-            // 方向过滤：不计收支跳过；退款 → refund
+            let isRefund = status.contains("退款")
             let direction = fields[directionColumn].trimmingCharacters(in: .whitespaces)
-            guard direction.contains("收入") || direction.contains("支出") else { continue }
+            let isSuccess = status.contains("成功") || status.contains("已确认")
+                || status == "已存入零钱" || status == "已存入余额" || status.contains("退款")
+            guard isSuccess else { continue }
+            // 方向过滤：不计收支跳过（退款行方向常为 "/"，豁免）
+            guard isRefund || direction.contains("收入") || direction.contains("支出") else { continue }
 
             guard let amountMinor = BillImporter.money(fields[amountColumn]) else { continue }
             guard let occurred = dateFormatter.date(from: fields[timeColumn].trimmingCharacters(in: .whitespaces)) else { continue }
@@ -168,9 +171,11 @@ extension BillFormatAdapter {
             let item = fields[itemColumn].trimmingCharacters(in: .whitespaces)
             let merchant = item.isEmpty ? counterparty : item
 
-            let type: TransactionType = direction.contains("收入")
-                ? (status.contains("退款") ? .refund : .income)
-                : .expense
+            let type: TransactionType = isRefund
+                ? .refund
+                : (direction.contains("收入")
+                    ? (status.contains("退款") ? .refund : .income)
+                    : .expense)
 
             rows.append(ImportRow(
                 id: TransactionID(stableUUID(from: "bill:\(platform):\(billNumber)")),

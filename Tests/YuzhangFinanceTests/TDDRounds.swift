@@ -403,6 +403,7 @@ extension TDDRounds {
 
     /// 随机中文/混合语句：解析永不崩溃、金额恒正、类型合法、两次解析一致。
     func testR10_ParserFuzzInvariants() {
+        FileHandle.standardError.write(Data("[FUZZ] test body entered\n".utf8))
         let vocab = ["咖啡", "35", "打车", "昨天", "给妈妈转了", "2000", "工资到账", "15,000",
                      "美元", "花了", "收到红包", "1块5", "2万", "明天", "，", "AA", "每月",
                      "ilyHąčk", "\\n", "\"", "\'", ";", "0", "99999999999999万", "   "]
@@ -412,6 +413,8 @@ extension TDDRounds {
             for _ in 0..<(Int(next() % 6) + 1) {
                 sentence += vocab[Int(next() % UInt64(vocab.count))] + " "
             }
+            print("[FUZZ #\(round)] \(sentence)")
+            FileHandle.standardError.write(Data("[FUZZ #\(round)] \(sentence)\n".utf8))
             let parsed = ChineseRuleParser.parse(sentence)
             let again = ChineseRuleParser.parse(sentence)
             XCTAssertEqual(parsed.extraction, again.extraction, "非确定性: \(sentence)")

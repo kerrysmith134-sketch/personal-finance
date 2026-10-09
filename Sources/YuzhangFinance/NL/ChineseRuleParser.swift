@@ -49,6 +49,11 @@ public enum ChineseRuleParser {
             with: "$1.$2块",
             options: .regularExpression
         )
+        // 中文数字金额（R2 TDD）：两千/三千五/五百 → 阿拉伯数字。
+        // 仅转换包含十/百/千的 ≥2 字连续数字段，或「N万/N块/N元」前缀，避免误伤普通文本。
+        if text.range(of: "[一二三四五六七八九两][十百千]|万", options: .regularExpression) != nil { // 含「两」
+            text = Self.expandChineseNumerals(text)
+        }
 
         var notes: [String] = []
         var confidence = 0.4
@@ -226,6 +231,73 @@ public enum ChineseRuleParser {
             }
         }
         return results
+    }
+
+    /// 中文数字求值（支持到万）：三千五=3500、三十二=32、两万=20000。
+    static func chineseNumeralValue(_ s: Substring) -> Int? {
+        var result = 0
+        var current = 0
+        var lastUnit = 1
+        for ch in s {
+            switch ch {
+            case "零": continue
+            case "一": current = 1
+            case "二", "两": current = 2
+            case "三": current = 3
+            case "四": current = 4
+            case "五": current = 5
+            case "六": current = 6
+            case "七": current = 7
+            case "八": current = 8
+            case "九": current = 9
+            case "十": result += (current == 0 ? 1 : current) * 10; current = 0; lastUnit = 10
+            case "百": result += (current == 0 ? 1 : current) * 100; current = 0; lastUnit = 100
+            case "千": result += (current == 0 ? 1 : current) * 1000; current = 0; lastUnit = 1000
+            case "万": result = (result + current) * 10000; current = 0; lastUnit = 10000
+            default: return nil
+            }
+        }
+        // 口语尾数：三千五 → 五×(1000/10)=500；三十二 → 二×(10/10)=2
+        if current > 0 {
+            result += current * (lastUnit >= 10 ? lastUnit / 10 : 1)
+        }
+        return result > 0 ? result : nil
+    }
+
+    static func expandChineseNumerals(_ input: String) -> String {
+        guard let regex = try? NSRegularExpression(pattern: "[一二三四五六七八九十百千万两]+") else { return input }
+        let nsInput = input as NSString
+        var out = ""
+        var location = 0
+        // 用 UTF-16 偏移单调推进（R10 战役 2：Substring 索引混用曾导致死循环）
+        while location < nsInput.length {
+            let searchRange = NSRange(location: location, length: nsInput.length - location)
+            guard let match = regex.firstMatch(in: input, range: searchRange) else {
+                out += nsInput.substring(from: location)
+                break
+            }
+            if match.range.location > location {
+                out += nsInput.substring(with: NSRange(location: location, length: match.range.location - location))
+            }
+            let run = nsInput.substring(with: match.range)
+            let afterLoc = match.range.location + match.range.length
+            let after = afterLoc < nsInput.length ? String((input as NSString).substring(from: afterLoc).prefix(1)) : ""
+            let followedByMoneyUnit = after == "万" || after == "块" || after == "元"
+            let containsUnit = run.contains("十") || run.contains("百") || run.contains("千")
+            if let value = chineseNumeralValue(run[...]), (containsUnit && run.count >= 2) || (followedByMoneyUnit && run.first != "十") {
+                out += String(value)
+                if after == "万" {
+                    out += "万"
+                    location = afterLoc + 1
+                } else {
+                    location = afterLoc
+                }
+            } else {
+                out += run
+                location = afterLoc
+            }
+        }
+        return out
     }
 
     private static func makeCandidate(

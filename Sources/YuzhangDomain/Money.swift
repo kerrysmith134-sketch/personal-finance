@@ -63,6 +63,15 @@ public enum MoneyCalculator {
         guard lhs.minorUnits >= rhs.minorUnits else { throw MoneyError.negativeAmount }
         return Money(unchecked: lhs.minorUnits - rhs.minorUnits, currency: lhs.currency)
     }
+
+    /// 金额 × 系数（FX/折扣/税率），四舍五入到整数分。跨币种拒绝（显式 FX 才可换算）。
+    public static func multiply(_ money: Money, by factor: Decimal) throws -> Money {
+        var scaled = Decimal(money.minorUnits) * factor
+        scaled = NSDecimalNumber(decimal: scaled).rounding(accordingToBehavior:
+            NSDecimalNumberHandler(roundingMode: .plain, scale: 0, raiseOnExactness: false, raiseOnOverflow: false, raiseOnUnderflow: false, raiseOnDivideByZero: false)).decimalValue
+        guard scaled >= 0, scaled <= Decimal(Int64.max) else { throw MoneyError.negativeAmount }
+        return Money(unchecked: NSDecimalNumber(decimal: scaled).int64Value, currency: money.currency)
+    }
 }
 
 // 余额/净额可以带符号（透支），与恒正的 Money 区分。
