@@ -28,13 +28,23 @@ public struct DecisionOption: Hashable, Sendable {
     public let minimumCashAfterMinor: Int64?
     /// 与 No-Action 相比的机会成本/影响说明。
     public let impact: String
+    /// 最低现金出现的日期（Minimum Cash Date）。
+    public let minimumCashDate: Date?
+    /// 若中途击穿缓冲，回到缓冲线之上的日期（Recovery Date）；未击穿或 30 天内未恢复则 nil。
+    public let recoveryDate: Date?
 
-    public init(label: String, isNoAction: Bool, verdict: DecisionOption.Verdict, minimumCashAfterMinor: Int64?, impact: String) {
+    public init(
+        label: String, isNoAction: Bool, verdict: DecisionOption.Verdict,
+        minimumCashAfterMinor: Int64?, impact: String,
+        minimumCashDate: Date? = nil, recoveryDate: Date? = nil
+    ) {
         self.label = label
         self.isNoAction = isNoAction
         self.verdict = verdict
         self.minimumCashAfterMinor = minimumCashAfterMinor
         self.impact = impact
+        self.minimumCashDate = minimumCashDate
+        self.recoveryDate = recoveryDate
     }
 }
 
@@ -123,14 +133,16 @@ public enum DecisionEngine {
         ]
 
         // Minimum Cash Path：未来 30 天逐日推演（Scenario 隔离——只读计算，不写任何状态）
-        let buyNowPath = minCashPath(
+        let buyNowPath = cashPath(
             starting: availableCash - amount.minorUnits,
-            dailyPace: dailyPace, buffer: buffer, reference: reference
+            dailyPace: dailyPace, buffer: buffer, reference: reference, calendar: calendar(for: timeZone)
         )
-        let noActionPath = minCashPath(
+        let noActionPath = cashPath(
             starting: availableCash,
-            dailyPace: dailyPace, buffer: buffer, reference: reference
+            dailyPace: dailyPace, buffer: buffer, reference: reference, calendar: calendar(for: timeZone)
         )
+        let buyNowMin = buyNowPath.minimum
+        let noActionMin = noActionPath.minimum
 
         var options: [DecisionOption] = []
         var headline: String
@@ -141,14 +153,16 @@ public enum DecisionEngine {
             options.append(DecisionOption(
                 label: "现在买 ¥\(minor(amount.minorUnits))",
                 isNoAction: false, verdict: .feasible,
-                minimumCashAfterMinor: buyNowPath,
-                impact: "买后 30 天最低现金约 ¥\(minor(buyNowPath))，仍在缓冲线之上。"
+                minimumCashAfterMinor: buyNowMin,
+                impact: "买后 30 天最低现金约 ¥\(minor(buyNowMin))，仍在缓冲线之上。",
+                minimumCashDate: buyNowPath.minimumDate, recoveryDate: buyNowPath.recoveryDate
             ))
             options.append(DecisionOption(
                 label: "再等 30 天看看",
                 isNoAction: false, verdict: .neutral,
-                minimumCashAfterMinor: noActionPath,
-                impact: "保持现金充裕；30 天后若仍想要，余量会更充足。"
+                minimumCashAfterMinor: noActionMin,
+                impact: "保持现金充裕；30 天后若仍想要，余量会更充足。",
+                minimumCashDate: noActionPath.minimumDate, recoveryDate: noActionPath.recoveryDate
             ))
             headline = "买得起，但不一定划算。可用余量 ¥\(minor(buyable))。"
             whatWouldChange = ["若价格降到 ¥\(minor(amount.minorUnits - min(amount.minorUnits, buyable / 2))) 以下，余量明显更从容"]
@@ -157,15 +171,18 @@ public enum DecisionEngine {
             options.append(DecisionOption(
                 label: "现在买 ¥\(minor(amount.minorUnits))",
                 isNoAction: false, verdict: .infeasible,
-                minimumCashAfterMinor: buyNowPath,
-                impact: "会击穿你的最低现金缓冲：买后最低点 ¥\(minor(buyNowPath)) < 缓冲 ¥\(minor(buffer))。"
+                minimumCashAfterMinor: buyNowMin,
+                impact: "会击穿你的最低现金缓冲：买后最低点 ¥\(minor(buyNowMin)) < 缓冲 ¥\(minor(buffer))。"
+                    + (buyNowPath.recoveryDate.map { "预计 \(Self.shortDate($0, calendar: calendar(for: timeZone))) 回到缓冲线之上。" } ?? "30 天内不会自然恢复。"),
+                minimumCashDate: buyNowPath.minimumDate, recoveryDate: buyNowPath.recoveryDate
             ))
             let daysToAfford = dailyPace > 0 ? Int(ceil(Double(shortfall) / (dailyPace * 0.5))) : 0
             options.append(DecisionOption(
                 label: daysToAfford > 0 ? "攒 \(max(7, daysToAfford)) 天再买" : "先攒钱再买",
                 isNoAction: false, verdict: .neutral,
-                minimumCashAfterMinor: noActionPath,
-                impact: daysToAfford > 0 ? "按你一半的日常结余速度，约 \(max(7, daysToAfford)) 天后可达标。" : "需要先减少日常支出。"
+                minimumCashAfterMinor: noActionMin,
+                impact: daysToAfford > 0 ? "按你一半的日常结余速度，约 \(max(7, daysToAfford)) 天后可达标。" : "需要先减少日常支出。",
+                minimumCashDate: noActionPath.minimumDate, recoveryDate: noActionPath.recoveryDate
             ))
             headline = "现在不建议买：会击穿你的最低现金缓冲，缺口 ¥\(minor(shortfall))。"
             whatWouldChange = [
@@ -178,8 +195,9 @@ public enum DecisionEngine {
             label: "不买（No-Action）",
             isNoAction: true,
             verdict: buyable >= 0 ? .neutral : .recommended,
-            minimumCashAfterMinor: noActionPath,
-            impact: "维持现状，30 天最低现金 ¥\(minor(noActionPath))。永远保留「不买」这个选项。"
+            minimumCashAfterMinor: noActionMin,
+            impact: "维持现状，30 天最低现金 ¥\(minor(noActionMin))。永远保留「不买」这个选项。",
+            minimumCashDate: noActionPath.minimumDate, recoveryDate: noActionPath.recoveryDate
         ))
 
         return DecisionAnswer(
@@ -193,6 +211,14 @@ public enum DecisionEngine {
     }
 
     // MARK: - Helpers
+
+    static func shortDate(_ date: Date, calendar: Calendar) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.calendar = calendar
+        formatter.dateFormat = "M月d日"
+        return formatter.string(from: date)
+    }
 
     private static func calendar(for timeZone: TimeZone) -> Calendar {
         var c = Calendar(identifier: .gregorian)
@@ -215,6 +241,42 @@ public enum DecisionEngine {
     static func minCashPath(starting: Int64, dailyPace: Double, buffer: Int64, reference: Date) -> Int64 {
         Int64((Double(starting) - dailyPace * 30).rounded())
     }
+
+    /// 逐日现金路径（不只看月底余额：中途击穿比终点更低更危险）。
+    /// 规格 §23 要求 Minimum Cash / Minimum Cash Date / Buffer Breach / Recovery Date 四件齐全。
+    public static func cashPath(
+        starting: Int64, dailyPace: Double, buffer: Int64,
+        days: Int = 30, reference: Date, calendar: Calendar
+    ) -> CashPath {
+        var balance = starting
+        var minimum = starting
+        var minimumDate = reference
+        var breachDate: Date?
+        var recoveryDate: Date?
+        for day in 1...max(1, days) {
+            balance -= Int64(dailyPace.rounded())
+            let date = calendar.date(byAdding: .day, value: day, to: reference) ?? reference
+            if balance < minimum {
+                minimum = balance
+                minimumDate = date
+            }
+            if breachDate == nil, balance < buffer {
+                breachDate = date
+            } else if breachDate != nil, recoveryDate == nil, balance >= buffer {
+                recoveryDate = date
+            }
+        }
+        return CashPath(minimum: minimum, minimumDate: minimumDate,
+                        breachDate: breachDate, recoveryDate: recoveryDate)
+    }
+}
+
+/// 逐日现金路径结果（四要素齐全，供 UI 与决策解释使用）。
+public struct CashPath: Hashable, Sendable {
+    public let minimum: Int64
+    public let minimumDate: Date
+    public let breachDate: Date?
+    public let recoveryDate: Date?
 }
 
 private func minor(_ v: Int64) -> String {

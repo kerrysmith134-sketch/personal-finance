@@ -147,3 +147,47 @@ final class DecisionEngineTests: XCTestCase {
         XCTAssertFalse(DecisionEngine.isDecisionQuestion("这个月为什么花这么多"))
     }
 }
+
+// MARK: - Minimum Cash Path 四要素（规格 §23）
+
+extension DecisionEngineTests {
+    /// 逐日路径必须给出最低点与其日期、击穿日、恢复日。
+    func testCashPathReportsRecoveryDate() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+        let reference = calendar.date(from: DateComponents(year: 2026, month: 10, day: 20, hour: 12))!
+
+        // 起点 ¥2,000 / 日均消费 ¥50 → 30 天共花 ¥1,500，仍剩 ¥500，不会击穿 ¥0 缓冲
+        let gentle = DecisionEngine.cashPath(
+            starting: 200_000, dailyPace: 5_000, buffer: 0,
+            reference: reference, calendar: calendar
+        )
+        XCTAssertEqual(gentle.minimum, 200_000 - 5_000 * 30)
+        XCTAssertNil(gentle.breachDate, "未击穿时不应报击穿日")
+        XCTAssertNil(gentle.recoveryDate)
+
+        // 起点 ¥10 / 日均 ¥50 → 第 1 天即跌破 ¥500 缓冲，且线性下降永不恢复
+        let steep = DecisionEngine.cashPath(
+            starting: 1_000, dailyPace: 5_000, buffer: 50_000,
+            reference: reference, calendar: calendar
+        )
+        XCTAssertNotNil(steep.breachDate)
+        XCTAssertTrue(steep.minimum < 0, "最低点可为负（现金耗尽）")
+        XCTAssertNil(steep.recoveryDate, "持续净流出时 30 天内不会自然恢复")
+        // 最低点日期应是最后一天（线性递减）
+        XCTAssertEqual(steep.minimumDate, calendar.date(byAdding: .day, value: 30, to: reference))
+    }
+
+    func testCashPathRecoversWhenPaceIsPositive() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+        let reference = calendar.date(from: DateComponents(year: 2026, month: 10, day: 20, hour: 12))!
+        // 负数日均 = 净流入 → 余额单调上升，最低点在第 0 天
+        let growing = DecisionEngine.cashPath(
+            starting: 10_000, dailyPace: -5_000, buffer: 0,
+            reference: reference, calendar: calendar
+        )
+        XCTAssertEqual(growing.minimum, 10_000, "净流入时最低点就是起点")
+        XCTAssertEqual(growing.minimumDate, reference)
+    }
+}

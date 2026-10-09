@@ -1296,6 +1296,24 @@ struct RootView: View {
             ForEach(decision.options, id: \.label) { option in
                 decisionOptionRow(option)
             }
+            // Minimum Cash Path 四要素：最低现金 / 最低点日期 / 击穿 / 恢复日
+            if let option = decision.options.first(where: { !$0.isNoAction }),
+               let minDate = option.minimumCashDate {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("最低现金路径").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.down.to.line").font(.caption2).foregroundStyle(.orange)
+                        Text("最低 \u{00A5}\(option.minimumCashAfterMinor.map { String(format: "%.0f", Double($0) / 100) } ?? "-") · \(Self.shortDateLabel(minDate))")
+                            .font(.caption2)
+                    }
+                    if let recovery = option.recoveryDate {
+                        HStack(spacing: 6) {
+                            Image(systemName: "arrow.up.forward").font(.caption2).foregroundStyle(.green)
+                            Text("预计 \(Self.shortDateLabel(recovery)) 回到缓冲线之上").font(.caption2)
+                        }
+                    }
+                }
+            }
             if !decision.whatWouldChange.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("什么会改变结论").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
@@ -1799,6 +1817,13 @@ struct RootView: View {
             .background(.background.secondary, in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
             .padding(.horizontal, YZSpacing.large)
         }
+    }
+
+    static func shortDateLabel(_ date: Date) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "M月d日"
+        return f.string(from: date)
     }
 
     private func shortDate(_ date: Date) -> String {
