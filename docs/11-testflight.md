@@ -3,6 +3,22 @@
 > 本机现状（2026-10-09 探测）：Xcode 27 已装；**未登录开发者账号**（无签名证书/团队/API Key），
 > 仅模拟器。以下三步完成后，`scripts/release-testflight.sh` 一条命令即可上传。
 
+## 〇、当前账号是 Personal Team？先看这里
+
+**Personal Team（免费）无法使用 TestFlight 与 App Store**——这是 Apple 的硬限制，不是配置问题。
+但真机联调几乎不受影响：
+
+| 能力 | Personal Team | 说明 |
+|---|---|---|
+| 真机安装调试 | ✅ | `scripts/run-device.sh` 一键装（签名 7 天到期，重跑续签） |
+| 语音 / 本地通知 / Siri / 端侧 AI / 账单导入 | ✅ | 联调清单 8 项中 7 项今天可测 |
+| 周报推送 / 主动通知 | ✅ | 用的是**本地**通知（UNUserNotificationCenter），个人团队可用 |
+| TestFlight / App Store / CloudKit / 远程推送 | ❌ | 需升级 Apple Developer Program（$99/年，通常 1-3 天审核） |
+
+**两条路径**：
+- **A（今天）**：`YZ_TEAM_ID=你的TeamID ./scripts/run-device.sh` → 真机跑起来 → 按 §四 清单联调
+- **B（决策后）**：加入 Apple Developer Program → 回到本文档 §一 → TestFlight 一键上传
+
 ## 一、一次性准备（约 15 分钟）
 
 ### 1. 登录开发者账号
