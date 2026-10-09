@@ -476,6 +476,7 @@ final class AppModel {
 
         // 个人财务画像（收入结构/固定支出/储蓄率/行为特征，确定性）
         let merchantNames = (try? await store.fetchMerchantNames()) ?? [:]
+        self.merchantNames = merchantNames
         profile = PersonalProfileEngine.build(
             transactions: transactions, merchantNames: merchantNames, recurring: recurring,
             incomeModel: incomeModel, lookbackDays: 90, reference: Date(),
@@ -750,6 +751,9 @@ final class AppModel {
     private(set) var profile: PersonalProfile?
     /// 个人财务模型（六层：事实/行为模式/偏好/决策模型/预测模型）
     private(set) var personalModel: PersonalModel?
+    /// 商户名查表（账本页「消费去向」排行用）
+    private(set) var merchantNames: [MerchantID: String] = [:]
+
     /// 长期记忆条目（含历史版本；UI 只看 isActive）
     private(set) var memories: [MemoryItem] = []
     /// 学习防火墙日志（最近判决与拒绝理由）
@@ -837,6 +841,67 @@ final class AppModel {
             accounts: accounts, balances: balances,
             monthlyAverageExpenseMinor: profile?.monthlyAverageExpenseMinor,
             bufferMinor: bufferMinor
+        )
+    }
+
+    // MARK: - 账本分析（统计层 → 账本页；也是 AI 洞见的输入）
+
+    /// 近 N 个月收支趋势。
+    @MainActor
+    func monthlySeries(months: Int = 6) -> [MonthlyPoint] {
+        LedgerAnalytics.monthlySeries(
+            transactions: transactions, months: months, reference: Date(),
+            currency: .cny, calendar: calendar
+        )
+    }
+
+    /// 分类环比（当期 vs 上一期同长度区间）。
+    @MainActor
+    func categoryTrends(for period: ReportPeriod) -> [CategoryTrend] {
+        let interval = period.interval
+        let previous = DateInterval(
+            start: interval.start.addingTimeInterval(-interval.duration),
+            end: interval.start
+        )
+        return LedgerAnalytics.categoryTrends(
+            transactions: transactions, categories: categories,
+            current: interval, previous: previous, currency: .cny
+        )
+    }
+
+    /// 消费去向排行。
+    @MainActor
+    func topMerchants(for period: ReportPeriod) -> [MerchantRank] {
+        LedgerAnalytics.topMerchants(
+            transactions: transactions, merchantNames: merchantNames,
+            period: period.interval, currency: .cny
+        )
+    }
+
+    /// 消费节奏（工作日 vs 周末日均）。
+    @MainActor
+    func weekdayProfile(for period: ReportPeriod) -> WeekdayProfile {
+        LedgerAnalytics.weekdayProfile(
+            transactions: transactions, period: period.interval,
+            currency: .cny, timeZone: timeZone
+        )
+    }
+
+    /// 异常支出日（冷启动不出强异常）。
+    @MainActor
+    func anomalousDays(for period: ReportPeriod) -> [DayAnomaly] {
+        LedgerAnalytics.anomalousDays(
+            transactions: transactions, period: period.interval,
+            currency: .cny, timeZone: timeZone
+        )
+    }
+
+    /// 累计结余曲线。
+    @MainActor
+    func savingsCurve(for period: ReportPeriod) -> [SavingsCurvePoint] {
+        LedgerAnalytics.savingsCurve(
+            transactions: transactions, period: period.interval,
+            currency: .cny, timeZone: timeZone
         )
     }
 

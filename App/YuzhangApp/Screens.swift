@@ -82,7 +82,13 @@ struct LedgerScreen: View {
                     }
                 }
 
-                Section("分类（点击看明细）") {
+                // MARK: 统计与洞察（账本页核心价值区）—— 先趋势与结构，再看逐条明细
+
+                monthlyTrendSection
+
+                categoryTrendSection
+
+                Section("分类明细（点击看证据）") {
                     ForEach(model.distribution(for: period), id: \.name) { slice in
                         Button {
                             Task { await model.loadEvidence(categoryName: slice.name) }
@@ -98,6 +104,14 @@ struct LedgerScreen: View {
                         .buttonStyle(.plain)
                     }
                 }
+
+                spendingRhythmSection
+
+                anomalySection
+
+                merchantRankSection
+
+                savingsCurveSection
 
                 Section("账户余额") {
                     ForEach(model.accountBalances(), id: \.name) { account in
@@ -163,6 +177,267 @@ struct LedgerScreen: View {
         if ratio >= 0.67 { return AnyShapeStyle(Color.orange.gradient) }
         if ratio >= 0.34 { return AnyShapeStyle(Color.teal.gradient) }
         return AnyShapeStyle(Color.teal.opacity(0.45).gradient)
+    }
+
+    // MARK: - 统计与洞察（账本页核心价值区）
+
+    /// 近 6 个月收支趋势：柱=收入/支出，折线=结余。看的是「趋势」，不是某一笔。
+    @ViewBuilder
+    private var monthlyTrendSection: some View {
+        let series = model.monthlySeries(months: 6)
+        if series.contains(where: { $0.incomeMinor > 0 || $0.expenseMinor > 0 }) {
+            Section("收支趋势（近 6 个月）") {
+                Chart {
+                    ForEach(series, id: \.monthStart) { point in
+                        BarMark(
+                            x: .value("月", point.monthStart, unit: .month),
+                            y: .value("金额", Double(point.expenseMinor) / 100)
+                        )
+                        .position(by: .value("类型", "支出"))
+                        .foregroundStyle(Color.orange.gradient)
+                        .cornerRadius(3)
+                        BarMark(
+                            x: .value("月", point.monthStart, unit: .month),
+                            y: .value("金额", Double(point.incomeMinor) / 100)
+                        )
+                        .position(by: .value("类型", "收入"))
+                        .foregroundStyle(Color.green.gradient)
+                        .cornerRadius(3)
+                    }
+                    ForEach(series, id: \.monthStart) { point in
+                        LineMark(
+                            x: .value("月", point.monthStart, unit: .month),
+                            y: .value("结余", Double(point.netMinor) / 100)
+                        )
+                        .foregroundStyle(Color.accentColor)
+                        .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round))
+                        .symbol(.circle)
+                    }
+                }
+                .chartYAxis {
+                    AxisMarks(position: .leading) { value in
+                        AxisGridLine().foregroundStyle(.quaternary)
+                        AxisValueLabel {
+                            if let yuan = value.as(Double.self) { Text(YZMoney.compactYuan(yuan)).font(.system(size: 9)) }
+                        }
+                    }
+                }
+                .chartXAxis {
+                    AxisMarks(values: .stride(by: .month)) { value in
+                        AxisValueLabel {
+                            if let date = value.as(Date.self) {
+                                Text("\(Calendar.current.component(.month, from: date))月").font(.system(size: 9))
+                            }
+                        }
+                    }
+                }
+                .frame(height: 150)
+                HStack(spacing: 14) {
+                    legendDot(.green, "收入")
+                    legendDot(.orange, "支出")
+                    legendDot(Color.accentColor, "结余")
+                    Spacer()
+                }
+                .font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    /// 分类环比：占比 + 环比涨跌（涨跌是「洞见」最直接的入口）。
+    @ViewBuilder
+    private var categoryTrendSection: some View {
+        let trends = model.categoryTrends(for: period)
+        if !trends.isEmpty {
+            Section("分类变化（环比\(periodTitle)）") {
+                ForEach(trends, id: \.name) { trend in
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(spacing: 10) {
+                            CategoryBadge(name: trend.name)
+                            Text(trend.name)
+                            Spacer()
+                            Text(String(format: "¥%.0f", Double(trend.currentMinor) / 100))
+                                .monospacedDigit()
+                            if let change = trend.changePercent {
+                                Text(String(format: "%+.0f%%", change))
+                                    .font(.caption2.weight(.semibold)).monospacedDigit()
+                                    .foregroundStyle(change > 5 ? .orange : (change < -5 ? .green : .secondary))
+                            }
+                        }
+                        // 占比条（一眼看出结构）
+                        GeometryReader { geo in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(.quaternary)
+                                Capsule()
+                                    .fill(Color.accentColor.opacity(0.65))
+                                    .frame(width: max(3, geo.size.width * min(1, trend.sharePercent / 100)))
+                            }
+                        }
+                        .frame(height: 5)
+                        Text(String(format: "占本期 %.0f%%", trend.sharePercent))
+                            .font(.caption2).foregroundStyle(.tertiary)
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+        }
+    }
+
+    /// 消费节奏：工作日 vs 周末日均（可压缩空间通常在周末）。
+    @ViewBuilder
+    private var spendingRhythmSection: some View {
+        let profile = model.weekdayProfile(for: period)
+        if profile.weekdayDailyMinor > 0 || profile.weekendDailyMinor > 0 {
+            Section("消费节奏") {
+                HStack(spacing: 0) {
+                    rhythmCell("工作日日均", profile.weekdayDailyMinor, .teal)
+                    rhythmCell("周末日均", profile.weekendDailyMinor, .orange)
+                    VStack(spacing: 2) {
+                        Text("周末强度").font(.caption).foregroundStyle(.secondary)
+                        Text(profile.ratio.map { String(format: "%.1f×", $0) } ?? "积累中")
+                            .font(.headline).monospacedDigit()
+                            .foregroundStyle(profile.ratio == nil ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.primary))
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                if let ratio = profile.ratio, ratio >= 1.3 {
+                    Label("周末日均是工作日的 \(String(format: "%.1f", ratio)) 倍——这里是可压缩空间",
+                          systemImage: "sparkles")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    /// 异常支出日：显著高于你日常水平的单日（冷启动不出强异常）。
+    @ViewBuilder
+    private var anomalySection: some View {
+        let anomalies = model.anomalousDays(for: period)
+        if !anomalies.isEmpty {
+            Section("异常支出日") {
+                ForEach(anomalies, id: \.day) { anomaly in
+                    HStack(spacing: 12) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 28, height: 28)
+                            .background(Color.orange.gradient, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(Self.dayLabel(anomaly.day)).font(.subheadline)
+                            Text("日常约 ¥\(String(format: "%.0f", Double(anomaly.baselineMinor) / 100)) · 当日 \(String(format: "%.1f", anomaly.multiple)) 倍")
+                                .font(.caption2).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Text("¥\(String(format: "%.0f", Double(anomaly.amountMinor) / 100))")
+                            .monospacedDigit().foregroundStyle(.orange)
+                    }
+                }
+            }
+        }
+    }
+
+    /// 消费去向：钱花在哪几家（Top 商户）。
+    @ViewBuilder
+    private var merchantRankSection: some View {
+        let ranks = model.topMerchants(for: period)
+        if !ranks.isEmpty {
+            Section("消费去向") {
+                ForEach(Array(ranks.enumerated()), id: \.element.name) { index, rank in
+                    HStack(spacing: 12) {
+                        Text("\(index + 1)")
+                            .font(.caption.weight(.bold)).monospacedDigit()
+                            .foregroundStyle(index == 0 ? .orange : .secondary)
+                            .frame(width: 18)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(rank.name).font(.subheadline)
+                            Text("\(rank.count) 笔").font(.caption2).foregroundStyle(.tertiary)
+                        }
+                        Spacer()
+                        Text("¥\(String(format: "%.0f", Double(rank.amountMinor) / 100))")
+                            .monospacedDigit()
+                    }
+                }
+            }
+        }
+    }
+
+    /// 累计结余曲线：储蓄是一点点攒起来的，看的是形状。
+    @ViewBuilder
+    private var savingsCurveSection: some View {
+        let curve = model.savingsCurve(for: period)
+        if curve.count > 1 {
+            Section("累计结余") {
+                Chart(curve, id: \.day) { point in
+                    AreaMark(
+                        x: .value("日期", point.day),
+                        y: .value("累计", Double(point.cumulativeMinor) / 100)
+                    )
+                    .foregroundStyle(
+                        LinearGradient(colors: [Color.accentColor.opacity(0.28), Color.accentColor.opacity(0.02)],
+                                       startPoint: .top, endPoint: .bottom)
+                    )
+                    LineMark(
+                        x: .value("日期", point.day),
+                        y: .value("累计", Double(point.cumulativeMinor) / 100)
+                    )
+                    .foregroundStyle(Color.accentColor)
+                    .lineStyle(StrokeStyle(lineWidth: 2.2, lineCap: .round))
+                }
+                .chartYAxis {
+                    AxisMarks(position: .leading) { value in
+                        AxisGridLine().foregroundStyle(.quaternary)
+                        AxisValueLabel {
+                            if let yuan = value.as(Double.self) { Text(YZMoney.compactYuan(yuan)).font(.system(size: 9)) }
+                        }
+                    }
+                }
+                .chartXAxis {
+                    AxisMarks(values: .automatic(desiredCount: 4)) { value in
+                        AxisValueLabel {
+                            if let date = value.as(Date.self) {
+                                Text("\(Calendar.current.component(.month, from: date))/\(Calendar.current.component(.day, from: date))")
+                                    .font(.system(size: 9))
+                            }
+                        }
+                    }
+                }
+                .frame(height: 120)
+                if let last = curve.last {
+                    Text("期末累计 ¥\(String(format: "%.0f", Double(last.cumulativeMinor) / 100))")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private var periodTitle: String {
+        switch period {
+        case .month: return "上月"
+        case .last30: return "前 30 天"
+        case .year: return "去年同期"
+        }
+    }
+
+    private func legendDot(_ color: Color, _ title: String) -> some View {
+        HStack(spacing: 4) {
+            Circle().fill(color).frame(width: 7, height: 7)
+            Text(title)
+        }
+    }
+
+    private func rhythmCell(_ title: String, _ minor: Int64, _ color: Color) -> some View {
+        VStack(spacing: 2) {
+            Text(title).font(.caption).foregroundStyle(.secondary)
+            Text(minor > 0 ? String(format: "¥%.0f", Double(minor) / 100) : "—")
+                .font(.headline).monospacedDigit().foregroundStyle(color)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    static func dayLabel(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "M月d日 EEEE"
+        return formatter.string(from: date)
     }
 
     private func summaryCell(_ label: String, _ minor: Int64, _ color: Color) -> some View {
