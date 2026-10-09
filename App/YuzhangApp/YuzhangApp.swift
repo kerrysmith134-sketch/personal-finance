@@ -9,6 +9,7 @@ import YuzhangDomain
 import YuzhangFinance
 import YuzhangAI
 import YuzhangData
+import YuzhangTrust
 import YuzhangProduct
 
 // 语帐 App 壳：组装依赖图（组合根）并承载根视图。
@@ -806,9 +807,17 @@ final class AppModel {
             }
         }
         if let api {
-            lastAskResult = .analysis(api.ask(question, transactions: transactions, categories: categories))
+            let answer = api.ask(question, transactions: transactions, categories: categories)
+            // Trust Plane：答案必须变成「主张 + 证据链」才允许离开引擎（INV-16，coverage 100%）
+            lastGrounded = AnswerGrounding.ground(
+                answer, ledgerVersion: ledgerVersion, transactions: transactions, reference: Date()
+            )
+            lastAskResult = .analysis(answer)
         }
     }
+
+    /// 当前答案的可信度标注与证据链（Ask 结果卡展示「来源」与「为什么」）。
+    private(set) var lastGrounded: GroundedAnswer?
 
     /// 「如果每月少花 500」「每月多存 1000 会怎样」→（月度支出变化, 30 天）
     static func parseWhatIf(_ question: String) -> (Int64, Int)? {
@@ -1186,7 +1195,17 @@ struct RootView: View {
 
     private func answerCard(_ answer: FinancialAnswer) -> some View {
         VStack(alignment: .leading, spacing: YZSpacing.small) {
-            Text(answer.headline).font(YZTypography.title)
+            HStack {
+                Text(answer.headline).font(YZTypography.title)
+                Spacer()
+                if let grounded = model.lastGrounded {
+                    Text(grounded.authorityLabel)
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .background(authorityTint(grounded.chain.weakestAuthority).opacity(0.15), in: Capsule())
+                        .foregroundStyle(authorityTint(grounded.chain.weakestAuthority))
+                }
+            }
             ForEach(answer.evidence, id: \.self) { line in
                 // 证据下钻（INV-16）：点击查看该分类的交易明细
                 Button {
@@ -1202,6 +1221,29 @@ struct RootView: View {
                 }
                 .buttonStyle(.plain)
             }
+            if let grounded = model.lastGrounded, !grounded.chain.nodes.isEmpty {
+                DisclosureGroup {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(grounded.chain.nodes, id: \.id) { node in
+                            HStack(alignment: .top, spacing: 8) {
+                                Image(systemName: evidenceSymbol(node.type))
+                                    .font(.caption2).foregroundStyle(authorityTint(node.authority))
+                                    .frame(width: 14)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(node.label).font(.caption2)
+                                    Text("\(node.sourceID.prefix(8))… · 账本 v\(node.ledgerVersion.map(String.init) ?? "-")")
+                                        .font(.system(size: 9)).foregroundStyle(.tertiary)
+                                }
+                            }
+                        }
+                    }
+                    .padding(.top, 4)
+                } label: {
+                    Label("证据链（\(grounded.chain.nodes.count) 条，可回溯到原始交易）", systemImage: "checkmark.seal")
+                        .font(YZTypography.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
             if !answer.caveats.isEmpty {
                 Text(answer.caveats.joined(separator: "；"))
                     .font(YZTypography.caption).foregroundStyle(.secondary)
@@ -1210,6 +1252,34 @@ struct RootView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(YZSpacing.large)
         .background(.background.secondary, in: RoundedRectangle(cornerRadius: YZRadius.card))
+    }
+
+    private func authorityTint(_ authority: TruthAuthority) -> Color {
+        switch authority {
+        case .ledger: return .green
+        case .verifiedDerived: return .teal
+        case .authoritativeExternal: return .blue
+        case .userConfirmed: return .indigo
+        case .observed: return .secondary
+        case .modelPrediction: return .orange
+        case .aiHypothesis: return .red
+        }
+    }
+
+    private func evidenceSymbol(_ type: EvidenceType) -> String {
+        switch type {
+        case .transaction: return "list.bullet.rectangle"
+        case .economicEvent: return "arrow.left.arrow.right"
+        case .financialState: return "chart.pie"
+        case .calculation: return "function"
+        case .forecast: return "chart.line.uptrend.xyaxis"
+        case .externalFact: return "globe"
+        case .userStatement: return "person.wave.2"
+        case .goal: return "target"
+        case .memory: return "brain"
+        case .scenarioResult: return "wand.and.stars"
+        case .executionEvidence: return "checkmark.circle"
+        }
     }
 
     @ViewBuilder
