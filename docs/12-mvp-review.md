@@ -66,3 +66,18 @@ Safe-to-Spend（全公式，禁假精确）
 7. **iCloud 同步 / Widget / TestFlight**：外部依赖（见 docs/10/11）
 
 > 这份清单是下一次迭代的输入；每项都已有引擎与测试，工作量为「接线 + UI」，非重写。
+
+
+## 五、AI 全量暴露进展（2026-10-09 夜，本轮完成）
+
+| 差距项 | 状态 |
+|---|---|
+| Ask 接决策引擎 | ✅ 问题路由三路：决策（能不能买）→ DecisionEngine 卡；假设（如果少花/多存）→ ScenarioEngine 卡；其余 → AskEngine。决策卡含强制 No-Action、不可行缺口、What Would Change This、可展开计算口径、免责声明 |
+| Me「语帐如何理解我」 | ✅ 学习映射可视化（商户→分类 + 徽章）+ 左滑撤销（Trust 承诺） |
+| 干预 Work Queue | ✅ 首页「待关注」区（计划偏离/收入断档/订阅临近），规则可解释 |
+| 计划与偏离 | ✅ 目标卡显示预计完成 + 里程碑进度；severe/constraintBreach 升级进队列 |
+| 现金缓冲配置 | ✅ Me 页「安全底线」输入 → 六项齐全时 Safe-to-Spend 转精确档 |
+| 目标预计完成/里程碑 | ✅ 目标卡附计划行 |
+| 首页 AI 层（前轮） | ✅ AI 观察（Brief）/ 本月预测 / 目标 / 本周回顾 |
+
+**剩余（非代码阻塞）**：Action 历史持久化与撤销 UI、iCloud 同步、Widget、TestFlight（外部依赖）。

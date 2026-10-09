@@ -84,6 +84,15 @@ for (index, sample) in samples.enumerated() {
     }
 }
 
+// 演示目标（走 ActionKernel 授权链，可触发目标卡/计划/队列）
+let kernel = ActionKernel(goals: store, reminders: nil, clock: SystemClock())
+let goalAction = CreateGoalAction(
+    idempotencyKey: IdempotencyKey("seed-goal-trip"),
+    name: "旅行基金", targetMinor: 3_000_000, currency: .cny,
+    deadline: Calendar.current.date(byAdding: .day, value: 75, to: Date())
+)
+_ = await kernel.perform(goalAction, proof: .approved(actionID: goalAction.actionID))
+
 let total = try await store.fetchTransactions().count
 let version = try await store.currentLedgerVersion()
 print("seeded \(seeded) 条（库内共 \(total) 笔，Ledger v\(version)）")

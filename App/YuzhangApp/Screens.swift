@@ -237,6 +237,8 @@ struct MeScreen: View {
     @State private var showBillImporter = false
     @State private var renameTarget: CategoryRecord?
     @State private var renameText = ""
+    @State private var showBufferEditor = false
+    @State private var bufferInput = ""
 
     var body: some View {
         NavigationStack {
@@ -275,6 +277,45 @@ struct MeScreen: View {
                         }
                         .disabled(newAccountName.trimmingCharacters(in: .whitespaces).isEmpty)
                     }
+                }
+
+                Section(header: Label("语帐如何理解我", systemImage: "brain.head.profile")) {
+                    if model.learnedMappings.isEmpty {
+                        Text("还没有学习记录。你每次确认或修改分类，语帐都会记住。")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    ForEach(model.learnedMappings, id: \.merchant) { mapping in
+                        HStack(spacing: 12) {
+                            CategoryBadge(name: mapping.category)
+                            Text(mapping.merchant)
+                            Spacer()
+                            Image(systemName: "arrow.right").font(.caption2).foregroundStyle(.tertiary)
+                            Text(mapping.category).font(.subheadline).foregroundStyle(.secondary)
+                        }
+                        .swipeActions(edge: .trailing) {
+                            Button(role: .destructive) {
+                                Task { await model.forgetMapping(mapping.merchant) }
+                            } label: { Label("撤销", systemImage: "arrow.uturn.backward") }
+                        }
+                    }
+                    Text("这些映射来自你的确认。左滑可撤销（AI 学到的东西，你随时能收回）。")
+                        .font(.caption2).foregroundStyle(.tertiary)
+                }
+
+                Section(header: Label("安全底线（现金缓冲）", systemImage: "shield.lefthalf.filled")) {
+                    HStack {
+                        Text("最低现金保有")
+                        Spacer()
+                        Text(model.bufferMinorValue().map { YZMoney.format(minor: $0) } ?? "未设置")
+                            .foregroundStyle(.secondary)
+                        Button("设置") {
+                            bufferInput = model.bufferMinorValue().map { String($0 / 100) } ?? ""
+                            showBufferEditor = true
+                        }
+                        .font(.caption)
+                    }
+                    Text("设置后再计算「可放心使用」即为精确值（6 项输入齐全）。")
+                        .font(.caption2).foregroundStyle(.tertiary)
                 }
 
                 Section(header: Label("分类", systemImage: "tag")) {
@@ -376,6 +417,17 @@ struct MeScreen: View {
             .task {
                 await model.loadEventsIfNeeded()
                 await model.loadAIRuns()
+            }
+            .alert("安全底线（元）", isPresented: $showBufferEditor) {
+                TextField("例如 20000", text: $bufferInput)
+                    .keyboardType(.numberPad)
+                Button("取消", role: .cancel) {}
+                Button("保存") {
+                    let yuan = Int64(bufferInput.trimmingCharacters(in: .whitespaces)) ?? 0
+                    Task { await model.setCashBuffer(yuan: yuan > 0 ? yuan : nil) }
+                }
+            } message: {
+                Text("这笔钱永远不会被建议花掉")
             }
             .alert("重命名分类", isPresented: Binding(
                 get: { renameTarget != nil },

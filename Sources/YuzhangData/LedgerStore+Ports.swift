@@ -219,6 +219,25 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory {
         }
     }
 
+    /// 「语帐如何理解我」：已学习的商户→分类映射（可解释、可撤销）。
+    public func fetchLearnedMappings() async throws -> [(merchant: String, category: String)] {
+        try db.rows("""
+            SELECT m.name AS merchant, c.name AS category
+            FROM merchants m JOIN categories c ON m.default_category_id = c.id
+            ORDER BY m.name
+            """).compactMap { row in
+            guard let merchant = row["merchant"]?.text, let category = row["category"]?.text else { return nil }
+            return (merchant, category)
+        }
+    }
+
+    /// 撤销一条学习（Trust 承诺：用户可撤销 AI 学习）。
+    public func clearMerchantMapping(named merchantName: String) async throws {
+        let normalized = MerchantNormalizer.normalize(merchantName)
+        try db.run("UPDATE merchants SET default_category_id = NULL WHERE normalized_name = ?",
+                   [.text(normalized)])
+    }
+
     public func findCategoryName(_ id: CategoryID) async throws -> String? {
         let rows = try db.rows("SELECT name FROM categories WHERE id = ?", [.text(id.rawValue.uuidString)])
         return rows.first?["name"]?.text

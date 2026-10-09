@@ -67,7 +67,17 @@ final class AppModel {
     private(set) var transactions: [YuzhangDomain.Transaction] = []
     private(set) var categories: [CategoryRecord] = []
     var askInput: String = ""
-    private(set) var lastAnswer: FinancialAnswer?
+    enum AskResult {
+        case analysis(FinancialAnswer)
+        case decision(DecisionAnswer)
+        case scenario(ScenarioResult, ScenarioQuestion)
+    }
+    private(set) var lastAskResult: AskResult?
+    /// 兼容旧引用
+    var lastAnswer: FinancialAnswer? {
+        if case let .analysis(answer) = lastAskResult { return answer }
+        return nil
+    }
     private(set) var bootstrapError: String?
     private(set) var ledgerVersion: Int64 = 0
     private(set) var csvExport: String?
@@ -221,6 +231,11 @@ final class AppModel {
             _ = UserNotificationReminderPort() // 提醒调度端口（ActionKernel 接线 Phase 5d）
             LaunchMetrics.mark("bootstrap-done")
             await refresh()
+            // QA/演示直通：预设问题自动执行（验证 Ask 三路结果用）
+            if let debugAsk = UserDefaults.standard.string(forKey: "yuzhang.debugAsk"), !debugAsk.isEmpty {
+                UserDefaults.standard.removeObject(forKey: "yuzhang.debugAsk")
+                await ask(debugAsk)
+            }
             LaunchMetrics.mark("refresh-done")
         } catch {
             bootstrapError = String(describing: error)
@@ -284,6 +299,47 @@ final class AppModel {
             baseline: DateInterval(start: lastMonthStart, duration: 30 * 86_400),
             currency: .cny, timeZone: timeZone, reference: Date()
         )
+
+        // 目标计划（里程碑与预计完成）
+        goalPlans = [:]
+        for goal in goals {
+            if let plan = PlanningEngine.plan(for: goal, transactions: transactions, reference: Date(), timeZone: timeZone) {
+                goalPlans[goal.id] = plan
+            }
+        }
+
+        // 待关注队列（ProactiveEngine 的规则来源，逐条可解释）
+        var queue: [WorkItem] = []
+        for (goal, _) in goalProgress {
+            if let plan = goalPlans[goal.id], plan.driftLevel == .severe || plan.driftLevel == .constraintBreach {
+                queue.append(WorkItem(
+                    id: "drift-\(goal.id)",
+                    icon: "flag.badge.ellipsis", tint: "red",
+                    title: "「\(goal.name)」计划偏离",
+                    detail: plan.driftDays.map { "按当前速度预计晚约 \($0) 天" } ?? "按当前速度将错过计划节点"
+                ))
+            }
+        }
+        let lifeEvents = LifeEventDetector.detect(transactions: transactions, income: incomeModel, reference: Date(), currency: .cny, timeZone: timeZone)
+        for event in lifeEvents where event.kind == .incomeGap {
+            queue.append(WorkItem(
+                id: "income-gap", icon: "exclamationmark.triangle.fill", tint: "orange",
+                title: "预期收入未到账", detail: event.headline
+            ))
+        }
+        for series in recurring where series.kind == .subscription {
+            let days = Int(series.nextExpectedAt.timeIntervalSince(Date()) / 86_400)
+            if days >= 0 && days <= 7 {
+                queue.append(WorkItem(
+                    id: "sub-\(series.merchantID)", icon: "repeat.circle.fill", tint: "indigo",
+                    title: "订阅即将扣费", detail: "约 \(YZMoney.format(minor: series.medianAmountMinor)) \(days == 0 ? "今天" : "\(days) 天后")扣费"
+                ))
+            }
+        }
+        workQueue = queue
+
+        // 学习映射（信任面：可见、可撤销）
+        learnedMappings = (try? await store.fetchLearnedMappings()) ?? []
     }
 
     /// 全公式 Safe-to-Spend（docs/01 §4 唯一公式）：
@@ -438,6 +494,19 @@ final class AppModel {
     private(set) var brief: Brief?
     /// 基线是否充足（上月无可比数据 → 显示"积累中"而非"一切正常"）
     private(set) var hasComparableBaseline = false
+    /// 待关注队列（ProactiveEngine：计划偏离/收入断档/订阅临近）
+    struct WorkItem: Identifiable, Hashable {
+        let id: String
+        let icon: String
+        let tint: String   // 语义色名，视图层映射
+        let title: String
+        let detail: String
+    }
+    private(set) var workQueue: [WorkItem] = []
+    /// 目标及其计划（里程碑/预计完成）
+    private(set) var goalPlans: [GoalID: FinancialPlan] = [:]
+    /// 已学习的商户→分类映射（「语帐如何理解我」）
+    private(set) var learnedMappings: [(merchant: String, category: String)] = []
     /// 30 天支出预测（ForecastEngine）
     private(set) var forecast: ExpenseForecast?
     /// 目标与进度（GoalEngine）
@@ -465,6 +534,14 @@ final class AppModel {
     func loadEventsIfNeeded() async {
         guard let store, cachedEvents.isEmpty else { return }
         cachedEvents = (try? await store.fetchEvents()) ?? []
+    }
+
+    /// 撤销一条学习（Trust：用户可收回 AI 学到的东西）。
+    @MainActor
+    func forgetMapping(_ merchant: String) async {
+        guard let store else { return }
+        try? await store.clearMerchantMapping(named: merchant)
+        await refresh()
     }
 
     /// 单账户当前余额（重放派生；无事件数据时退回期初）。
@@ -599,12 +676,65 @@ final class AppModel {
         }
     }
 
+    /// Ask = 三路智能入口（冻结设计：Ask 是「我想知道/决定什么」）：
+    /// 决策问题 → DecisionEngine；假设问题（如果…）→ ScenarioEngine；其余 → AskEngine 分析。
     @MainActor
-    func ask() async {
-        guard let api else { return }
-        let question = askInput
+    func ask(_ questionOverride: String? = nil) async {
+        let question = (questionOverride ?? askInput).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !question.isEmpty else { return }
         askInput = ""
-        lastAnswer = api.ask(question, transactions: transactions, categories: categories)
+
+        if DecisionEngine.isDecisionQuestion(question) {
+            let answer = DecisionEngine.evaluate(
+                question: question, transactions: transactions, accounts: accounts,
+                recurring: recurring, constitutionBufferMinor: bufferMinorValue(),
+                reference: Date(), currency: .cny, timeZone: timeZone
+            )
+            lastAskResult = .decision(answer)
+            return
+        }
+        if let (delta, horizon) = Self.parseWhatIf(question) {
+            let questionModel = ScenarioQuestion(monthlyExpenseDeltaMinor: delta, horizonDays: horizon)
+            let result = ScenarioEngine.simulate(
+                question: questionModel, transactions: transactions, accounts: accounts,
+                goals: goalProgress.map(\.goal), bufferMinor: bufferMinorValue() ?? 0,
+                reference: Date(), currency: .cny
+            )
+            if let result {
+                lastAskResult = .scenario(result, questionModel)
+                return
+            }
+        }
+        if let api {
+            lastAskResult = .analysis(api.ask(question, transactions: transactions, categories: categories))
+        }
+    }
+
+    /// 「如果每月少花 500」「每月多存 1000 会怎样」→（月度支出变化, 30 天）
+    static func parseWhatIf(_ question: String) -> (Int64, Int)? {
+        guard question.contains("如果") || question.contains("假如") || question.contains("少花")
+                || question.contains("多存") || question.contains("省下") || question.contains("少存") else { return nil }
+        let parsed = ChineseRuleParser.parse(question)
+        guard let amount = parsed.extraction.amount else { return nil }
+        let isSaving = !(question.contains("多花") || question.contains("多消费"))
+        return (isSaving ? -amount.minorUnits : amount.minorUnits, 30)
+    }
+
+    @MainActor
+    func bufferMinorValue() -> Int64? {
+        let stored = UserDefaults.standard.object(forKey: "yuzhang.cashBufferMinor") as? Int
+        return stored.map(Int64.init)
+    }
+
+    /// 安全底线（现金缓冲宪法）配置
+    @MainActor
+    func setCashBuffer(yuan: Int64?) async {
+        if let yuan {
+            UserDefaults.standard.set(Int(yuan * 100), forKey: "yuzhang.cashBufferMinor")
+        } else {
+            UserDefaults.standard.removeObject(forKey: "yuzhang.cashBufferMinor")
+        }
+        await refresh()
     }
 }
 
@@ -720,6 +850,7 @@ struct RootView: View {
                     }
 
                     aiBriefSection
+                    workQueueSection
                     forecastCard
                     goalsSection
                     recentTransactions
@@ -737,8 +868,8 @@ struct RootView: View {
         return NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: YZSpacing.large) {
-                    if let answer = model.lastAnswer {
-                        answerCard(answer).padding(.horizontal, YZSpacing.large)
+                    if let result = model.lastAskResult {
+                        askResultCard(result).padding(.horizontal, YZSpacing.large)
                     } else {
                         VStack(spacing: 14) {
                             Image("AppIconPreview")
@@ -757,6 +888,8 @@ struct RootView: View {
                                 askSuggestion("这个月为什么花这么多？", icon: "chart.line.uptrend.xyaxis")
                                 askSuggestion("这个月花了多少？", icon: "yensign.circle")
                                 askSuggestion("结余多少？", icon: "banknote")
+                                askSuggestion("能不能买 ¥3,000 的电脑？", icon: "questionmark.circle")
+                                askSuggestion("如果每月少花 500 会怎样？", icon: "wand.and.stars")
                             }
                             .padding(.top, 10)
                         }
@@ -799,6 +932,136 @@ struct RootView: View {
             .overlay(Capsule().strokeBorder(Color.accentColor.opacity(0.18), lineWidth: 1))
         }
         .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private func askResultCard(_ result: AppModel.AskResult) -> some View {
+        switch result {
+        case .analysis(let answer):
+            answerCard(answer)
+        case .decision(let decision):
+            decisionCard(decision)
+        case .scenario(let scenario, let question):
+            scenarioCard(scenario, question: question)
+        }
+    }
+
+    /// 决策答案卡（冻结规则：No-Action 必现、最低现金路径、What Would Change This）
+    private func decisionCard(_ decision: DecisionAnswer) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("决策分析", systemImage: "scalemass.fill")
+                .font(YZTypography.caption.weight(.semibold))
+                .foregroundStyle(.indigo)
+            Text(decision.headline).font(.headline)
+            ForEach(decision.options, id: \.label) { option in
+                decisionOptionRow(option)
+            }
+            if !decision.whatWouldChange.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("什么会改变结论").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    ForEach(decision.whatWouldChange, id: \.self) { line in
+                        Text("· " + line).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            DisclosureGroup("计算口径") {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(decision.calculations, id: \.self) { line in
+                        Text(line).font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .font(.caption)
+            Text(decision.caveats.joined(separator: "；"))
+                .font(.caption2).foregroundStyle(.tertiary)
+        }
+        .padding(YZSpacing.large)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.background.secondary, in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
+    }
+
+    @ViewBuilder
+    private func decisionOptionRow(_ option: DecisionOption) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: Self.optionSymbol(option))
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(Self.optionColor(option))
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(option.label).font(.subheadline.weight(.medium))
+                    verdictChip(option)
+                }
+                Text(option.impact).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    static func optionSymbol(_ option: DecisionOption) -> String {
+        if option.isNoAction { return "hand.raised.fill" }
+        return option.verdict == .infeasible ? "xmark.circle.fill" : "circle.dashed"
+    }
+
+    static func optionColor(_ option: DecisionOption) -> Color {
+        if option.isNoAction { return .secondary }
+        return option.verdict == .infeasible ? .red : .teal
+    }
+
+    @ViewBuilder
+    private func verdictChip(_ option: DecisionOption) -> some View {
+        let (text, tint): (String, Color) = {
+            switch option.verdict {
+            case .recommended: return ("推荐", .green)
+            case .feasible: return ("可行", .teal)
+            case .infeasible: return ("不可行", .red)
+            case .neutral: return ("备选", .gray)
+            }
+        }()
+        Text(text).font(.caption2.weight(.semibold))
+            .foregroundStyle(tint)
+            .padding(.horizontal, 7).padding(.vertical, 3)
+            .background(tint.opacity(0.13), in: Capsule())
+    }
+
+    /// What-if 答案卡（Scenario 隔离：只推演，不动账本）
+    private func scenarioCard(_ scenario: ScenarioResult, question: ScenarioQuestion) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("如果这样会怎样", systemImage: "wand.and.stars")
+                .font(YZTypography.caption.weight(.semibold))
+                .foregroundStyle(.purple)
+            let delta = question.monthlyExpenseDeltaMinor
+            Text(delta < 0
+                 ? "每月少花 " + YZMoney.format(minor: -delta) + "，30 天后："
+                 : "每月多花 " + YZMoney.format(minor: delta) + "，30 天后：")
+                .font(.headline)
+            HStack(spacing: 16) {
+                scenarioMetric("现在", scenario.baseEndCashMinor, .secondary)
+                Image(systemName: "arrow.right").foregroundStyle(.tertiary)
+                scenarioMetric("之后", scenario.scenarioEndCashMinor, scenario.scenarioEndCashMinor >= scenario.baseEndCashMinor ? .green : .red)
+            }
+            if let breach = scenario.breachDate {
+                Label("按此节奏将在 " + DateFormatter.short.string(from: breach) + " 击穿你的安全底线", systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption).foregroundStyle(.orange)
+            }
+            if let goalDelta = scenario.goalCompletionDeltaDays, goalDelta != 0 {
+                Text(goalDelta < 0
+                     ? "目标完成可提前约 \(abs(goalDelta)) 天"
+                     : "目标完成将推迟约 \(goalDelta) 天")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Text("仅为推演，不会改动你的账本。")
+                .font(.caption2).foregroundStyle(.tertiary)
+        }
+        .padding(YZSpacing.large)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.background.secondary, in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
+    }
+
+    private func scenarioMetric(_ label: String, _ minor: Int64, _ color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label).font(.caption2).foregroundStyle(.secondary)
+            Text(YZMoney.format(minor: minor, approximate: true))
+                .font(.headline).monospacedDigit().foregroundStyle(color)
+        }
     }
 
     private func answerCard(_ answer: FinancialAnswer) -> some View {
@@ -927,6 +1190,43 @@ struct RootView: View {
     }
 
     @ViewBuilder
+    private var workQueueSection: some View {
+        if !model.workQueue.isEmpty {
+            VStack(alignment: .leading, spacing: YZSpacing.small) {
+                Label("待关注", systemImage: "bell.badge")
+                    .font(YZTypography.caption.weight(.semibold))
+                    .foregroundStyle(.orange)
+                ForEach(model.workQueue) { item in
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: item.icon)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 26, height: 26)
+                            .background(workTint(item.tint).gradient, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.title).font(.subheadline.weight(.medium))
+                            Text(item.detail).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                    }
+                    .padding(YZSpacing.large)
+                    .background(.background.secondary, in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
+                }
+            }
+            .padding(.horizontal, YZSpacing.large)
+        }
+    }
+
+    private func workTint(_ name: String) -> Color {
+        switch name {
+        case "red": return .red
+        case "orange": return .orange
+        case "indigo": return .indigo
+        default: return .teal
+        }
+    }
+
+    @ViewBuilder
     private var forecastCard: some View {
         if let forecast = model.forecast {
             let flow = model.cashflow(for: .month)
@@ -1023,6 +1323,10 @@ struct RootView: View {
                 Text("每月需存约 " + YZMoney.format(minor: monthly, approximate: true))
                     .font(.caption2).foregroundStyle(.tertiary)
             }
+            if let plan = model.goalPlans[goal.id], let projected = plan.projectedCompletion {
+                Text("按当前速度预计 " + DateFormatter.monthDay.string(from: projected) + " 完成（\(plan.milestones.filter(\.achieved).count)/\(plan.milestones.count) 里程碑）")
+                    .font(.caption2).foregroundStyle(.tertiary)
+            }
         }
         .padding(YZSpacing.large)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1067,6 +1371,12 @@ struct RootView: View {
 }
 
 extension DateFormatter {
+    static let monthDay: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "M月d日"
+        return f
+    }()
+
     static let short: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "M/d HH:mm"
