@@ -110,6 +110,7 @@ struct LedgerScreen: View {
             }
             .navigationTitle("账本")
             .refreshable { await model.refresh() }
+            .task { await model.loadEventsIfNeeded() }
             .sheet(item: Binding(
                 get: { model.detailTransaction.map(TransactionBox.init) },
                 set: { if $0 == nil { model.detailTransaction = nil } }
@@ -178,7 +179,8 @@ struct MeScreen: View {
                             Text(account.name)
                             if account.isDefault { Text("默认").font(.caption2).padding(3).background(.quaternary, in: Capsule()) }
                             Spacer()
-                            Text(String(format: "¥%.2f", Double(account.initialBalanceMinor) / 100))
+                            // 显示重放后的当前余额（与账本 Tab 一致）；账户管理场景看的就是「现在有多少钱」
+                            Text(String(format: "¥%.2f", model.balanceYuan(for: account)))
                                 .monospacedDigit().foregroundStyle(.secondary)
                         }
                         .swipeActions(edge: .trailing) {
@@ -295,7 +297,10 @@ struct MeScreen: View {
                 }
             }
             .navigationTitle("我的")
-            .task { await model.loadAIRuns() }
+            .task {
+                await model.loadEventsIfNeeded()
+                await model.loadAIRuns()
+            }
             .alert("重命名分类", isPresented: Binding(
                 get: { renameTarget != nil },
                 set: { if !$0 { renameTarget = nil } }

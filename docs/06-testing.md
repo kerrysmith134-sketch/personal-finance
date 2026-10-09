@@ -143,3 +143,25 @@ TDD 战役三 R6 记录的最后一个已知解析缺口已关闭：
 - 模式顺序裁定：周几词必须先于「上周/本周」裸词（否则「上周六」被截成「上周」——R15 发现的真 bug）
 - 「周围」等普通词不误伤（resolveWeekday 严格词干匹配）
 - 201 个测试连续两轮零失败
+
+## 11. 模拟器验收轮（2026-10-09，DeviceHub/iPhone 18 Pro）
+
+**验收方法**：Release 构建 → simctl 安装/启动 → 逐屏截图核验 + os.Logger 启动打点 + 主线程采样。
+**结果**：4 Tab + 引导页全部渲染正确；**发现并修复 3 个真实 UI bug**：
+
+| # | Bug | 修复 |
+|---|---|---|
+| 1 | 首页最近交易类型显示原始英文 `expense` 且折行 | 中文标签（支出/收入/转账/退款）+ 定宽 |
+| 2 | 我的页账户余额显示**期初**（¥0.00）与账本页**当前余额**不一致 | 统一为重放派生余额（`balanceYuan`） |
+| 3 | 首页输入框无初始聚焦（首笔记账要多一次点击） | `onAppear` 自动聚焦（服务冷启动 <60s） |
+
+**启动性能观测（永久保留）**：`LaunchMetrics`（os.Logger subsystem app.yuzhang/category launch）打点
+app-init → store-open → categories-seeded → pipeline-ready → refresh-done → home-first-frame。
+本机模拟器（高负载）首帧 ~4.7s；两处根因优化：
+- `seedDefaultCategories` 单事务批处理（原逐条提交 × fsync=FULL）
+- 事件表加载移出首页关键路径（账本 Tab 需要时再拉，`loadEventsIfNeeded`）
+
+**新增工具**：`Sources/YuzhangSeeder`（演示数据播种，走真实管线——解析→确认→Ledger→学习）、
+App 调试初始 Tab（`yuzhang.debugTab`，QA 截图用）。
+
+> 提示：模拟器数字偏高（场景搭建 + 模拟器 IO），真机 Release 需在设备上复测这一指标。

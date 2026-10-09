@@ -18,6 +18,7 @@ let package = Package(
         .library(name: "YuzhangData", targets: ["YuzhangData"]),
         .library(name: "YuzhangProduct", targets: ["YuzhangProduct"]),
         .library(name: "YuzhangShared", targets: ["YuzhangShared"]),
+        .executable(name: "YuzhangSeeder", targets: ["YuzhangSeeder"]),
     ],
     targets: [
         .target(name: "YuzhangShared"),
@@ -37,6 +38,10 @@ let package = Package(
         .target(
             name: "YuzhangData",
             dependencies: ["YuzhangDomain", "YuzhangShared"]
+        ),
+        .executableTarget(
+            name: "YuzhangSeeder",
+            dependencies: ["YuzhangData", "YuzhangFinance", "YuzhangDomain", "YuzhangShared"]
         ),
         .target(
             name: "YuzhangProduct",

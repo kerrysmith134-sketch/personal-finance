@@ -282,6 +282,10 @@ public struct RecordInputView: View {
                     // 入账成功 → 自动回到输入框，支撑连续记账（<10s/笔的体感关键）
                     if newValue == .recorded { inputFocused = true }
                 }
+                .onAppear {
+                    // 冷启动零点击：首页出现即聚焦输入框（Time to First Record < 60s）
+                    if session.draft == nil { inputFocused = true }
+                }
 
             HStack {
                 Spacer()

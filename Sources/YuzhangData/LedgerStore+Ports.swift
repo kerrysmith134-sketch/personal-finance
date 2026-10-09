@@ -259,13 +259,23 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory {
             "餐饮", "咖啡饮品", "外卖", "交通", "加油", "购物", "日用", "服饰", "数码",
             "娱乐", "旅行", "医疗", "教育", "住房", "通讯", "订阅", "人情", "宠物", "运动", "其他",
         ]
-        for (index, name) in defaults.enumerated() {
-            if try await findCategory(named: name) != nil { continue }
-            let record = CategoryRecord(name: name)
-            try db.run(
-                "INSERT INTO categories (id, name, sort_order, is_default) VALUES (?,?,?,?)",
-                [.text(record.id.rawValue.uuidString), .text(name), .int(Int64(index)), .int(1)]
-            )
+        // 单事务批处理（启动性能：原逐条提交在 synchronous=FULL 下每行一次 fsync）
+        let existing = Set(try db.rows("SELECT name FROM categories").compactMap { $0["name"]?.text })
+        let missing = defaults.enumerated().filter { !existing.contains($0.element) }
+        guard !missing.isEmpty else { return }
+        try db.execute("BEGIN IMMEDIATE")
+        do {
+            for (index, name) in missing {
+                let record = CategoryRecord(name: name)
+                try db.run(
+                    "INSERT INTO categories (id, name, sort_order, is_default) VALUES (?,?,?,?)",
+                    [.text(record.id.rawValue.uuidString), .text(name), .int(Int64(index)), .int(1)]
+                )
+            }
+            try db.execute("COMMIT")
+        } catch {
+            try? db.execute("ROLLBACK")
+            throw error
         }
     }
 }

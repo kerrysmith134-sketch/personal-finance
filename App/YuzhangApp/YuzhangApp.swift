@@ -1,4 +1,5 @@
 import SwiftUI
+import os
 import YuzhangShared
 import YuzhangDomain
 import YuzhangFinance
@@ -9,9 +10,24 @@ import YuzhangProduct
 // 语帐 App 壳：组装依赖图（组合根）并承载根视图。
 // 业务逻辑全部在包内；这里只做构造与注入（Product 层经 FinancialAPI 访问内核，INV-04）。
 
+/// 启动性能观测（PRD §13.2 冷启动 <1.5s 的可测点；os.Logger 可被 Instruments 与 log show 读取）。
+enum LaunchMetrics {
+    static let processStart = Date()
+    private static let logger = Logger(subsystem: "app.yuzhang", category: "launch")
+
+    static func mark(_ label: String) {
+        let ms = Int(Date().timeIntervalSince(processStart) * 1000)
+        logger.info("[launch] \(label, privacy: .public) +\(ms, privacy: .public)ms")
+    }
+}
+
 @main
 struct YuzhangApp: App {
     @State private var model = AppModel()
+
+    init() {
+        LaunchMetrics.mark("app-init")
+    }
 
     var body: some Scene {
         WindowGroup {
@@ -163,7 +179,9 @@ final class AppModel {
             let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             let store = try LedgerStore(path: docs.appending(path: "yuzhang.sqlite").path)
             self.store = store
+            LaunchMetrics.mark("store-open")
             try await store.seedDefaultCategories()
+            LaunchMetrics.mark("categories-seeded")
 
             // 冷启动只问主币种一个问题的第一版：若无账户，自动建默认账户（人民币现金）
             if try await store.fetchAccounts().isEmpty {
@@ -191,13 +209,16 @@ final class AppModel {
                 clock: clock, timeZone: timeZone, fx: fx
             )
             self.pipeline = pipeline
+            LaunchMetrics.mark("pipeline-ready")
             self.api = FinancialAPI(
                 pipeline: pipeline,
                 agent: TransactionAgent(gateway: buildCloudGateway(), onDeviceGateway: FoundationModelsProvider()),
                 clock: clock, timeZone: timeZone
             )
             _ = UserNotificationReminderPort() // 提醒调度端口（ActionKernel 接线 Phase 5d）
+            LaunchMetrics.mark("bootstrap-done")
             await refresh()
+            LaunchMetrics.mark("refresh-done")
         } catch {
             bootstrapError = String(describing: error)
         }
@@ -235,7 +256,6 @@ final class AppModel {
         categories = (try? await store.fetchCategories()) ?? []
         let version = (try? await store.currentLedgerVersion()) ?? 0
         ledgerVersion = version
-        cachedEvents = (try? await store.fetchEvents()) ?? []
         homeState = api.homeState(
             accounts: accounts, transactions: transactions,
             ledgerVersion: version, constitutionMinimumBufferMinor: nil
@@ -299,6 +319,23 @@ final class AppModel {
     }
 
     private(set) var cachedEvents: [EconomicEvent] = []
+
+    /// 账本 Tab 专用的重活：事件表延迟加载（不阻塞首页首帧）。
+    @MainActor
+    func loadEventsIfNeeded() async {
+        guard let store, cachedEvents.isEmpty else { return }
+        cachedEvents = (try? await store.fetchEvents()) ?? []
+    }
+
+    /// 单账户当前余额（重放派生；无事件数据时退回期初）。
+    @MainActor
+    func balanceYuan(for account: Account) -> Double {
+        guard let state = try? FinancialStateEngine.replay(accounts: accounts, events: cachedEvents, ledgerVersion: ledgerVersion),
+              let balance = state.balance(of: account.id) else {
+            return Double(account.initialBalanceMinor) / 100
+        }
+        return Double(balance.minorUnits) / 100
+    }
 
     /// 账户余额分布（Ledger 重放派生，刷新时缓存）。
     @MainActor
@@ -436,17 +473,32 @@ final class AppModel {
 struct RootView: View {
     @Environment(AppModel.self) private var model
 
+    /// QA/演示：默认打开哪个 Tab（UserDefaults "yuzhang.debugTab"：home/ledger/ask/me）。
+    private static var initialTab: Int {
+        switch UserDefaults.standard.string(forKey: "yuzhang.debugTab") {
+        case "ledger": return 1
+        case "ask": return 2
+        case "me": return 3
+        default: return 0
+        }
+    }
+    @State private var selectedTab: Int = RootView.initialTab
+
     var body: some View {
         @Bindable var model = model
-        return TabView {
+        return TabView(selection: $selectedTab) {
             homeTab
                 .tabItem { Label("首页", systemImage: "house") }
+                .tag(0)
             LedgerScreen()
                 .tabItem { Label("账本", systemImage: "list.bullet.rectangle") }
+                .tag(1)
             askTab
                 .tabItem { Label("问语帐", systemImage: "bubble.left.and.text.bubble.right") }
+                .tag(2)
             MeScreen()
                 .tabItem { Label("我的", systemImage: "person") }
+                .tag(3)
         }
         .sheet(isPresented: Binding(
             get: { !model.onboardingDone },
@@ -471,6 +523,7 @@ struct RootView: View {
                 VStack(alignment: .leading, spacing: YZSpacing.large) {
                     if let state = model.homeState {
                         SafeToSpendCard(state: state)
+                            .onAppear { LaunchMetrics.mark("home-first-frame") }
                     }
 
                     RecordInputView(session: $model.session) { text in
@@ -585,14 +638,16 @@ struct RootView: View {
                 Text("最近交易").font(YZTypography.caption).foregroundStyle(.secondary)
                 ForEach(model.transactions.suffix(8).reversed(), id: \.id) { tx in
                     HStack {
-                        Text(tx.type.rawValue)
+                        Text(Self.typeLabel(tx.type))
                             .font(YZTypography.caption)
-                            .frame(width: 36)
+                            .foregroundStyle(.secondary)
+                            .frame(width: 40, alignment: .leading)
                         Text(DateFormatter.shortString(tx.occurredAt))
                             .font(YZTypography.caption).foregroundStyle(.secondary)
                         Spacer()
                         Text(String(format: "¥%.2f", Double(tx.amount.minorUnits) / 100))
                             .monospacedDigit()
+                            .foregroundStyle(tx.type == .income ? .green : .primary)
                     }
                 }
             }
@@ -600,6 +655,15 @@ struct RootView: View {
     }
 
     private func hideKeyboardIfPossible() {}
+
+    static func typeLabel(_ type: TransactionType) -> String {
+        switch type {
+        case .expense: return "支出"
+        case .income: return "收入"
+        case .transfer: return "转账"
+        case .refund: return "退款"
+        }
+    }
 
     /// 「餐饮：+¥420，贡献 66%」→ 餐饮
     static func categoryName(fromEvidence line: String) -> String? {
