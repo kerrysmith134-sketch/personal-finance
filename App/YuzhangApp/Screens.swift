@@ -311,6 +311,55 @@ struct MeScreen: View {
                         }
                         Text("画像由确定性引擎从你近 90 天的账本推导（数据充分度 \(profile.sufficiency)），不推测、不猜测。")
                             .font(.caption2).foregroundStyle(.tertiary)
+
+                        if let model = model.personalModel {
+                            Divider()
+                            HStack {
+                                Text("个人模型").font(.caption).foregroundStyle(.secondary)
+                                Spacer()
+                                Text(model.maturityStage)
+                                    .font(.caption2.weight(.semibold))
+                                    .padding(.horizontal, 8).padding(.vertical, 3)
+                                    .background(Color.indigo.opacity(0.14), in: Capsule())
+                                    .foregroundStyle(.indigo)
+                            }
+                            ForEach(model.patterns, id: \.key) { pattern in
+                                HStack(alignment: .top, spacing: 8) {
+                                    Image(systemName: "waveform.path.ecg")
+                                        .font(.caption2).foregroundStyle(.indigo).frame(width: 14)
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(pattern.statement).font(.caption)
+                                        Text("\(pattern.evidenceCount) 次证据 · 置信 \(Int(pattern.confidence * 100))% · 近 \(pattern.scopeDays) 天")
+                                            .font(.system(size: 9)).foregroundStyle(.tertiary)
+                                    }
+                                }
+                            }
+                            if model.patterns.isEmpty {
+                                Text("行为模式还在积累（至少需要约一周的记账）")
+                                    .font(.caption2).foregroundStyle(.tertiary)
+                            }
+                        }
+                    }
+                }
+
+                if !model.learningLog.isEmpty {
+                    Section(header: Label("学习防火墙", systemImage: "shield.checkered")) {
+                        Text("语帐只把「证据充足、前后一致、与你显式设定不冲突」的行为记入长期记忆。被拒的也会留档。")
+                            .font(.caption2).foregroundStyle(.tertiary)
+                        ForEach(Array(model.learningLog.enumerated()), id: \.offset) { _, entry in
+                            HStack(alignment: .top, spacing: 8) {
+                                Image(systemName: entry.accepted ? "checkmark.circle.fill" : "xmark.circle.fill")
+                                    .font(.caption2)
+                                    .foregroundStyle(entry.accepted ? .green : .secondary)
+                                    .frame(width: 14)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(entry.value).font(.caption)
+                                    Text(entry.accepted ? "已记入记忆（\(entry.key)）"
+                                                        : entry.reasons.joined(separator: "；"))
+                                        .font(.system(size: 9)).foregroundStyle(.tertiary)
+                                }
+                            }
+                        }
                     }
                 }
 

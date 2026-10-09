@@ -52,6 +52,8 @@ final class SQLiteDatabase: @unchecked Sendable {
             switch sqlite3_column_type(statement, i) {
             case SQLITE_INTEGER:
                 row[name] = .int(sqlite3_column_int64(statement, i))
+            case SQLITE_FLOAT:
+                row[name] = .real(sqlite3_column_double(statement, i))
             case SQLITE_TEXT:
                 row[name] = .text(String(cString: sqlite3_column_text(statement, i)))
             case SQLITE_NULL:
@@ -74,6 +76,7 @@ final class SQLiteDatabase: @unchecked Sendable {
             let i = Int32(index + 1)
             switch value {
             case let .int(v): sqlite3_bind_int64(statement, i, v)
+            case let .real(v): sqlite3_bind_double(statement, i, v)
             case let .text(v): sqlite3_bind_text(statement, i, v, -1, SQLITE_TRANSIENT)
             case .null: sqlite3_bind_null(statement, i)
             }
@@ -91,6 +94,7 @@ final class SQLiteDatabase: @unchecked Sendable {
             let i = Int32(index + 1)
             switch value {
             case let .int(v): sqlite3_bind_int64(statement, i, v)
+            case let .real(v): sqlite3_bind_double(statement, i, v)
             case let .text(v): sqlite3_bind_text(statement, i, v, -1, SQLITE_TRANSIENT)
             case .null: sqlite3_bind_null(statement, i)
             }
@@ -103,6 +107,7 @@ final class SQLiteDatabase: @unchecked Sendable {
                 let name = String(cString: sqlite3_column_name(statement, i))
                 switch sqlite3_column_type(statement, i) {
                 case SQLITE_INTEGER: row[name] = .int(sqlite3_column_int64(statement, i))
+                case SQLITE_FLOAT: row[name] = .real(sqlite3_column_double(statement, i))
                 case SQLITE_TEXT: row[name] = .text(String(cString: sqlite3_column_text(statement, i)))
                 default: row[name] = .null
                 }
@@ -132,6 +137,7 @@ enum DatabaseError: Error, Equatable {
 
 enum SQLiteValue: Equatable {
     case int(Int64)
+    case real(Double)
     case text(String)
     case null
 
@@ -142,6 +148,12 @@ enum SQLiteValue: Equatable {
 
     var int: Int64? {
         if case let .int(i) = self { return i }
+        return nil
+    }
+
+    var real: Double? {
+        if case let .real(d) = self { return d }
+        if case let .int(i) = self { return Double(i) }
         return nil
     }
 }

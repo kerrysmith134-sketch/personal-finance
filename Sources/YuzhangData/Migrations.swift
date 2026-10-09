@@ -4,7 +4,7 @@ import Foundation
 // 001 基线对应 Migrations/001_initial.sql；两处必须同步维护（测试校验一致性）。
 
 enum Migrations {
-    static let latestVersion: Int64 = 3
+    static let latestVersion: Int64 = 4
 
     static let migration001 = """
     -- 语帐 Ledger 基线（Truth 表族 + 版本表）
@@ -125,6 +125,9 @@ enum Migrations {
         if current < 3 {
             try applyStep(db, migration003AIRuntime, toVersion: 3)
         }
+        if current < 4 {
+            try applyStep(db, migration004PersonalModel, toVersion: 4)
+        }
     }
 
     /// 单步迁移：独立事务 + 版本戳；失败整体回滚（docs/03 §4）。
@@ -139,6 +142,48 @@ enum Migrations {
             throw error
         }
     }
+
+    /// 004：Personal Financial Model 的长期记忆（docs/13 §1.04）。
+    /// 记忆带来源/置信度/证据数/作用域，可被取代但不可删除（审计）；
+    /// 学习日志记录 Learning Firewall 每次判决（哪些被拒、为什么）。
+    static let migration004PersonalModel = """
+    CREATE TABLE memory_items (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        key TEXT NOT NULL,
+        value TEXT NOT NULL,
+        source TEXT NOT NULL,
+        confidence REAL NOT NULL,
+        evidence_count INTEGER NOT NULL DEFAULT 1,
+        scope_days INTEGER NOT NULL DEFAULT 90,
+        created_at TEXT NOT NULL,
+        superseded_by TEXT,
+        revoked INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX idx_memory_items_key ON memory_items(key);
+    CREATE INDEX idx_memory_items_active ON memory_items(superseded_by);
+
+    CREATE TABLE personal_model_snapshots (
+        id TEXT PRIMARY KEY,
+        model_version TEXT NOT NULL,
+        ledger_version INTEGER NOT NULL,
+        maturity_stage TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    );
+    CREATE INDEX idx_personal_model_created ON personal_model_snapshots(created_at);
+
+    CREATE TABLE learning_log (
+        id TEXT PRIMARY KEY,
+        key TEXT NOT NULL,
+        value TEXT NOT NULL,
+        accepted INTEGER NOT NULL,
+        gates_json TEXT NOT NULL,
+        confidence REAL NOT NULL,
+        created_at TEXT NOT NULL
+    );
+    CREATE INDEX idx_learning_log_created ON learning_log(created_at);
+    """
 
     static let migration003AIRuntime = """
     -- AI 审计链（docs/04 §1：每次 LLM 调用可回放/Debug/Regression，原文 17388）

@@ -309,3 +309,117 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory {
         }
     }
 }
+
+// MARK: - Personal Financial Model 的记忆（迁移 004）
+
+extension LedgerStore {
+    /// 写入一条记忆（已存在同 key 的有效记忆则取代它，保留历史）。
+    @discardableResult
+    public func saveMemoryItem(_ item: MemoryItem) async throws -> MemoryItem {
+        let previous = try await fetchMemoryItems().first { $0.key == item.key && $0.isActive }
+        try db.run(
+            """
+            INSERT INTO memory_items
+              (id, kind, key, value, source, confidence, evidence_count, scope_days, created_at, superseded_by, revoked)
+            VALUES (?,?,?,?,?,?,?,?,?,?,0)
+            """,
+            [
+                .text(item.id.rawValue.uuidString), .text(item.kind.rawValue), .text(item.key),
+                .text(item.value), .text(item.source), .real(item.confidence),
+                .int(Int64(item.evidenceCount)), .int(Int64(item.scopeDays)),
+                .text(ISO8601.string(from: item.createdAt)), .null,
+            ]
+        )
+        if let previous {
+            try db.run("UPDATE memory_items SET superseded_by = ? WHERE id = ?",
+                       [.text(item.id.rawValue.uuidString), .text(previous.id.rawValue.uuidString)])
+        }
+        return item
+    }
+
+    /// 全部记忆（含历史版本；UI 只看 isActive）。
+    public func fetchMemoryItems() async throws -> [MemoryItem] {
+        try db.rows("SELECT * FROM memory_items ORDER BY created_at DESC").compactMap { row in
+            guard let idText = row["id"]?.text, let id = UUID(uuidString: idText),
+                  let kindText = row["kind"]?.text, let kind = MemoryKind(rawValue: kindText),
+                  let key = row["key"]?.text, let value = row["value"]?.text,
+                  let source = row["source"]?.text, let createdText = row["created_at"]?.text,
+                  let createdAt = ISO8601.date(from: createdText) else { return nil }
+            let supersededBy = row["superseded_by"]?.text.flatMap(UUID.init(uuidString:)).map(MemoryID.init)
+            return MemoryItem(
+                id: MemoryID(id), kind: kind, key: key, value: value, source: source,
+                confidence: row["confidence"]?.real ?? 0,
+                evidenceCount: Int(row["evidence_count"]?.int ?? 1),
+                scopeDays: Int(row["scope_days"]?.int ?? 90),
+                createdAt: createdAt, supersededBy: supersededBy,
+                isRevoked: (row["revoked"]?.int ?? 0) == 1
+            )
+        }
+    }
+
+    /// 用户撤销一条记忆（Trust 承诺：AI 学到的东西用户可收回）。
+    /// 只标注 revoked，不物理删除：审计需要知道「曾学到过什么、何时被收回」。
+    public func revokeMemoryItem(key: String) async throws {
+        try db.run("UPDATE memory_items SET revoked = 1 WHERE key = ? AND superseded_by IS NULL",
+                   [.text(key)])
+    }
+
+    /// 记录一次 Learning Firewall 判决（无论接受还是拒绝，都要可审计）。
+    /// 参数保持 primitive：Data 层不依赖 Finance 的模型类型（依赖方向 Data→Domain）。
+    public func logLearningVerdict(
+        key: String, value: String, accepted: Bool,
+        gates: [(gate: String, passed: Bool, reason: String)],
+        confidence: Double, at date: Date
+    ) async throws {
+        let payload = gates.map { ["gate": $0.gate, "passed": String($0.passed), "reason": $0.reason] }
+        let json = (try? JSONSerialization.data(withJSONObject: payload)).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
+        try db.run(
+            "INSERT INTO learning_log (id, key, value, accepted, gates_json, confidence, created_at) VALUES (?,?,?,?,?,?,?)",
+            [
+                .text(UUID().uuidString), .text(key), .text(value),
+                .int(accepted ? 1 : 0), .text(json), .real(confidence),
+                .text(ISO8601.string(from: date)),
+            ]
+        )
+    }
+
+    /// 学习日志（最近 N 条，UI「学习防火墙」区展示）。
+    public func fetchLearningLog(limit: Int = 50) async throws -> [(key: String, value: String, accepted: Bool, reasons: [String])] {
+        try db.rows("SELECT key, value, accepted, gates_json FROM learning_log ORDER BY created_at DESC LIMIT ?", [.int(Int64(limit))])
+            .compactMap { row in
+                guard let key = row["key"]?.text, let value = row["value"]?.text else { return nil }
+                let accepted = (row["accepted"]?.int ?? 0) == 1
+                var reasons: [String] = []
+                if let json = row["gates_json"]?.text, let data = json.data(using: .utf8),
+                   let array = try? JSONSerialization.jsonObject(with: data) as? [[String: String]] {
+                    reasons = array.filter { $0["passed"] == "false" }.map { $0["reason"] ?? "" }
+                }
+                return (key, value, accepted, reasons)
+            }
+    }
+
+    /// 保存个人模型快照（可重放：带模型版本与账本版本）。同样只用 primitive 参数。
+    public func savePersonalModelSnapshot(
+        modelVersion: String, ledgerVersion: Int64,
+        maturityStage: String, summaryJSON: String, at date: Date
+    ) async throws {
+        try db.run(
+            "INSERT INTO personal_model_snapshots (id, model_version, ledger_version, maturity_stage, payload, created_at) VALUES (?,?,?,?,?,?)",
+            [
+                .text(UUID().uuidString), .text(modelVersion), .int(ledgerVersion),
+                .text(maturityStage), .text(summaryJSON), .text(ISO8601.string(from: date)),
+            ]
+        )
+    }
+
+    /// 最新个人模型快照的元信息（无快照时 nil）。
+    public func latestPersonalModelSnapshot() async throws -> (modelVersion: String, ledgerVersion: Int64, maturity: String, createdAt: Date)? {
+        let rows = try db.rows("SELECT * FROM personal_model_snapshots ORDER BY created_at DESC LIMIT 1")
+        guard let row = rows.first,
+              let modelVersion = row["model_version"]?.text,
+              let maturity = row["maturity_stage"]?.text,
+              let createdText = row["created_at"]?.text, let created = ISO8601.date(from: createdText)
+        else { return nil }
+        return (modelVersion, row["ledger_version"]?.int ?? 0, maturity, created)
+    }
+}

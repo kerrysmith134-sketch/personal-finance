@@ -381,6 +381,29 @@ final class AppModel {
             currency: .cny, timeZone: timeZone
         )
 
+        // Personal Financial Model（六层）：长期记忆 + 行为模式 + 偏好 + 决策/预测模型
+        memories = (try? await store.fetchMemoryItems()) ?? []
+        let model = PersonalModelEngine.build(
+            transactions: transactions, accounts: accounts, goals: goals, recurring: recurring,
+            incomeModel: incomeModel, forecast: forecast, profile: profile,
+            memories: memories, ledgerVersion: ledgerVersion, reference: Date(),
+            currency: .cny, timeZone: timeZone
+        )
+        personalModel = model
+        // 成熟阶段变化时留档（可重放：带模型版本与账本版本），避免每次刷新都写
+        if lastSavedMaturity != model.maturityStage {
+            try? await store.savePersonalModelSnapshot(
+                modelVersion: model.predictive.modelVersion, ledgerVersion: ledgerVersion,
+                maturityStage: model.maturityStage,
+                summaryJSON: "{\"patterns\":\(model.patterns.count),\"preferences\":\(model.preferences.count)}",
+                at: Date()
+            )
+            lastSavedMaturity = model.maturityStage
+        }
+
+        // 学习防火墙日志（信任面：哪些学到、哪些被拒、为什么）
+        learningLog = (try? await store.fetchLearningLog(limit: 12)) ?? []
+
         // 学习映射（信任面：可见、可撤销）
         learnedMappings = (try? await store.fetchLearnedMappings()) ?? []
     }
@@ -572,6 +595,14 @@ final class AppModel {
     private(set) var cashTimeline: CashFlowTimeline?
     /// 个人财务画像（PersonalProfileEngine：收入结构 / 固定支出 / 储蓄率 / 行为特征）
     private(set) var profile: PersonalProfile?
+    /// 个人财务模型（六层：事实/行为模式/偏好/决策模型/预测模型）
+    private(set) var personalModel: PersonalModel?
+    /// 长期记忆条目（含历史版本；UI 只看 isActive）
+    private(set) var memories: [MemoryItem] = []
+    /// 学习防火墙日志（最近判决与拒绝理由）
+    private(set) var learningLog: [(key: String, value: String, accepted: Bool, reasons: [String])] = []
+    /// 上次留档的成熟阶段（仅变化时写快照）
+    private var lastSavedMaturity: String?
     /// 目标与进度（GoalEngine）
     private(set) var goalProgress: [(goal: GoalDefinition, progress: GoalProgress)] = []
     /// 周期义务（RecurringEngine）
