@@ -256,3 +256,49 @@ INV-12（Hard Constraint 不可被 Utility 抵消）、INV-13（No-Action 已是
 已实现的 01/02/07 恰好就是"记账软件"的三件套；而定义 OS 身份的
 04（Personal Model）、11（Trust）、12（Chief-of-Staff）、L8 Runtime **全部缺席**。
 因此差距不在功能数量，而在**规格定义的核心分层尚未落地**。
+
+---
+
+# 14 · 本轮已关闭的缺口（2026-10-09/10 更新）
+
+> 本节记录在本文审计之后实际补齐的部分，便于复核。原 §1–§6 保留当时的判断。
+
+## 已补齐（有代码 + 测试）
+
+| 规格项 | 原状态 | 现状态 | 证据 |
+|---|---|---|---|
+| L2 状态量 Savings / Net Worth / Liquidity / Debt / Financial Health | ❌ | ✅ | `BalanceSheet.swift`（BalanceSheetEngine / SavingsEngine / FinancialHealth）+ BalanceSheetTests 7 项 |
+| 30 天现金流时间轴（曲线/最低点/击穿日） | ❌ | ✅ | `ProfileAndTimeline.swift` + Home 曲线卡 |
+| Personal Financial Model 六层（L0/L2/L3/L4/L5） | ❌ | 🟡→✅（L1 复用 BalanceSheet） | `PersonalModel.swift` + PersonalModelTests 11 项 |
+| 长期记忆持久化（MemoryItem + 来源/置信度/证据数/作用域） | ❌ | ✅ | 迁移 004 + MemoryStoreTests 6 项 |
+| Learning Firewall 5 道 Gate | ❌ | ✅ | `PersonalModel.swift` LearningFirewall + 5 项测试 |
+| Trust Plane：Evidence 对象/证据链/TruthType/Authority/Claim 验证/Policy Registry | ❌ | ✅ | `TrustPlane.swift` + TrustPlaneTests 11 项 |
+| 证据覆盖率 100%（Release Gate） | ❌ | ✅ | `AnswerEvidence.swift` AnswerGrounding + 测试 |
+| Chief-of-Staff：Episode 状态机/优先级仲裁/注意力预算/通知门槛/Negative Assurance/RuntimeStatus | ❌ | ✅ | `ChiefOfStaff.swift` + ChiefOfStaffTests 15 项 |
+| Episode 与干预持久化、Intervention Precision 度量 | ❌ | ✅ | 迁移 005 + ChiefOfStaffStoreTests 5 项 |
+| Action：三段式验证 / 对账 / Action Budget / prepare≠execute | ❌ | ✅ | `ActionVerification.swift` + ActionVerificationTests 14 项 |
+| Ask 对话历史与追问 | ❌ | ✅ | AppModel.AskExchange + Ask 对话流 |
+| 工程缺陷 | — | 🟡→✅ | SQLite 封装此前只读写 INT/TEXT，**REAL 列读回为 NULL**（已修）；finance 记忆表 confidence 因此曾静默丢失 |
+
+## 原审计中判断有误的一处（更正）
+
+§1.08 Decision 的 **"What Would Change This?"** 原判 ❌ 未实现——实际 **已实现并已暴露 UI**
+（`DecisionEngine.swift:48,137,171` 生成，`YuzhangApp.swift` decisionCard 渲染）。
+本轮复核后更正为 ✅。这说明原审计需要逐条验证而非只看清单，后续判断应以代码为准。
+
+## 仍未兑现（诚实清单）
+
+| 规格项 | 状态 | 说明 |
+|---|---|---|
+| INV-07/09/10/12/13/17/19/20 的显式编码与测试 | 🟡 | 类型与检查已具备（AuthorizationProof / ActionVerification / Reconciler / PolicyRegistry / Evidence 版本），但缺少按不变量逐条命名的测试套件 |
+| AnalysisAgent / DecisionAgent / ActionAgent / ChiefOfStaffAgent 作为「Agent」类型 | 🟡 | 能力以引擎形式存在并可被 App 调用，但规格的 5 Agent 分层未显式化 |
+| 9 Kernel / 3 Runtime 的显式分层 | 🟡 | Chief-of-Staff Runtime 与 Action Kernel 已具形；Agent Runtime / Learning Runtime 仍缺（无 Checkpoint/Lease/Retry 调度器） |
+| Forecast 的 10,000 次模拟 + seed/inputSnapshot 重放 + 回测指标 | ❌ | 仍为解析式 + σ；未记录 seed |
+| Decision：Recovery Date、Objective 层级 O0-O9、DecisionConfidence 分解 | ❌ | 其余（No-Action / Minimum Cash / What-Would-Change / D0-D4）已具备 |
+| Planning：Replanning Depth L0-L5、9 类触发、失败归因树 | ❌ | Drift 分级与里程碑已有 |
+| Personal Financial Model 的 14 模块分解（IncomeModel/ExpenseModel/…/CalibrationState） | 🟡 | 已有 2/14（IncomeModelEngine + 六层聚合） |
+| Action 的其余动作执行器（createTransaction/updateMemory/scheduleReview/createPlan/updateBudget） | 🟡 | 风险分级与预算已就位，执行器未逐个实现；prepare* 停在准备（符合规格） |
+| Net Worth 的历史曲线 / 资产负债明细页 | ❌ | 当前只有截面值 |
+| 中国区合规落地（ICP、个保法、算法备案、IAP 真订阅） | ❌ | 需人工与外部流程（见 docs/07） |
+| TestFlight / CloudKit 同步 / WidgetKit | 🔒 | 外部依赖（付费开发者账号 / 签名） |
+| Golden/Property 用例总量 | 🟡 | 现约 250 项，规格目标 4,500-5,000 |
