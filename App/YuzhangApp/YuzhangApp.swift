@@ -299,6 +299,7 @@ final class AppModel {
         ledgerVersion = version
         await buildIntelligenceSnapshot()
         homeState = makeHomeState(version: version)
+        if eventsLoaded { sheet = balanceSheet() }   // 已加载过事件表时同步刷新资产负债表
         await maybeNotifyPrimaryInsight()
     }
 
@@ -542,6 +543,8 @@ final class AppModel {
     }
 
     private(set) var cachedEvents: [EconomicEvent] = []
+    /// 事件表是否已加载（空表也要记，避免反复重查）。
+    private var eventsLoaded = false
 
     // MARK: - 智能快照（引擎 → 产品的可见层）
 
@@ -591,8 +594,18 @@ final class AppModel {
     /// 账本 Tab 专用的重活：事件表延迟加载（不阻塞首页首帧）。
     @MainActor
     func loadEventsIfNeeded() async {
-        guard let store, cachedEvents.isEmpty else { return }
+        guard let store, !eventsLoaded else { return }
         cachedEvents = (try? await store.fetchEvents()) ?? []
+        eventsLoaded = true
+    }
+
+    /// 资产负债表就绪后计算（首页/我的页共用；事件表是重活，只在需要时加载）。
+    private(set) var sheet: BalanceSheet?
+
+    @MainActor
+    func ensureFinancialStateLoaded() async {
+        await loadEventsIfNeeded()
+        sheet = balanceSheet()
     }
 
     /// 撤销一条学习（Trust：用户可收回 AI 学到的东西）。
@@ -623,6 +636,34 @@ final class AppModel {
             guard let balance = state.balance(of: account.id) else { return nil }
             return (account.name, Double(balance.minorUnits) / 100)
         }
+    }
+
+    /// 资产负债表（净值 / 流动性 / 负债 / 健康度）。Ledger 重放派生，纯只读。
+    @MainActor
+    func balanceSheet() -> BalanceSheet? {
+        guard let state = try? FinancialStateEngine.replay(
+            accounts: accounts, events: cachedEvents, ledgerVersion: ledgerVersion
+        ) else { return nil }
+        var balances: [AccountID: SignedAmount] = [:]
+        for account in accounts {
+            if let balance = state.balance(of: account.id) { balances[account.id] = balance }
+        }
+        return BalanceSheetEngine.sheet(
+            accounts: accounts, balances: balances,
+            monthlyAverageExpenseMinor: profile?.monthlyAverageExpenseMinor,
+            bufferMinor: bufferMinor
+        )
+    }
+
+    /// 本月储蓄（独立状态量，与 Spending 并列）。
+    @MainActor
+    func savings() -> SavingsSummary {
+        let monthStart = calendar.date(from: calendar.dateComponents([.year, .month], from: Date())) ?? Date()
+        return SavingsEngine.summary(
+            transactions: transactions,
+            period: DateInterval(start: monthStart, duration: Date().timeIntervalSince(monthStart)),
+            currency: .cny
+        )
     }
 
     /// Ledger Tab：本月分类分布（金额降序前 8）。
@@ -812,21 +853,37 @@ struct RootView: View {
 
     /// QA/演示：默认打开哪个 Tab（UserDefaults "yuzhang.debugTab"：home/ledger/ask/me）。
     private static var initialTab: Int {
-        switch UserDefaults.standard.string(forKey: "yuzhang.debugTab") {
+        guard let raw = UserDefaults.standard.string(forKey: "yuzhang.debugTab") else { return -1 }
+        switch raw {
+        case "home": return 0
         case "ledger": return 1
         case "ask": return 2
         case "me": return 3
-        default: return 0
+        default: return -1
         }
     }
-    @State private var selectedTab: Int = RootView.initialTab
+    /// -1 表示未指定：交给系统状态恢复（正常用户行为）。
+    private static var debugTabOverride: Int? {
+        let tab = initialTab
+        return tab >= 0 ? tab : nil
+    }
+    @State private var selectedTab: Int = RootView.debugTabOverride ?? 0
+
+    /// 选择绑定：debugTab 存在时 getter 恒返回目标 Tab。
+    /// 这样即便系统在首帧后恢复了上次的 Tab，视图也不会跟随（QA/截图专用；正常用户走系统恢复）。
+    private var tabSelection: Binding<Int> {
+        Binding(
+            get: { RootView.debugTabOverride ?? selectedTab },
+            set: { selectedTab = $0 }
+        )
+    }
     @State private var showWeeklyReview = false
     @State private var showGoalCreator = false
     @State private var goalInput = ""
 
     var body: some View {
         @Bindable var model = model
-        return TabView(selection: $selectedTab) {
+        return TabView(selection: tabSelection) {
             homeTab
                 .tabItem { Label { Text("首页") } icon: { BrandTabIcon(kind: .home) } }
                 .tag(0)
@@ -883,6 +940,8 @@ struct RootView: View {
                             .onAppear { LaunchMetrics.mark("home-first-frame") }
                     }
 
+                    financialStateCard
+
                     RecordInputView(session: $model.session) { text in
                         Task { await model.submitRecord(text) }
                     }
@@ -920,6 +979,7 @@ struct RootView: View {
             }
             .navigationTitle("语帐")
             .refreshable { await model.refresh() }
+            .task { await model.ensureFinancialStateLoaded() }
         }
     }
 
@@ -1422,6 +1482,65 @@ struct RootView: View {
         f.locale = Locale(identifier: "zh_CN")
         f.dateFormat = "M月d日"
         return f.string(from: date)
+    }
+
+    /// 财务状态仪表盘：净值 / 流动性覆盖 / 负债 + 健康度分级（全部 Ledger 派生）。
+    @ViewBuilder
+    private var financialStateCard: some View {
+        if let sheet = model.sheet {
+            let savings = model.savings()
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Label("财务状态", systemImage: "gauge.with.dots.needle.33percent")
+                        .font(YZTypography.caption.weight(.semibold))
+                        .foregroundStyle(.teal)
+                    Spacer()
+                    Text(sheet.health.level.rawValue)
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .background(healthTint(sheet.health.level).opacity(0.16), in: Capsule())
+                        .foregroundStyle(healthTint(sheet.health.level))
+                }
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(YZMoney.format(minor: sheet.netWorthMinor))
+                        .font(.title2.weight(.semibold)).monospacedDigit()
+                        .foregroundStyle(sheet.netWorthMinor < 0 ? .red : .primary)
+                    Text("净值").font(.caption).foregroundStyle(.secondary)
+                }
+                HStack(spacing: 0) {
+                    stateMetric("流动性", sheet.liquidityDays.map { "\($0) 天" })
+                    stateMetric("负债", sheet.totalLiabilitiesMinor > 0 ? YZMoney.format(minor: sheet.totalLiabilitiesMinor, approximate: true) : "无")
+                    stateMetric("本月储蓄", savings.ratePercent.map { String(format: "%.0f%%", $0) })
+                }
+                if let reason = sheet.health.reasons.first {
+                    Text(reason).font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            .padding(YZSpacing.large)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.background.secondary, in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
+            .padding(.horizontal, YZSpacing.large)
+        }
+    }
+
+    private func stateMetric(_ title: String, _ value: String?) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(.caption2).foregroundStyle(.tertiary)
+            Text(value ?? "积累中")
+                .font(.subheadline.weight(.semibold)).monospacedDigit()
+                .foregroundStyle(value == nil ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.primary))
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func healthTint(_ level: FinancialHealth.Level) -> Color {
+        switch level {
+        case .strong: return .green
+        case .healthy: return .teal
+        case .attention: return .orange
+        case .atRisk: return .red
+        case .unknownLevel: return .secondary
+        }
     }
 
     @ViewBuilder
