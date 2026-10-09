@@ -198,6 +198,27 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory {
                    [.text(newName), .text(ISO8601.string(from: Date())), .text(id.rawValue.uuidString)])
     }
 
+    /// 单笔交易元数据修正（分类/备注——金额与方向不可就地改：改金额 = 删除重记，
+    /// 保持 Ledger 不变量；Correction 对象属 Sprint 97 缺环的后续实现）。
+    public func updateTransactionMetadata(_ id: TransactionID, categoryID: CategoryID?, note: String?) async throws {
+        try db.execute("BEGIN IMMEDIATE")
+        do {
+            try db.run(
+                "UPDATE transactions SET category_id = ?, note = ?, updated_at = ? WHERE id = ?",
+                [
+                    categoryID.map { .text($0.rawValue.uuidString) } ?? .null,
+                    note.map { .text($0) } ?? .null,
+                    .text(ISO8601.string(from: Date())),
+                    .text(id.rawValue.uuidString),
+                ]
+            )
+            try db.execute("COMMIT")
+        } catch {
+            try? db.execute("ROLLBACK")
+            throw error
+        }
+    }
+
     public func findCategoryName(_ id: CategoryID) async throws -> String? {
         let rows = try db.rows("SELECT name FROM categories WHERE id = ?", [.text(id.rawValue.uuidString)])
         return rows.first?["name"]?.text

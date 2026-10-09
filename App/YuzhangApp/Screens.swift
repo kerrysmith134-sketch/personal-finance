@@ -78,24 +78,25 @@ struct LedgerScreen: View {
                     }
                 }
 
-                Section("全部交易") {
+                Section("全部交易（点击编辑）") {
                     ForEach(model.transactions.reversed(), id: \.id) { tx in
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(typeLabel(tx.type)).font(.subheadline)
-                                Text(DateFormatter.short.string(from: tx.occurredAt))
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Text(String(format: "%@¥%.2f", sign(tx.type), Double(tx.amount.minorUnits) / 100))
-                                .monospacedDigit()
-                                .foregroundStyle(tx.type == .income ? .green : .primary)
+                        Button {
+                            model.detailTransaction = tx
+                        } label: {
+                            transactionRow(tx)
                         }
+                        .buttonStyle(.plain)
                     }
                 }
             }
             .navigationTitle("账本")
             .refreshable { await model.refresh() }
+            .sheet(item: Binding(
+                get: { model.detailTransaction.map(TransactionBox.init) },
+                set: { if $0 == nil { model.detailTransaction = nil } }
+            )) { box in
+                TransactionDetailSheet(transaction: box.value)
+            }
         }
     }
 
@@ -106,6 +107,23 @@ struct LedgerScreen: View {
                 .font(.headline).monospacedDigit().foregroundStyle(color)
         }
         .frame(maxWidth: .infinity)
+    }
+
+    @ViewBuilder
+    private func transactionRow(_ tx: YuzhangDomain.Transaction) -> some View {
+        let amountText = String(format: "%@¥%.2f", sign(tx.type), Double(tx.amount.minorUnits) / 100)
+        let amountColor: Color = tx.type == .income ? .green : .primary
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(typeLabel(tx.type)).font(.subheadline)
+                Text(DateFormatter.short.string(from: tx.occurredAt))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Text(amountText)
+                .monospacedDigit()
+                .foregroundStyle(amountColor)
+        }
     }
 
     private func typeLabel(_ type: TransactionType) -> String {
@@ -350,6 +368,60 @@ struct EvidenceSheet: View {
             }
             .navigationTitle("「\(title)」明细")
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+        }
+    }
+}
+
+
+// MARK: - 交易详情（元数据编辑；金额/方向不可就地改——删除重记）
+
+struct TransactionBox: Identifiable {
+    let value: YuzhangDomain.Transaction
+    var id: UUID { value.id.rawValue }
+}
+
+struct TransactionDetailSheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    let transaction: YuzhangDomain.Transaction
+    @State private var note: String = ""
+    @State private var categoryID: CategoryID?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("交易") {
+                    LabeledContent("类型", value: transaction.type.rawValue)
+                    LabeledContent("金额", value: String(format: "¥%.2f", Double(transaction.amount.minorUnits) / 100))
+                    LabeledContent("币种", value: transaction.amount.currency.rawValue)
+                    LabeledContent("时间", value: DateFormatter.short.string(from: transaction.occurredAt))
+                    LabeledContent("来源", value: transaction.source.rawValue)
+                }
+                Section("分类与备注") {
+                    Picker("分类", selection: $categoryID) {
+                        Text("未分类").tag(CategoryID?.none)
+                        ForEach(model.categories, id: \.id) { category in
+                            Text(category.name).tag(CategoryID?.some(category.id))
+                        }
+                    }
+                    TextField("备注", text: $note, axis: .vertical)
+                }
+                Text("金额和方向不可修改：请删除后重记（保持账本不变量）。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            .navigationTitle("交易详情")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") {
+                        Task { await model.updateTransactionMetadata(transaction, categoryID: categoryID, note: note.isEmpty ? nil : note) }
+                    }
+                }
+            }
+            .onAppear {
+                note = transaction.note ?? ""
+                categoryID = transaction.categoryID
+            }
         }
     }
 }

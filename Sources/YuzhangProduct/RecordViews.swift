@@ -38,6 +38,13 @@ public final class RecordSession {
         phase = .pendingConfirmation
     }
 
+    /// 编辑面板修改 draft（分类/账户/时间）。
+    public func updateDraft(_ transform: (inout TransactionDraft) -> Void) {
+        guard var draft else { return }
+        transform(&draft)
+        self.draft = draft
+    }
+
     public func markRecorded() {
         phase = .recorded
         draft = nil
@@ -58,17 +65,24 @@ public final class RecordSession {
 public struct ConfirmationCardView: View {
     @Binding var session: RecordSession
     let formatter: (Money) -> String
+    /// 编辑面板的可选候选（PRD §9.2：金额与分类是最高频修改项）。
+    var categories: [CategoryRecord] = []
+    var accounts: [Account] = []
     let onConfirm: () -> Void
     let onDiscard: () -> Void
 
     public init(
         session: Binding<RecordSession>,
         formatter: @escaping (Money) -> String,
+        categories: [CategoryRecord] = [],
+        accounts: [Account] = [],
         onConfirm: @escaping () -> Void,
         onDiscard: @escaping () -> Void
     ) {
         _session = session
         self.formatter = formatter
+        self.categories = categories
+        self.accounts = accounts
         self.onConfirm = onConfirm
         self.onDiscard = onDiscard
     }
@@ -103,10 +117,31 @@ public struct ConfirmationCardView: View {
                 .modifier(AmountKeyboard())
 
             HStack(spacing: YZSpacing.medium) {
-                if let category = draft.extraction.category {
+                if !categories.isEmpty {
+                    Picker(selection: Binding(
+                        get: { draft.resolvedCategoryID },
+                        set: { newValue in session.updateDraft { $0.resolvedCategoryID = newValue } }
+                    )) {
+                        Text("未分类").tag(CategoryID?.none)
+                        ForEach(categories, id: \.id) { category in
+                            Text(category.name).tag(CategoryID?.some(category.id))
+                        }
+                    } label: { Label("分类", systemImage: "tag") }
+                    .pickerStyle(.menu)
+                } else if let category = draft.extraction.category {
                     Label(category, systemImage: "tag")
                 }
-                if let account = draft.extraction.accountHint {
+                if !accounts.isEmpty {
+                    Picker(selection: Binding(
+                        get: { draft.resolvedAccountID },
+                        set: { newValue in session.updateDraft { $0.resolvedAccountID = newValue } }
+                    )) {
+                        ForEach(accounts, id: \.id) { account in
+                            Text(account.name).tag(AccountID?.some(account.id))
+                        }
+                    } label: { Label("账户", systemImage: "creditcard") }
+                    .pickerStyle(.menu)
+                } else if let account = draft.extraction.accountHint {
                     Label(account, systemImage: "creditcard")
                 }
                 if let note = draft.extraction.note {

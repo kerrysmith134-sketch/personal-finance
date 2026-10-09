@@ -127,6 +127,17 @@ final class AppModel {
         recentAIRuns = (try? await store.fetchRecentAIRuns(limit: 10)) ?? []
     }
 
+    var detailTransaction: YuzhangDomain.Transaction?
+
+    /// 单笔编辑（分类/备注）：金额不可改（改金额 = 删除重记，保不变量）。
+    @MainActor
+    func updateTransactionMetadata(_ tx: YuzhangDomain.Transaction, categoryID: CategoryID?, note: String?) async {
+        guard let store else { return }
+        try? await store.updateTransactionMetadata(tx.id, categoryID: categoryID, note: note)
+        detailTransaction = nil
+        await refresh()
+    }
+
     /// 证据下钻：某分类本月交易。
     @MainActor
     func transactions(categoryName: String) async -> [YuzhangDomain.Transaction] {
@@ -493,6 +504,8 @@ struct RootView: View {
                         formatter: { money in
                             String(format: "¥%.2f", Double(money.minorUnits) / 100)
                         },
+                        categories: model.categories,
+                        accounts: model.accounts,
                         onConfirm: { Task { await model.confirmDraft() } },
                         onDiscard: { model.session.reset() }
                     )

@@ -169,3 +169,27 @@ extension GapCloseTests {
         }
     }
 }
+
+
+/// v1.2：交易元数据修正（分类/备注；金额不可就地改）。
+extension GapCloseTests {
+    func testR14_MetadataUpdatePreservesAmountAndVersion() async throws {
+        let account = try await store.fetchAccounts().first!
+        let tx = try await store.record(LedgerRecordCommand(
+            idempotencyKey: IdempotencyKey("meta-1"), type: .expense,
+            amount: Money(unchecked: 3_500, currency: .cny), accountID: account.id,
+            occurredAt: Date(), source: .text
+        ))
+        let versionBefore = try await store.currentLedgerVersion()
+        let newCategory = try await store.findCategory(named: "餐饮")!
+
+        try await store.updateTransactionMetadata(tx.id, categoryID: newCategory.id, note: "修正备注")
+
+        let updated = try await store.fetchTransaction(tx.id)!
+        XCTAssertEqual(updated.categoryID, newCategory.id)
+        XCTAssertEqual(updated.note, "修正备注")
+        XCTAssertEqual(updated.amount.minorUnits, 3_500, "元数据修正不动金额")
+        let versionAfter = try await store.currentLedgerVersion()
+        XCTAssertEqual(versionAfter, versionBefore, "元数据修正不产生 Ledger 版本（非金融事实变更）")
+    }
+}
