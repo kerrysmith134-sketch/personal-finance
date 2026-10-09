@@ -3,6 +3,7 @@ import os
 #if os(iOS)
 import UIKit
 #endif
+import Charts
 import YuzhangShared
 import YuzhangDomain
 import YuzhangFinance
@@ -51,6 +52,8 @@ final class AppModel {
     private var store: LedgerStore?
     private var api: FinancialAPI?
     private var pipeline: RecordPipeline?
+    /// 提醒调度端口（ActionKernel 的真实执行器；此前被创建后丢弃）
+    private(set) var reminders: UserNotificationReminderPort?
     private let clock = SystemClock()
     private let timeZone = TimeZone.current
 
@@ -180,10 +183,30 @@ final class AppModel {
         }
         return result
     }
-    private(set) var autonomySummary: [(String, String)] = [
-        ("分类", "自动"), ("提醒", "自动"), ("洞察", "自动"),
-        ("记账确认", "需确认"), ("转账", "需确认"),
-    ]
+    /// 自主授权矩阵（AutonomyPolicy 的冻结默认表，逐能力可解释）。
+    var autonomySummary: [(String, String)] {
+        let policy = AutonomyPolicy()
+        func label(_ capability: Capability) -> String {
+            switch policy.level(for: capability) {
+            case .observe: return "仅观察"
+            case .explain: return "仅解释"
+            case .suggest: return "建议"
+            case .prepare: return "备好待确认"
+            case .confirm: return "需确认"
+            case .auto: return "自动"
+            case .delegate: return "可委托"
+            }
+        }
+        return [
+            ("分类", label(.categorization)),
+            ("提醒", label(.reminder)),
+            ("洞察", label(.insight)),
+            ("目标建议", label(.goalSuggestion)),
+            ("预算调整", label(.budgetChange)),
+            ("记账确认", label(.transaction)),
+            ("转账", label(.transfer)),
+        ]
+    }
 
     @MainActor
     func bootstrap() async {
@@ -228,7 +251,7 @@ final class AppModel {
                 agent: TransactionAgent(gateway: buildCloudGateway(), onDeviceGateway: FoundationModelsProvider()),
                 clock: clock, timeZone: timeZone
             )
-            _ = UserNotificationReminderPort() // 提醒调度端口（ActionKernel 接线 Phase 5d）
+            reminders = UserNotificationReminderPort()
             LaunchMetrics.mark("bootstrap-done")
             await refresh()
             // QA/演示直通：预设问题自动执行（验证 Ask 三路结果用）
@@ -338,8 +361,40 @@ final class AppModel {
         }
         workQueue = queue
 
+        // 30 天现金流轨迹（确定性推演，含最低点与缓冲击穿日）
+        cashTimeline = CashFlowTimelineEngine.project(
+            accounts: accounts, transactions: transactions, recurring: recurring,
+            expectedIncomeMinor: expectedIncome30d(), incomeDueDate: incomeModel.flatMap { model in
+                let days = model.nextExpectedAt.timeIntervalSince(Date()) / 86_400
+                return (days >= -7 && days <= 30) ? model.nextExpectedAt : nil
+            },
+            bufferMinor: bufferMinor, days: 30, reference: Date(), currency: .cny, calendar: calendar
+        )
+
+        // 个人财务画像（收入结构/固定支出/储蓄率/行为特征，确定性）
+        let merchantNames = (try? await store.fetchMerchantNames()) ?? [:]
+        profile = PersonalProfileEngine.build(
+            transactions: transactions, merchantNames: merchantNames, recurring: recurring,
+            incomeModel: incomeModel, lookbackDays: 90, reference: Date(),
+            currency: .cny, timeZone: timeZone
+        )
+
         // 学习映射（信任面：可见、可撤销）
         learnedMappings = (try? await store.fetchLearnedMappings()) ?? []
+    }
+
+    /// 30 天内的可靠预期收入（Safe-to-Spend 与时间轴共用同一口径）。
+    @MainActor
+    private func expectedIncome30d() -> Int64? {
+        guard let income = incomeModel, income.reliability != .irregular else { return nil }
+        let days = income.nextExpectedAt.timeIntervalSince(Date()) / 86_400
+        guard days >= -7 && days <= 30 else { return nil }
+        return income.medianAmountMinor
+    }
+
+    private var bufferMinor: Int64? {
+        guard let v = UserDefaults.standard.object(forKey: "yuzhang.cashBufferMinor") as? Int else { return nil }
+        return Int64(v)
     }
 
     /// 全公式 Safe-to-Spend（docs/01 §4 唯一公式）：
@@ -418,7 +473,7 @@ final class AppModel {
         guard let amount = parsed.extraction.amount else { return "没识别到金额，试试「存 3 万旅行基金」" }
         let name = parsed.extraction.merchant ?? "新目标"
         guard let store else { return "存储未就绪" }
-        let kernel = ActionKernel(goals: store, reminders: nil, clock: clock)
+        let kernel = ActionKernel(goals: store, reminders: reminders, clock: clock)
         let action = CreateGoalAction(
             idempotencyKey: IdempotencyKey("goal-\(UUID().uuidString)"),
             name: name, targetMinor: amount.minorUnits, currency: amount.currency ?? .cny, deadline: nil
@@ -509,6 +564,10 @@ final class AppModel {
     private(set) var learnedMappings: [(merchant: String, category: String)] = []
     /// 30 天支出预测（ForecastEngine）
     private(set) var forecast: ExpenseForecast?
+    /// 30 天现金流轨迹（CashFlowTimelineEngine：最低点 / 缓冲击穿日）
+    private(set) var cashTimeline: CashFlowTimeline?
+    /// 个人财务画像（PersonalProfileEngine：收入结构 / 固定支出 / 储蓄率 / 行为特征）
+    private(set) var profile: PersonalProfile?
     /// 目标与进度（GoalEngine）
     private(set) var goalProgress: [(goal: GoalDefinition, progress: GoalProgress)] = []
     /// 周期义务（RecurringEngine）
@@ -852,6 +911,7 @@ struct RootView: View {
                     aiBriefSection
                     workQueueSection
                     forecastCard
+                    cashFlowTimelineCard
                     goalsSection
                     recentTransactions
                         .padding(.horizontal, YZSpacing.large)
@@ -1261,6 +1321,107 @@ struct RootView: View {
                 .font(.caption).foregroundStyle(.secondary)
                 .padding(.horizontal, YZSpacing.large)
         }
+    }
+
+    /// 30 天现金流轨迹：曲线（最低点 / 缓冲击穿日），而不是一个孤立的数字。
+    /// 纯只读推演（INV-06），不影响 Ledger。
+    @ViewBuilder
+    private var cashFlowTimelineCard: some View {
+        if let timeline = model.cashTimeline, timeline.points.count > 1 {
+            let minimum = timeline.minimum
+            let buffer = timeline.bufferMinor
+            VStack(alignment: .leading, spacing: 10) {
+                Label("30 天现金流轨迹", systemImage: "chart.xyaxis.line")
+                    .font(YZTypography.caption.weight(.semibold))
+                    .foregroundStyle(.indigo)
+
+                Chart {
+                    ForEach(timeline.points, id: \.date) { point in
+                        AreaMark(
+                            x: .value("日期", point.date),
+                            y: .value("余额", Double(point.balanceMinor) / 100)
+                        )
+                        .foregroundStyle(
+                            LinearGradient(
+                                colors: [.indigo.opacity(0.28), .indigo.opacity(0.02)],
+                                startPoint: .top, endPoint: .bottom
+                            )
+                        )
+                        LineMark(
+                            x: .value("日期", point.date),
+                            y: .value("余额", Double(point.balanceMinor) / 100)
+                        )
+                        .foregroundStyle(.indigo)
+                        .lineStyle(StrokeStyle(lineWidth: 2.2, lineCap: .round))
+                    }
+                    RuleMark(y: .value("零线", 0))
+                        .foregroundStyle(.red.opacity(0.45))
+                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                    if let buffer {
+                        RuleMark(y: .value("安全底线", Double(buffer) / 100))
+                            .foregroundStyle(.orange.opacity(0.7))
+                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [5, 3]))
+                            .annotation(position: .top, alignment: .leading) {
+                                Text("安全底线").font(.system(size: 9)).foregroundStyle(.orange)
+                            }
+                    }
+                    PointMark(
+                        x: .value("最低点日期", minimum.date),
+                        y: .value("最低点", Double(minimum.balanceMinor) / 100)
+                    )
+                    .foregroundStyle(minimum.balanceMinor < 0 ? .red : .indigo)
+                    .symbolSize(38)
+                }
+                .chartYAxis {
+                    AxisMarks(position: .leading) { value in
+                        AxisGridLine().foregroundStyle(.secondary.opacity(0.12))
+                        AxisValueLabel {
+                            if let yuan = value.as(Double.self) {
+                                Text(YZMoney.compactYuan(yuan)).font(.system(size: 9))
+                            }
+                        }
+                    }
+                }
+                .chartXAxis {
+                    AxisMarks(values: .stride(by: .day, count: 10)) { value in
+                        AxisGridLine().foregroundStyle(.secondary.opacity(0.10))
+                        AxisValueLabel(format: .dateTime.month(.defaultDigits).day())
+                            .font(.system(size: 9))
+                    }
+                }
+                .frame(height: 132)
+
+                HStack(spacing: 12) {
+                    Label("最低 " + YZMoney.format(minor: minimum.balanceMinor),
+                          systemImage: "arrow.down.to.line")
+                        .font(.caption2).foregroundStyle(.secondary)
+                    Text(shortDate(minimum.date)).font(.caption2).foregroundStyle(.tertiary)
+                    Spacer()
+                    if let breach = timeline.breachDate {
+                        Label("预计 " + shortDate(breach) + " 触底", systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption2.weight(.semibold)).foregroundStyle(.orange)
+                    } else {
+                        Label("不会击穿底线", systemImage: "checkmark.shield.fill")
+                            .font(.caption2).foregroundStyle(.green)
+                    }
+                }
+                if let buffer, timeline.breachDate == nil {
+                    Text("已按 " + YZMoney.format(minor: buffer) + " 安全底线推演")
+                        .font(.caption2).foregroundStyle(.tertiary)
+                }
+            }
+            .padding(YZSpacing.large)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.background.secondary, in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
+            .padding(.horizontal, YZSpacing.large)
+        }
+    }
+
+    private func shortDate(_ date: Date) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "M月d日"
+        return f.string(from: date)
     }
 
     @ViewBuilder

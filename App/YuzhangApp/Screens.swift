@@ -279,6 +279,41 @@ struct MeScreen: View {
                     }
                 }
 
+                if let profile = model.profile {
+                    Section(header: Label("我的财务画像", systemImage: "person.text.rectangle")) {
+                        let columns = [GridItem(.flexible(), alignment: .leading),
+                                       GridItem(.flexible(), alignment: .leading)]
+                        LazyVGrid(columns: columns, spacing: 12) {
+                            profileMetric("月收入", profile.monthlyIncomeMinor.map { YZMoney.format(minor: $0, approximate: true) }, tint: .green)
+                            profileMetric("固定支出", profile.monthlyFixedMinor > 0 ? YZMoney.format(minor: profile.monthlyFixedMinor, approximate: true) : nil, tint: .orange)
+                            profileMetric("月均支出", profile.monthlyAverageExpenseMinor.map { YZMoney.format(minor: $0, approximate: true) }, tint: .indigo)
+                            profileMetric("储蓄率", profile.savingsRatePercent.map { String(format: "%.0f%%", $0) }, tint: .teal)
+                            profileMetric("日均消费", profile.dailyPaceMinor > 0 ? YZMoney.format(minor: profile.dailyPaceMinor) : nil, tint: .purple)
+                            profileMetric("周末强度", profile.weekendIntensity.map { String(format: "%.1f×", $0) }, tint: .pink)
+                        }
+                        .padding(.vertical, 4)
+
+                        ForEach(profile.insights, id: \.self) { line in
+                            Label(line, systemImage: "sparkle")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+
+                        if !profile.topMerchants.isEmpty {
+                            ForEach(profile.topMerchants, id: \.name) { merchant in
+                                HStack {
+                                    Text(merchant.name).font(.subheadline)
+                                    Spacer()
+                                    Text("\(merchant.count) 笔").font(.caption2).foregroundStyle(.tertiary)
+                                    Text(YZMoney.format(minor: merchant.amountMinor, approximate: true))
+                                        .font(.subheadline).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        Text("画像由确定性引擎从你近 90 天的账本推导（数据充分度 \(profile.sufficiency)），不推测、不猜测。")
+                            .font(.caption2).foregroundStyle(.tertiary)
+                    }
+                }
+
                 Section(header: Label("语帐如何理解我", systemImage: "brain.head.profile")) {
                     if model.learnedMappings.isEmpty {
                         Text("还没有学习记录。你每次确认或修改分类，语帐都会记住。")
@@ -501,6 +536,19 @@ extension MeScreen {
                 .background(tint.gradient, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             Text(title).foregroundStyle(.primary)
         }
+    }
+
+    /// 财务画像的单个指标格（值缺失时显示「积累中」而非空白/编造）。
+    @ViewBuilder
+    func profileMetric(_ title: String, _ value: String?, tint: Color) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(.caption2).foregroundStyle(.tertiary)
+            Text(value ?? "积累中")
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(value == nil ? AnyShapeStyle(.tertiary) : AnyShapeStyle(tint))
+                .monospacedDigit()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

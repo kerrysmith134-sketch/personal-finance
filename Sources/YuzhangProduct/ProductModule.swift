@@ -72,4 +72,13 @@ public enum YZMoney {
         formatter.groupingSeparator = ","
         return formatter.string(from: NSNumber(value: value)) ?? String(value)
     }
+
+    /// 图表坐标轴用的紧凑金额（≥1 万按「万」，否则整数元），避免轴标签挤占画布。
+    public static func compactYuan(_ yuan: Double) -> String {
+        if abs(yuan) >= 10_000 {
+            let wan = yuan / 10_000
+            return (wan == wan.rounded() ? String(format: "%.0f", wan) : String(format: "%.1f", wan)) + "万"
+        }
+        return String(format: "%.0f", yuan)
+    }
 }

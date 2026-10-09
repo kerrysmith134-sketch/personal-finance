@@ -1,0 +1,261 @@
+import Foundation
+import YuzhangDomain
+
+// Financial OS 级能力（本轮）：
+// 1) CashFlowTimelineEngine —— 30 天现金流轨迹（曲线/最低点/击穿日），不再只给一个数字
+// 2) PersonalProfileEngine —— 个人财务画像（收入结构/固定支出/储蓄率/行为特征）
+//                           「记账数据 → 理解这个人」的确定性中间层（L3 可见面）
+
+// MARK: - 现金流时间轴
+
+public struct CashFlowPoint: Hashable, Sendable {
+    public let date: Date
+    public let balanceMinor: Int64
+}
+
+public struct CashFlowTimeline: Sendable {
+    public let points: [CashFlowPoint]
+    public let minimum: CashFlowPoint
+    public let endBalanceMinor: Int64
+    public let bufferMinor: Int64?
+    public let breachDate: Date?
+    /// 未来 30 天已知义务（周期扣费）
+    public let knownObligationsMinor: Int64
+}
+
+public enum CashFlowTimelineEngine {
+    /// 起始余额同 Safe-to-Spend 口径（现金类账户 + 本月净流），
+    /// 按「日均净节奏 + 已知周期扣费 + 预期收入到账」逐日推演。
+    /// 纯只读推演（INV-06），不影响账本。
+    public static func project(
+        accounts: [Account],
+        transactions: [Transaction],
+        recurring: [RecurringSeries],
+        expectedIncomeMinor: Int64?,
+        incomeDueDate: Date?,
+        bufferMinor: Int64?,
+        days: Int = 30,
+        reference: Date,
+        currency: CurrencyCode,
+        calendar: Calendar = .current
+    ) -> CashFlowTimeline {
+        let cashLike = accounts
+            .filter { $0.type == .cash || $0.type == .bank || $0.type == .eWallet }
+            .reduce(Int64(0)) { $0 + $1.initialBalanceMinor }
+        let monthStart = calendar.date(from: calendar.dateComponents([.year, .month], from: reference)) ?? reference
+        let flow = CashflowEngine.cashflow(
+            transactions: transactions,
+            period: DateInterval(start: monthStart, duration: reference.timeIntervalSince(monthStart)),
+            currency: currency
+        )
+        var balance = cashLike + flow.netMinor
+        let netDaily = ScenarioEngine.netDailyPace(transactions: transactions, reference: reference, currency: currency)
+
+        // 未来义务按日展开
+        var obligationsByDay: [Int: Int64] = [:]
+        var knownObligations: Int64 = 0
+        for series in recurring where series.currency == currency {
+            var due = series.nextExpectedAt
+            while due <= reference.addingTimeInterval(Double(days) * 86_400) {
+                let offset = Int(due.timeIntervalSince(reference) / 86_400)
+                if offset >= 0 {
+                    obligationsByDay[offset, default: 0] += series.medianAmountMinor
+                    knownObligations += series.medianAmountMinor
+                }
+                due = due.addingTimeInterval(Double(max(1, series.intervalDays)) * 86_400)
+            }
+        }
+
+        var points: [CashFlowPoint] = [CashFlowPoint(date: reference, balanceMinor: balance)]
+        var minimum = points[0]
+        var breachDate: Date?
+        let startOfToday = calendar.startOfDay(for: reference)
+
+        for offset in 1...days {
+            balance += Int64(netDaily.rounded())
+            if let obligations = obligationsByDay[offset] {
+                balance -= obligations
+            }
+            if let income = expectedIncomeMinor, let due = incomeDueDate,
+               calendar.startOfDay(for: due) == calendar.date(byAdding: .day, value: offset, to: startOfToday) {
+                balance += income
+            }
+            let date = calendar.date(byAdding: .day, value: offset, to: reference) ?? reference
+            let point = CashFlowPoint(date: date, balanceMinor: balance)
+            points.append(point)
+            if point.balanceMinor < minimum.balanceMinor { minimum = point }
+            if breachDate == nil, let buffer = bufferMinor, point.balanceMinor < buffer {
+                breachDate = point.date
+            }
+        }
+
+        return CashFlowTimeline(
+            points: points,
+            minimum: minimum,
+            endBalanceMinor: balance,
+            bufferMinor: bufferMinor,
+            breachDate: breachDate,
+            knownObligationsMinor: knownObligations
+        )
+    }
+}
+
+// MARK: - 个人财务画像
+
+public struct PersonalProfile: Sendable {
+    public let monthlyIncomeMinor: Int64?
+    public let monthlyFixedMinor: Int64
+    public let monthlyAverageExpenseMinor: Int64?
+    /// 储蓄率（月结余 / 月收入）
+    public let savingsRatePercent: Double?
+    public let dailyPaceMinor: Int64
+    /// 周末日均 / 工作日日均（>1 表示周末花得多）
+    public let weekendIntensity: Double?
+    /// 发薪后 7 天消费占全月比例
+    public let postPayday7dSharePercent: Double?
+    public let topMerchants: [ProfileMerchant]
+    public let sufficiency: String
+    /// 确定性行为洞察（每条可解释、有数字）
+    public let insights: [String]
+}
+
+public struct ProfileMerchant: Hashable, Sendable {
+    public let name: String
+    public let amountMinor: Int64
+    public let count: Int
+}
+
+public enum PersonalProfileEngine {
+    public static func build(
+        transactions: [Transaction],
+        merchantNames: [MerchantID: String],
+        recurring: [RecurringSeries],
+        incomeModel: IncomeModel?,
+        lookbackDays: Int = 90,
+        reference: Date,
+        currency: CurrencyCode,
+        timeZone: TimeZone
+    ) -> PersonalProfile {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let window = DateInterval(start: reference.addingTimeInterval(-Double(lookbackDays) * 86_400), end: reference)
+        let confirmed = transactions.filter {
+            $0.financialStatus == .active && $0.workflowStatus == .confirmed
+                && $0.amount.currency == currency && containsHalfOpen($0.occurredAt, window)
+        }
+        let expenses = confirmed.filter { $0.type == .expense }
+        let expenseDates = expenses.map(\.occurredAt).sorted()
+        let observedDays = expenseDates.first.map { reference.timeIntervalSince($0) / 86_400 } ?? 0
+        let sufficiency = observedDays >= 90 ? "D4" : observedDays >= 60 ? "D3" : observedDays >= 14 ? "D2" : "D1"
+
+        // 固定支出（周期序列中位额）
+        let fixed: Int64 = recurring.filter { $0.currency == currency && $0.kind == .recurringBill }
+            .reduce(0) { $0 + $1.medianAmountMinor }
+        let subscriptions: Int64 = recurring.filter { $0.currency == currency && $0.kind == .subscription }
+            .reduce(0) { $0 + $1.medianAmountMinor }
+
+        // 月均支出（按实际观察天数折算，最少 7 天）
+        let totalExpense = expenses.reduce(Int64(0)) { $0 + $1.amount.minorUnits }
+        let monthsObserved = max(7.0, observedDays) / 30.0
+        let monthlyAvg: Int64? = observedDays >= 7 ? Int64((Double(totalExpense) / monthsObserved).rounded()) : nil
+
+        let monthlyIncome = incomeModel?.medianAmountMinor
+        var savingsRate: Double?
+        if let income = monthlyIncome, income > 0, let avg = monthlyAvg {
+            savingsRate = Double(income - avg) / Double(income) * 100
+        }
+
+        // 消费节奏（日均）
+        let dailyPace = observedDays > 0 ? Int64((Double(totalExpense) / observedDays).rounded()) : 0
+
+        // 周末强度（近 90 天）
+        var weekendTotal: Int64 = 0, weekendDays = 0, weekdayTotal: Int64 = 0, weekdayDays = 0
+        var dayBuckets: [Date: Int64] = [:]
+        for tx in expenses {
+            let day = calendar.startOfDay(for: tx.occurredAt)
+            dayBuckets[day, default: 0] += tx.amount.minorUnits
+        }
+        for (day, total) in dayBuckets {
+            let weekday = calendar.component(.weekday, from: day)
+            if weekday == 1 || weekday == 7 {
+                weekendTotal += total; weekendDays += 1
+            } else {
+                weekdayTotal += total; weekdayDays += 1
+            }
+        }
+        var weekendIntensity: Double?
+        if weekendDays >= 2, weekdayDays >= 3 {
+            let weekendAvg = Double(weekendTotal) / Double(weekendDays)
+            let weekdayAvg = Double(weekdayTotal) / Double(weekdayDays)
+            if weekdayAvg > 0 { weekendIntensity = weekendAvg / weekdayAvg }
+        }
+
+        // 发薪后 7 天消费占比
+        var postPayday: Double?
+        if let income = incomeModel {
+            let payday = income.nextExpectedAt.addingTimeInterval(-Double(income.medianIntervalDays) * 86_400)
+            let windowStart = payday
+            let windowEnd = payday.addingTimeInterval(7 * 86_400)
+            let inWindow = expenses
+                .filter { $0.occurredAt >= windowStart && $0.occurredAt < windowEnd }
+                .reduce(Int64(0)) { $0 + $1.amount.minorUnits }
+            if totalExpense > 0 {
+                postPayday = Double(inWindow) / Double(totalExpense) * 100
+            }
+        }
+
+        // Top 商户（按金额）
+        var byMerchant: [String: (amount: Int64, count: Int)] = [:]
+        for tx in expenses {
+            guard let mid = tx.merchantID, let name = merchantNames[mid] else { continue }
+            let entry = byMerchant[name] ?? (0, 0)
+            byMerchant[name] = (entry.amount + tx.amount.minorUnits, entry.count + 1)
+        }
+        let topMerchants = byMerchant
+            .map { ProfileMerchant(name: $0.key, amountMinor: $0.value.amount, count: $0.value.count) }
+            .sorted { $0.amountMinor > $1.amountMinor }
+            .prefix(3)
+            .map { $0 }
+
+        // 洞察（确定性文案，每条带数字）
+        var insights: [String] = []
+        if fixed > 0 {
+            insights.append("固定支出每月约 ¥\(fmt(fixed))" + (subscriptions > 0 ? "，其中订阅 ¥\(fmt(subscriptions))" : ""))
+        }
+        if let weekendIntensity, weekendIntensity >= 1.3 {
+            insights.append(String(format: "周末日均消费是工作日的 %.1f 倍", weekendIntensity))
+        }
+        if let postPayday, postPayday >= 50 {
+            insights.append(String(format: "发薪后 7 天花掉了当月 %.0f%% 的支出", postPayday))
+        }
+        if let savingsRate {
+            insights.append(String(format: "近 %d 天储蓄率约 %.0f%%", lookbackDays, savingsRate))
+        }
+        if let top = topMerchants.first, top.count >= 3 {
+            insights.append("最大商户：\(top.name) ¥\(fmt(top.amountMinor))（\(top.count) 笔）")
+        }
+        if insights.isEmpty {
+            insights.append("数据还在积累，画像会随记账逐渐清晰")
+        }
+
+        return PersonalProfile(
+            monthlyIncomeMinor: monthlyIncome,
+            monthlyFixedMinor: fixed + subscriptions,
+            monthlyAverageExpenseMinor: monthlyAvg,
+            savingsRatePercent: savingsRate,
+            dailyPaceMinor: dailyPace,
+            weekendIntensity: weekendIntensity,
+            postPayday7dSharePercent: postPayday,
+            topMerchants: topMerchants,
+            sufficiency: sufficiency,
+            insights: insights
+        )
+    }
+
+    static func fmt(_ v: Int64) -> String {
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        formatter.groupingSeparator = ","
+        return formatter.string(from: NSNumber(value: v / 100)) ?? "\(v / 100)"
+    }
+}

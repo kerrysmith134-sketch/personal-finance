@@ -238,6 +238,17 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory {
                    [.text(normalized)])
     }
 
+    /// 商户名批量查表（财务画像的 Top 商户需要 id→name，避免逐条查询）。
+    public func fetchMerchantNames() async throws -> [MerchantID: String] {
+        var result: [MerchantID: String] = [:]
+        for row in try db.rows("SELECT id, name FROM merchants") {
+            guard let idText = row["id"]?.text, let id = UUID(uuidString: idText),
+                  let name = row["name"]?.text else { continue }
+            result[MerchantID(id)] = name
+        }
+        return result
+    }
+
     public func findCategoryName(_ id: CategoryID) async throws -> String? {
         let rows = try db.rows("SELECT name FROM categories WHERE id = ?", [.text(id.rawValue.uuidString)])
         return rows.first?["name"]?.text
