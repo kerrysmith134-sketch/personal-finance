@@ -44,6 +44,14 @@ public enum DateResolver {
             return reference
         }
 
+        // 周几词（v1.3）：语义裁决——
+        //   「周六」= 最近一次（含今天；记账语境以已发生为主）
+        //   「上周六」= 最近一次再 -7 天；「下周三」= 严格未来
+        //   「周末」= 最近一次周六
+        if let weekdayDate = resolveWeekday(expression, reference: reference, calendar: calendar) {
+            return weekdayDate
+        }
+
         // X月X日 / X号
         if let dateMatch = firstMatch(pattern: "(\\d{1,2})月(\\d{1,2})[日号]", in: expression) {
             return makeDate(month: dateMatch.0, day: dateMatch.1, hour: 12, minute: 0, reference: reference, calendar: calendar)
@@ -65,6 +73,58 @@ public enum DateResolver {
         guard let date = calendar.date(byAdding: .day, value: dayOffset, to: reference) else { return nil }
         var comps = calendar.dateComponents([.year, .month, .day], from: date)
         comps.hour = hour ?? 12
+        comps.minute = 0
+        return calendar.date(from: comps)
+    }
+
+    /// 周几词 → 日期（Calendar 约定：1=周日 … 7=周六）。
+    static func resolveWeekday(_ expression: String, reference: Date, calendar: Calendar) -> Date? {
+        var prefix = 0 // 0=最近一次 1=上周 -1=下周
+        var rest = expression
+        if expression.hasPrefix("上周") { prefix = 1; rest = String(expression.dropFirst(2)) }
+        else if expression.hasPrefix("本周") || expression.hasPrefix("这周") { prefix = 0; rest = String(expression.dropFirst(2)) }
+        else if expression.hasPrefix("下周") { prefix = -1; rest = String(expression.dropFirst(2)) }
+
+        let weekdayNumber: Int?
+        if expression == "周末" {
+            weekdayNumber = 7 // 周六
+        } else {
+            // 剥离「周/星期」词干（「上周六」的 rest 已是「六」，无需再剥）
+            var dayPart = rest
+            if dayPart.hasPrefix("星期") { dayPart = String(dayPart.dropFirst(2)) }
+            else if dayPart.hasPrefix("周") { dayPart = String(dayPart.dropFirst(1)) }
+            guard let ch = dayPart.first else { return nil }
+            switch ch {
+            case "日", "天": weekdayNumber = 1
+            case "一": weekdayNumber = 2
+            case "二": weekdayNumber = 3
+            case "三": weekdayNumber = 4
+            case "四": weekdayNumber = 5
+            case "五": weekdayNumber = 6
+            case "六": weekdayNumber = 7
+            default: weekdayNumber = nil
+            }
+        }
+        guard let target = weekdayNumber else { return nil }
+
+        let today = calendar.startOfDay(for: reference)
+        let current = calendar.component(.weekday, from: today)
+        var delta = target - current
+        if prefix == 1 {
+            delta -= 7 // 上周X：最近一次再往前一周
+        } else if prefix == -1 {
+            if delta <= 0 { delta += 7 } // 下周X：严格未来
+        } else {
+            if delta > 0 { delta -= 7 } // 最近一次（含今天）
+        }
+        guard let day = calendar.date(byAdding: .day, value: delta, to: today) else { return nil }
+        var comps = calendar.dateComponents([.year, .month, .day], from: day)
+        var hour = 12
+        for (keyword, h) in hourMap where expression.contains(keyword) {
+            hour = h
+            break
+        }
+        comps.hour = hour
         comps.minute = 0
         return calendar.date(from: comps)
     }

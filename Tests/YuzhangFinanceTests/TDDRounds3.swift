@@ -242,3 +242,58 @@ extension TDDRounds3 {
         XCTAssertNil(plan, "时钟回拨下不产计划（数据不足），不崩溃")
     }
 }
+
+/// R15（v1.3）：周几词解析——TDD 战役三 R6 记录的缺口关闭验证。
+extension TDDRounds3 {
+    private var r15cal: Calendar {
+        var c = Calendar(identifier: .gregorian); c.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+        return c
+    }
+    /// 2026-10-08 是周四。
+    private var r15ref: Date {
+        r15cal.date(from: DateComponents(year: 2026, month: 10, day: 8, hour: 12))!
+    }
+    private func resolveWeekday(_ expr: String) -> DateComponents? {
+        guard let d = DateResolver.resolve(expression: expr, reference: r15ref, timeZone: r15cal.timeZone) else { return nil }
+        return r15cal.dateComponents([.month, .day, .hour], from: d)
+    }
+
+    func testR15_BareWeekdayIsMostRecent() {
+        // 周六：最近一次 = 10-03 的周六（今天周四，本周六 10-10 在未来 → 取上次）
+        let sat = resolveWeekday("周六")
+        XCTAssertEqual(sat?.month, 10); XCTAssertEqual(sat?.day, 3); XCTAssertEqual(sat?.hour, 12)
+        // 周四（今天）→ 最近一次 = 今天
+        XCTAssertEqual(resolveWeekday("周四")?.day, 8)
+    }
+
+    func testR15_LastAndNextWeek() {
+        // 今天是周四 10-08：本周 = 10/4(日)–10/10(六)；上周 = 9/27–10/3
+        let lastSat = resolveWeekday("上周六")
+        XCTAssertEqual(lastSat?.month, 10); XCTAssertEqual(lastSat?.day, 3, "上周六 = 10-03")
+        let lastSun = resolveWeekday("上周日")
+        XCTAssertEqual(lastSun?.month, 9); XCTAssertEqual(lastSun?.day, 27, "上周日 = 9-27（区分验证）")
+        // 下周三 = 严格未来 = 10-14
+        let nextWed = resolveWeekday("下周三")
+        XCTAssertEqual(nextWed?.month, 10); XCTAssertEqual(nextWed?.day, 14)
+    }
+
+    func testR15_WeekendMapsToSaturday() {
+        let weekend = resolveWeekday("周末")
+        XCTAssertEqual(weekend?.day, 3, "周末 = 最近一次周六")
+    }
+
+    func testR15_WeekdayWithTimeOfDay() {
+        // 周五晚上 = 10-02（最近一次周五）20:00
+        let fri = resolveWeekday("周五晚上")
+        XCTAssertEqual(fri?.day, 2); XCTAssertEqual(fri?.hour, 20)
+    }
+
+    func testR15_ParserIntegration() {
+        // 端到端：整句解析出 dateExpression 且不再干扰金额
+        let parsed = ChineseRuleParser.parse("周六吃饭 200")
+        XCTAssertEqual(parsed.extraction.dateExpression, "周六")
+        XCTAssertEqual(parsed.extraction.amount?.minorUnits, 20_000)
+        // 「周围」类普通词不误伤
+        XCTAssertNil(DateResolver.resolveWeekday("周围", reference: r15ref, calendar: r15cal), "「周围」不是周几词")
+    }
+}
