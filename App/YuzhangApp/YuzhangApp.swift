@@ -1127,11 +1127,25 @@ final class AppModel {
             )
             lastAskResult = .analysis(answer)
             askHistory.append(AskExchange(question: question, result: .analysis(answer), grounded: lastGrounded, at: Date()))
+            // 解释层：确定性答案先出，LLM 只做语言组织（数字防火墙 Fail Closed）。
+            // 未开启云端 AI 时不调用，产品照常可用（INV-18）。
+            lastExplanation = nil
+            lastExplanationIsAI = false
+            if cloudAIEnabled, let gateway = buildCloudGateway() {
+                let explained = await ExplanationAgent(gateway: gateway).explain(answer)
+                if explained != answer.headline {
+                    lastExplanation = explained
+                    lastExplanationIsAI = true
+                }
+            }
         }
     }
 
     /// 当前答案的可信度标注与证据链（Ask 结果卡展示「来源」与「为什么」）。
     private(set) var lastGrounded: GroundedAnswer?
+    /// 解释层文本（LLM 组织语言，数字仍来自引擎）。为 nil 时 UI 用确定性 headline。
+    private(set) var lastExplanation: String?
+    private(set) var lastExplanationIsAI = false
 
     /// 「如果每月少花 500」「每月多存 1000 会怎样」→（月度支出变化, 30 天）
     static func parseWhatIf(_ question: String) -> (Int64, Int)? {
@@ -1573,6 +1587,14 @@ struct RootView: View {
                         .background(authorityTint(grounded.chain.weakestAuthority).opacity(0.15), in: Capsule())
                         .foregroundStyle(authorityTint(grounded.chain.weakestAuthority))
                 }
+            }
+            // 解释层（可选）：措辞由 AI 组织，数字一律来自引擎（超出即被防火墙拦下）
+            if model.lastExplanationIsAI, let explained = model.lastExplanation {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "text.bubble").font(.caption2).foregroundStyle(Color.accentColor)
+                    Text(explained).font(.subheadline).foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 4)
             }
             ForEach(answer.evidence, id: \.self) { line in
                 // 证据下钻（INV-16）：点击查看该分类的交易明细
