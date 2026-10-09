@@ -22,7 +22,7 @@
   { "id": "NL-011", "input": "工资到账 15000", "referenceDate": "2026-10-08T12:00:00Z",
     "expected": { "type": "income", "amountMinor": 1500000, "currency": "CNY", "merchant": "工资" } },
   { "id": "NL-012", "input": "收到红包 200", "referenceDate": "2026-10-08T12:00:00Z",
-    "expected": { "type": "income", "amountMinor": 20000, "currency": "CNY", "merchant": "红包", "category": "人情" } },
+    "expected": { "type": "income", "amountMinor": 20000, "currency": "CNY", "merchant": "红包", "category": "红包" } },
   { "id": "NL-013", "input": "昨天在淘宝买了个键盘 399", "referenceDate": "2026-10-08T12:00:00Z",
     "expected": { "type": "expense", "amountMinor": 39900, "currency": "CNY", "merchant": "淘宝", "category": "数码", "dateExpression": "昨天" } },
   { "id": "NL-014", "input": "iCloud 每月 6 块", "referenceDate": "2026-10-08T12:00:00Z",

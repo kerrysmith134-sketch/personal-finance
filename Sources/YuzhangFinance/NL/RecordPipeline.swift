@@ -123,9 +123,13 @@ public final class RecordPipeline: Sendable {
         // 商户与分类解析：学习映射 > 内容关键词（extraction.category）> 其他
         if let merchantText = extraction.merchant {
             let normalized = MerchantNormalizer.normalize(merchantText)
+            let isPlatform = Knowledge.platformMerchants.contains {
+                normalized.contains(MerchantNormalizer.normalize($0))
+            }
             if let learned = try await merchants.findMerchant(normalizedName: normalized) {
                 draft.resolvedMerchantID = learned.id
-                if let learnedCategory = learned.defaultCategoryID {
+                // 平台型商户即使历史上有默认分类也不套用：必须按本次购买内容归类
+                if let learnedCategory = learned.defaultCategoryID, !isPlatform {
                     draft.resolvedCategoryID = learnedCategory
                 }
             }
@@ -188,13 +192,26 @@ public final class RecordPipeline: Sendable {
         let transaction = try await ledger.record(command)
 
         // 学习闭环（L1）：确认即学习 merchant→category（显式确认是最高价值信号，docs/01 §6）
-        if draft.resolvedMerchantID != nil, let categoryID = draft.resolvedCategoryID {
+        // 两类例外（否则会学出错误默认分类）：
+        //   1) 收入/退款没有支出分类，学进去会把「工资」记成「其他」
+        //   2) 平台型商户（京东/淘宝…）商品跨度极大，商户级默认分类会污染后续所有交易
+        //      —— 它们只能按购买内容归类（「京东买键盘」→数码，「京东买书」→教育）
+        if draft.resolvedMerchantID != nil, let categoryID = draft.resolvedCategoryID,
+           Self.isLearnableMerchant(draft: draft, type: command.type) {
             _ = try? await merchants.upsertMerchant(
                 name: draft.extraction.merchant ?? "",
                 categoryID: categoryID
             )
         }
         return transaction
+    }
+
+    /// 该商户/该笔交易是否适合沉淀为「商户 → 分类」默认映射。
+    static func isLearnableMerchant(draft: TransactionDraft, type: TransactionType) -> Bool {
+        guard type == .expense else { return false }
+        guard let merchant = draft.extraction.merchant else { return false }
+        let normalized = MerchantNormalizer.normalize(merchant)
+        return !Knowledge.platformMerchants.contains { normalized.contains(MerchantNormalizer.normalize($0)) }
     }
 
     // MARK: - Helpers

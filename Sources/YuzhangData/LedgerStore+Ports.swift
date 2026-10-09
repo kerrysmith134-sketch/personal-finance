@@ -255,11 +255,14 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory {
     }
 
     public func findCategory(named name: String) async throws -> CategoryRecord? {
-        let rows = try db.rows("SELECT id, name, is_default FROM categories WHERE name = ?", [.text(name)])
+        let rows = try db.rows("SELECT id, name, is_default, kind FROM categories WHERE name = ?", [.text(name)])
         guard let row = rows.first,
               let idText = row["id"]?.text, let id = UUID(uuidString: idText),
               let name_ = row["name"]?.text else { return nil }
-        return CategoryRecord(id: CategoryID(id), name: name_, isDefault: (row["is_default"]?.int ?? 0) == 1)
+        return CategoryRecord(
+            id: CategoryID(id), name: name_, isDefault: (row["is_default"]?.int ?? 0) == 1,
+            kind: CategoryKind(rawValue: row["kind"]?.text ?? "expense") ?? .expense
+        )
     }
 
     @discardableResult
@@ -274,11 +277,12 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory {
     }
 
     public func fetchCategories() async throws -> [CategoryRecord] {
-        try db.rows("SELECT id, name, is_default FROM categories ORDER BY sort_order").map { row in
+        try db.rows("SELECT id, name, is_default, kind FROM categories ORDER BY sort_order").map { row in
             CategoryRecord(
                 id: CategoryID(UUID(uuidString: row["id"]?.text ?? "") ?? UUID()),
                 name: row["name"]?.text ?? "",
-                isDefault: (row["is_default"]?.int ?? 0) == 1
+                isDefault: (row["is_default"]?.int ?? 0) == 1,
+                kind: CategoryKind(rawValue: row["kind"]?.text ?? "expense") ?? .expense
             )
         }
     }

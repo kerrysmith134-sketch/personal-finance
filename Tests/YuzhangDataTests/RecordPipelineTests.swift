@@ -136,3 +136,71 @@ final class RecordPipelineTests: XCTestCase {
         XCTAssertTrue(parsed.needsCloudCompletion || parsed.extraction.confidence.value >= 0.7)
     }
 }
+
+// MARK: - 分类口径修复（收入不再落入支出分类；平台型商户不做商户级学习）
+
+extension RecordPipelineTests {
+    /// 收入必须有收入分类，而不是被塞进「其他」。
+    func testIncomeUsesIncomeCategoryNotFallback() async throws {
+        let draft = try await pipeline.draft(from: "工资到账 15000")
+        let categoryID = try XCTUnwrap(draft.resolvedCategoryID)
+        let name = try await store.findCategoryName(categoryID)
+        XCTAssertEqual(name, "工资", "收入应按收入口径归类")
+        XCTAssertNotEqual(name, "其他", "「工资 → 其他」是本次修复的缺陷")
+    }
+
+    func testIncomeCategoryKinds() async throws {
+        for (text, expected) in [("发工资 12000", "工资"), ("收到奖金 5000", "奖金"),
+                                 ("报销 300", "报销"), ("收到红包 200", "红包")] {
+            let draft = try await pipeline.draft(from: text)
+            let id = try XCTUnwrap(draft.resolvedCategoryID)
+            let name = try await store.findCategoryName(id)
+            XCTAssertEqual(name, expected, text)
+        }
+        let categories = try await store.fetchCategories()
+        XCTAssertTrue(categories.contains { $0.name == "工资" && $0.kind == .income })
+        XCTAssertTrue(categories.contains { $0.name == "餐饮" && $0.kind == .expense })
+    }
+
+    /// 收入确认后不得沉淀「工资 → 分类」这类错误学习。
+    func testIncomeDoesNotLearnMerchantMapping() async throws {
+        let incomeDraft = try await pipeline.draft(from: "工资到账 15000")
+        _ = try await pipeline.confirm(incomeDraft, rawInput: "工资到账 15000", source: .text)
+        let mappings = try await store.fetchLearnedMappings()
+        XCTAssertFalse(mappings.contains { $0.merchant.contains("工资") },
+                       "收入不应产生商户→支出分类映射")
+    }
+
+    /// 平台型商户按内容归类，但不沉淀商户级默认分类（否则后续所有京东订单都会被带偏）。
+    func testPlatformMerchantClassifiesByContentWithoutLearning() async throws {
+        let draft = try await pipeline.draft(from: "京东买了本书 59")
+        let categoryID = try XCTUnwrap(draft.resolvedCategoryID)
+        let bookCategory = try await store.findCategoryName(categoryID)
+        XCTAssertEqual(bookCategory, "教育", "按内容（书）归类")
+
+        let bookDraft = try await pipeline.draft(from: "京东买了本书 59")
+        _ = try await pipeline.confirm(bookDraft, rawInput: "京东买了本书 59", source: .text)
+        let mappings = try await store.fetchLearnedMappings()
+        XCTAssertFalse(mappings.contains { $0.merchant == "京东" },
+                       "平台型商户不参与商户级学习（京东商品跨度极大）")
+    }
+
+    /// 平台商户 + 不同内容 → 不同分类（这才是「按内容归类」的意义）。
+    func testPlatformMerchantContentOverridesAcrossPurchases() async throws {
+        let book = try await pipeline.draft(from: "京东买了本书 59")
+        let keyboard = try await pipeline.draft(from: "京东买了个键盘 299")
+        let bookCategory = try await store.findCategoryName(try XCTUnwrap(book.resolvedCategoryID))
+        let keyboardCategory = try await store.findCategoryName(try XCTUnwrap(keyboard.resolvedCategoryID))
+        XCTAssertEqual(bookCategory, "教育")
+        XCTAssertEqual(keyboardCategory, "数码")
+        XCTAssertNotEqual(bookCategory, keyboardCategory, "同一平台不同内容应归不同类")
+    }
+
+    /// 普通商户仍然学习（学习闭环不能被这次修复误伤）。
+    func testNormalMerchantStillLearns() async throws {
+        let draft = try await pipeline.draft(from: "楼下超市 128")
+        _ = try await pipeline.confirm(draft, rawInput: "楼下超市 128", source: .text)
+        let mappings = try await store.fetchLearnedMappings()
+        XCTAssertTrue(mappings.contains { $0.merchant.contains("超市") }, "非平台商户仍应学习")
+    }
+}

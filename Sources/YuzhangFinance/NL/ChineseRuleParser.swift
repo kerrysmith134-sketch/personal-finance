@@ -127,7 +127,17 @@ public enum ChineseRuleParser {
 
         // 7. 分类关键词（内容优先于内置商户默认；学习映射在管线层解析）
         var categoryHint: String?
-        for (category, keywords) in Knowledge.categoryKeywords {
+        // 收入走独立口径（工资/奖金/红包…），不与支出分类互相污染
+        if type == .income || type == .refund {
+            let lower = text.lowercased()
+            for (category, keywords) in Knowledge.incomeCategoryKeywords
+            where keywords.contains(where: { lower.contains($0.lowercased()) }) {
+                categoryHint = category
+                break
+            }
+            if categoryHint == nil { categoryHint = Knowledge.fallbackIncomeCategory }
+        }
+        for (category, keywords) in Knowledge.categoryKeywords where categoryHint == nil {
             let lower = text.lowercased()
             if keywords.contains(where: { lower.contains($0.lowercased()) }) {
                 categoryHint = category

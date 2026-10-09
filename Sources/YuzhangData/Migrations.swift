@@ -4,7 +4,7 @@ import Foundation
 // 001 基线对应 Migrations/001_initial.sql；两处必须同步维护（测试校验一致性）。
 
 enum Migrations {
-    static let latestVersion: Int64 = 5
+    static let latestVersion: Int64 = 6
 
     static let migration001 = """
     -- 语帐 Ledger 基线（Truth 表族 + 版本表）
@@ -131,6 +131,9 @@ enum Migrations {
         if current < 5 {
             try applyStep(db, migration005ChiefOfStaff, toVersion: 5)
         }
+        if current < 6 {
+            try applyStep(db, migration006IncomeCategories, toVersion: 6)
+        }
     }
 
     /// 单步迁移：独立事务 + 版本戳；失败整体回滚（docs/03 §4）。
@@ -186,6 +189,26 @@ enum Migrations {
         created_at TEXT NOT NULL
     );
     CREATE INDEX idx_learning_log_created ON learning_log(created_at);
+    """
+
+    /// 006：收入/支出分类分离（修数据缺陷：此前只有支出分类，收入被迫归入「其他」）。
+    /// 同时清理两类错误学习：收入商户（工资/红包/奖金…）与平台型商户（京东/淘宝…）
+    /// 不应持有「默认支出分类」——平台型商户按购买内容归类，收入根本没有支出分类。
+    static let migration006IncomeCategories = """
+    ALTER TABLE categories ADD COLUMN kind TEXT NOT NULL DEFAULT 'expense';
+
+    INSERT INTO categories (id, name, sort_order, is_default, kind) VALUES
+        ('11111111-1111-4111-8111-111111111101', '工资', 100, 1, 'income'),
+        ('11111111-1111-4111-8111-111111111102', '奖金', 101, 1, 'income'),
+        ('11111111-1111-4111-8111-111111111103', '报销', 102, 1, 'income'),
+        ('11111111-1111-4111-8111-111111111104', '红包', 103, 1, 'income'),
+        ('11111111-1111-4111-8111-111111111105', '退款', 104, 1, 'income'),
+        ('11111111-1111-4111-8111-111111111106', '理财收益', 105, 1, 'income'),
+        ('11111111-1111-4111-8111-111111111107', '其他收入', 106, 1, 'income');
+
+    UPDATE merchants SET default_category_id = NULL
+    WHERE name IN ('工资','奖金','报销','红包','退款','利息','理财收益','分红',
+                   '淘宝','京东','拼多多','天猫','亚马逊','闲鱼','抖音商城');
     """
 
     /// 005：Chief-of-Staff Runtime（Episode 为工作单元，判决与干预全部留档）。

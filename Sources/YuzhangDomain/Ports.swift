@@ -20,15 +20,24 @@ public struct MerchantRecord: Hashable, Codable, Sendable {
     }
 }
 
+/// 分类性质：收入分类与支出分类是两套口径，不能互相污染。
+/// （此前 20 个预置分类全是支出类，导致「工资」被塞进「其他」。）
+public enum CategoryKind: String, Codable, Sendable, CaseIterable {
+    case expense
+    case income
+}
+
 public struct CategoryRecord: Hashable, Codable, Sendable {
     public let id: CategoryID
     public let name: String
     public let isDefault: Bool
+    public let kind: CategoryKind
 
-    public init(id: CategoryID = CategoryID(), name: String, isDefault: Bool = false) {
+    public init(id: CategoryID = CategoryID(), name: String, isDefault: Bool = false, kind: CategoryKind = .expense) {
         self.id = id
         self.name = name
         self.isDefault = isDefault
+        self.kind = kind
     }
 }
 
