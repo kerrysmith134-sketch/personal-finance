@@ -200,6 +200,9 @@ public enum AgentLoop {
 public struct LLMAgentPlanner: AgentPlanner {
     public static let planPromptVersion = "agent-plan-v1"
     public static let answerPromptVersion = "agent-answer-v1"
+    /// 推理模型（如 MiMo）会先消耗 token 思考：配额太小会导致 content 为空
+    /// （实测 256 被思考吃光 → finish=length → 空内容 → 上层记为 refusal）。
+    public static let maxTokens = 1024
 
     private let gateway: any LLMGateway
 
@@ -251,11 +254,18 @@ public struct LLMAgentPlanner: AgentPlanner {
         let transcript = toolResults.map { result in
             "[\(result.call.tool)] \(result.isError ? "（出错）" : "")\(result.output)"
         }.joined(separator: "\n")
+        // 注意两点（都是真实模型联调发现的）：
+        // 1) 网关强制 response_format=json_object，提示词若不给出 JSON 结构，
+        //    推理模型会输出空对象 `{ }`（agent-answer 失败的根因）
+        // 2) 工具输出金额单位是分，必须明确告诉模型「回答用元」，
+        //    否则它会把 1417450 分直接说成 141 万元级别的数
         let system = """
-        你是个人财务助手。回答规则：
+        你是个人财务助手。只输出 JSON：{"headline":"一句话结论","detail":"最多两句说明"}
+        规则：
         1. 数字**只能**来自工具输出，禁止出现工具结果之外的任何数字（包括估算、约数）。
-        2. 工具没有覆盖的问题，明确说「账本里还没有这个数据」，不要编。
-        3. 用中文，不超过 3 句话，直接回答问题。
+        2. 工具输出里的金额单位是「分」（minor units），回答时换算成「元」（÷100）。
+        3. 工具没有覆盖的问题，明确说「账本里还没有这个数据」，不要编。
+        4. 用中文，直接回答问题，不要解释你的推理过程。
         <tool_results>\n\(transcript)\n</tool_results>
         """
         return try await gateway.generate(request: StructuredLLMRequest<ExplanationResponse>(
@@ -264,7 +274,7 @@ public struct LLMAgentPlanner: AgentPlanner {
             systemPrompt: system,
             userContent: Self.sanitizedQuestion(question),
             model: ModelDescriptor(provider: "gateway", model: "router", version: nil),
-            maxTokens: 256
+            maxTokens: Self.maxTokens
         )).headline
     }
 }
