@@ -259,11 +259,120 @@ final class AppModel {
         categories = (try? await store.fetchCategories()) ?? []
         let version = (try? await store.currentLedgerVersion()) ?? 0
         ledgerVersion = version
-        homeState = api.homeState(
-            accounts: accounts, transactions: transactions,
-            ledgerVersion: version, constitutionMinimumBufferMinor: nil
-        )
+        await buildIntelligenceSnapshot()
+        homeState = makeHomeState(version: version)
         await maybeNotifyPrimaryInsight()
+    }
+
+    /// 引擎层 → 可见层：一次计算，供首页多卡片复用。
+    @MainActor
+    private func buildIntelligenceSnapshot() async {
+        guard let store else { return }
+        let goals = (try? await store.fetchGoals()) ?? []
+        recurring = RecurringEngine.detect(transactions: transactions, categories: categories, currency: .cny, reference: Date())
+        incomeModel = IncomeModelEngine.model(transactions: transactions, currency: .cny, reference: Date())
+        goalProgress = goals.map { ($0, GoalEngine.progress(goal: $0, transactions: transactions, reference: Date())) }
+        forecast = ForecastEngine.expenseForecast(transactions: transactions, reference: Date(), lookbackDays: 30, days: 30, currency: .cny)
+
+        let cal = calendar
+        let monthStart = cal.date(from: cal.dateComponents([.year, .month], from: Date())) ?? Date()
+        let lastMonthStart = cal.date(byAdding: .month, value: -1, to: monthStart) ?? monthStart
+        hasComparableBaseline = transactions.contains { $0.occurredAt < monthStart }
+        brief = BriefEngine.brief(
+            transactions: transactions, goals: goals, recurring: recurring,
+            current: DateInterval(start: monthStart, duration: Date().timeIntervalSince(monthStart)),
+            baseline: DateInterval(start: lastMonthStart, duration: 30 * 86_400),
+            currency: .cny, timeZone: timeZone, reference: Date()
+        )
+    }
+
+    /// 全公式 Safe-to-Spend（docs/01 §4 唯一公式）：
+    /// Available Cash + Reliable Expected Income − Expected Obligations
+    /// − Required Goal Contribution − Minimum Cash Buffer − Risk Adjustment
+    @MainActor
+    private func makeHomeState(version: Int64) -> HomeState {
+        let monthStart = calendar.date(from: calendar.dateComponents([.year, .month], from: Date())) ?? Date()
+        let period = DateInterval(start: monthStart, duration: Date().timeIntervalSince(monthStart))
+        let flow = CashflowEngine.cashflow(transactions: transactions, period: period, currency: .cny)
+        let cashLike = accounts
+            .filter { $0.type == .cash || $0.type == .bank || $0.type == .eWallet }
+            .reduce(Int64(0)) { $0 + $1.initialBalanceMinor }
+        let availableCash = cashLike + flow.netMinor
+
+        // 预期收入（30 天内到期的可靠收入）
+        var expectedIncome: Int64? = nil
+        if let income = incomeModel, income.reliability != .irregular {
+            let days = income.nextExpectedAt.timeIntervalSince(Date()) / 86_400
+            if days >= -7 && days <= 30 { expectedIncome = income.medianAmountMinor }
+        }
+        // 未来 30 天周期义务（含一个周期内可能的第二次扣费）
+        var obligations: Int64 = 0
+        var obligationCount = 0
+        for series in recurring {
+            let days = series.nextExpectedAt.timeIntervalSince(Date()) / 86_400
+            if days <= 30 {
+                obligations += series.medianAmountMinor
+                obligationCount += 1
+                if days + Double(series.intervalDays) <= 30 {
+                    obligations += series.medianAmountMinor
+                }
+            }
+        }
+        // 目标月供
+        let goalMonthly = goalProgress.compactMap { $0.progress.requiredMonthlyMinor }.reduce(Int64(0), +)
+        // 现金缓冲（用户宪法，可空 → 估算档）
+        let bufferMinor = UserDefaults.standard.object(forKey: "yuzhang.cashBufferMinor") as? Int
+        let buffer = bufferMinor.map(Int64.init)
+        // 风险调整：本月剩余天的日常消费（按日均节奏）
+        let daysLeft = max(1, (calendar.range(of: .day, in: .month, for: Date())?.count ?? 30) - calendar.component(.day, from: Date()) + 1)
+        let pace = Double(flow.expenseMinor) / Double(max(1, period.duration / 86_400))
+        let riskAdjustment: Int64? = flow.expenseMinor > 0 ? Int64((pace * Double(daysLeft)).rounded()) : nil
+
+        var input = SafeToSpendInput(
+            availableCashMinor: availableCash,
+            reliableExpectedIncomeMinor: expectedIncome,
+            expectedObligationsMinor: obligationCount > 0 ? obligations : nil,
+            requiredGoalContributionMinor: goalMonthly > 0 ? goalMonthly : nil,
+            minimumCashBufferMinor: buffer,
+            riskAdjustmentMinor: riskAdjustment
+        )
+        _ = input
+        let estimate = SafeToSpendEngine.compute(input)
+        let display: HomeState.EstimateDisplay
+        switch estimate {
+        case .exact(let v): display = .exact(max(0, v))
+        case .approximate(let v): display = .approximate(max(0, v))
+        case .insufficientData: display = .unavailable
+        }
+
+        let primaryHeadline = brief?.items.first(where: { $0.tier == .primary })?.headline
+        return HomeState(
+            monthSpentMinor: flow.expenseMinor,
+            monthIncomeMinor: flow.incomeMinor,
+            safeToSpend: display,
+            headline: primaryHeadline,
+            ledgerVersion: version
+        )
+    }
+
+    /// 自然语言建目标（复用解析器 + ActionKernel 授权链）。
+    @MainActor
+    func createGoal(from text: String) async -> String {
+        let parsed = ChineseRuleParser.parse(text)
+        guard let amount = parsed.extraction.amount else { return "没识别到金额，试试「存 3 万旅行基金」" }
+        let name = parsed.extraction.merchant ?? "新目标"
+        guard let store else { return "存储未就绪" }
+        let kernel = ActionKernel(goals: store, reminders: nil, clock: clock)
+        let action = CreateGoalAction(
+            idempotencyKey: IdempotencyKey("goal-\(UUID().uuidString)"),
+            name: name, targetMinor: amount.minorUnits, currency: amount.currency ?? .cny, deadline: nil
+        )
+        let outcome = await kernel.perform(action, proof: .approved(actionID: action.actionID))
+        await refresh()
+        switch outcome.status {
+        case .completed: return "已创建目标「\(name)」"
+        default: return "创建失败：\(outcome.reason)"
+        }
     }
 
     /// 主动通知（Sprint 91 冻结门槛：仅 Primary 级洞察、每天最多 1 条、需用户已授权通知）。
@@ -322,6 +431,34 @@ final class AppModel {
     }
 
     private(set) var cachedEvents: [EconomicEvent] = []
+
+    // MARK: - 智能快照（引擎 → 产品的可见层）
+
+    /// 首页 AI 发现（BriefEngine）
+    private(set) var brief: Brief?
+    /// 基线是否充足（上月无可比数据 → 显示"积累中"而非"一切正常"）
+    private(set) var hasComparableBaseline = false
+    /// 30 天支出预测（ForecastEngine）
+    private(set) var forecast: ExpenseForecast?
+    /// 目标与进度（GoalEngine）
+    private(set) var goalProgress: [(goal: GoalDefinition, progress: GoalProgress)] = []
+    /// 周期义务（RecurringEngine）
+    private(set) var recurring: [RecurringSeries] = []
+    /// 收入建模（IncomeModelEngine）
+    private(set) var incomeModel: IncomeModel?
+    /// 本周回顾（WeeklyReviewEngine，按需拉取）
+    func weeklyReview() -> WeeklyReview {
+        WeeklyReviewEngine.weekly(
+            transactions: transactions, goals: goalProgress.map(\.goal),
+            recurring: recurring, reference: Date(), currency: .cny, timeZone: timeZone
+        )
+    }
+
+    /// 现金缓冲（用户宪法；Me 页可配置，默认 nil → 估算档）
+    var cashBufferYuan: Int64 {
+        get { Int64(UserDefaults.standard.integer(forKey: "yuzhang.cashBufferMinor")) }
+        set { UserDefaults.standard.set(Int(newValue), forKey: "yuzhang.cashBufferMinor") }
+    }
 
     /// 账本 Tab 专用的重活：事件表延迟加载（不阻塞首页首帧）。
     @MainActor
@@ -494,6 +631,9 @@ struct RootView: View {
         }
     }
     @State private var selectedTab: Int = RootView.initialTab
+    @State private var showWeeklyReview = false
+    @State private var showGoalCreator = false
+    @State private var goalInput = ""
 
     var body: some View {
         @Bindable var model = model
@@ -528,6 +668,19 @@ struct RootView: View {
             set: { if $0 == nil { model.evidenceTitle = nil } }
         )) { title in
             EvidenceSheet(title: title.value, transactions: model.evidenceTransactions)
+        }
+        .sheet(isPresented: $showWeeklyReview) {
+            WeeklyReviewSheet(review: model.weeklyReview())
+        }
+        .alert("新建目标", isPresented: $showGoalCreator) {
+            TextField("例如：存 3 万旅行基金", text: $goalInput)
+            Button("取消", role: .cancel) {}
+            Button("创建") {
+                let text = goalInput
+                Task { await model.createGoal(from: text) }
+            }
+        } message: {
+            Text("金额和名称会自动识别")
         }
     }
 
@@ -566,6 +719,9 @@ struct RootView: View {
                         .padding(.horizontal, YZSpacing.large)
                     }
 
+                    aiBriefSection
+                    forecastCard
+                    goalsSection
                     recentTransactions
                         .padding(.horizontal, YZSpacing.large)
                 }
@@ -698,6 +854,179 @@ struct RootView: View {
                 }
             }
         }
+    }
+
+    // MARK: - AI 可见层（引擎 → 卡片）
+
+    @ViewBuilder
+    private var aiBriefSection: some View {
+        if let brief = model.brief {
+            VStack(alignment: .leading, spacing: YZSpacing.small) {
+                HStack {
+                    Label("AI 观察", systemImage: "sparkles")
+                        .font(YZTypography.caption.weight(.semibold))
+                        .foregroundStyle(Color.accentColor)
+                    Spacer()
+                    Button("本周回顾") { showWeeklyReview = true }
+                        .font(YZTypography.caption)
+                }
+                if brief.isAllClear {
+                    // 「一切正常」是合法且高质量的状态（冻结设计）；
+                    // 基线不足时不得冒充"一切正常"，要说明正在积累
+                    HStack(spacing: 10) {
+                        Image(systemName: model.hasComparableBaseline ? "checkmark.seal.fill" : "hourglass")
+                            .foregroundStyle(model.hasComparableBaseline ? .green : .orange)
+                        Text(model.hasComparableBaseline
+                             ? "本月支出节奏在预期内，没有需要你处理的事。"
+                             : "账本正在积累中。记满一个完整月后，我就能发现你的异常、趋势和目标偏离。")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    .padding(YZSpacing.large)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.background.secondary, in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
+                } else {
+                    ForEach(brief.items, id: \.self) { item in
+                        briefCard(item)
+                    }
+                }
+            }
+            .padding(.horizontal, YZSpacing.large)
+        }
+    }
+
+    private func briefCard(_ item: BriefItem) -> some View {
+        let tint: Color = item.category == .spending ? .orange
+            : item.category == .goal ? .red
+            : item.category == .forecast ? .indigo
+            : .teal
+        let symbol: String = item.category == .spending ? "chart.line.uptrend.xyaxis"
+            : item.category == .goal ? "target"
+            : item.category == .forecast ? "chart.bar.xaxis"
+            : "repeat.circle"
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Image(systemName: symbol)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 26, height: 26)
+                    .background(tint.gradient, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                Text(item.headline).font(.subheadline.weight(.semibold))
+                Spacer()
+                if item.tier == .primary {
+                    Text("重点").font(.caption2.weight(.semibold))
+                        .foregroundStyle(tint)
+                        .padding(.horizontal, 7).padding(.vertical, 3)
+                        .background(tint.opacity(0.13), in: Capsule())
+                }
+            }
+            Text(item.detail).font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(YZSpacing.large)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.background.secondary, in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
+    }
+
+    @ViewBuilder
+    private var forecastCard: some View {
+        if let forecast = model.forecast {
+            let flow = model.cashflow(for: .month)
+            let projectedNet = flow.incomeMinor - forecast.p50Minor
+            VStack(alignment: .leading, spacing: 8) {
+                Label("本月预测", systemImage: "chart.line.flattrend.xyaxis")
+                    .font(YZTypography.caption.weight(.semibold))
+                    .foregroundStyle(.indigo)
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text("约 " + YZMoney.format(minor: forecast.p50Minor, approximate: true))
+                        .font(.title2.weight(.semibold)).monospacedDigit()
+                    Text("预计支出").font(.caption).foregroundStyle(.secondary)
+                }
+                // 区间可信度门槛：p10 过低（数据稀疏、波动过大）时只报 P50，不展示荒诞区间
+                if forecast.p10Minor >= forecast.p50Minor * 2 / 5 {
+                    Text("区间 " + YZMoney.format(minor: forecast.p10Minor, approximate: true)
+                         + "–" + YZMoney.format(minor: forecast.p90Minor, approximate: true)
+                         + " · 预计结余 约 " + YZMoney.format(minor: projectedNet, approximate: true))
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Text("预计结余 约 " + YZMoney.format(minor: projectedNet, approximate: true)
+                         + " · 记账天数越多，区间越准")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .padding(YZSpacing.large)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.background.secondary, in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
+            .padding(.horizontal, YZSpacing.large)
+        } else if !model.transactions.isEmpty {
+            Text("再记几天账，我就能预测这个月的支出和结余。")
+                .font(.caption).foregroundStyle(.secondary)
+                .padding(.horizontal, YZSpacing.large)
+        }
+    }
+
+    @ViewBuilder
+    private var goalsSection: some View {
+        VStack(alignment: .leading, spacing: YZSpacing.small) {
+            HStack {
+                Label("目标", systemImage: "target")
+                    .font(YZTypography.caption.weight(.semibold))
+                    .foregroundStyle(.red)
+                Spacer()
+                Button {
+                    goalInput = ""
+                    showGoalCreator = true
+                } label: {
+                    Label("用一句话建目标", systemImage: "plus.circle.fill")
+                        .font(YZTypography.caption)
+                }
+            }
+            if model.goalProgress.isEmpty {
+                Text("还没有目标。试试输入「存 3 万旅行基金」。")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .padding(.vertical, 6)
+            } else {
+                ForEach(model.goalProgress, id: \.goal.id) { entry in
+                    goalCard(entry.goal, entry.progress)
+                }
+            }
+        }
+        .padding(.horizontal, YZSpacing.large)
+    }
+
+    private func goalCard(_ goal: GoalDefinition, _ progress: GoalProgress) -> some View {
+        let (label, tint): (String, Color) = {
+            switch progress.status {
+            case .onTrack: return ("正常", .green)
+            case .atRisk: return ("有风险", .orange)
+            case .offTrack: return ("落后", .red)
+            case .achieved: return ("已达成", .teal)
+            case .insufficientData: return ("观察中", .gray)
+            }
+        }()
+        return VStack(alignment: .leading, spacing: 7) {
+            HStack {
+                Text(goal.name).font(.subheadline.weight(.semibold))
+                Spacer()
+                Text(label).font(.caption2.weight(.semibold))
+                    .foregroundStyle(tint)
+                    .padding(.horizontal, 7).padding(.vertical, 3)
+                    .background(tint.opacity(0.13), in: Capsule())
+            }
+            ProgressView(value: min(progress.percent, 100), total: 100)
+                .tint(tint)
+            HStack {
+                Text("已存 " + YZMoney.format(minor: progress.savedMinor))
+                Spacer()
+                Text("目标 " + YZMoney.format(minor: goal.targetMinor))
+            }
+            .font(.caption).foregroundStyle(.secondary)
+            if let monthly = progress.requiredMonthlyMinor, monthly > 0 {
+                Text("每月需存约 " + YZMoney.format(minor: monthly, approximate: true))
+                    .font(.caption2).foregroundStyle(.tertiary)
+            }
+        }
+        .padding(YZSpacing.large)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.background.secondary, in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
     }
 
     private func hideKeyboardIfPossible() {}

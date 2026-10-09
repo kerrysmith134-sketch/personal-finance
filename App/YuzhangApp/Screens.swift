@@ -540,3 +540,28 @@ struct TransactionDetailSheet: View {
         }
     }
 }
+
+
+// MARK: - 本周回顾（WeeklyReviewEngine 的产品面，30 秒读完）
+
+struct WeeklyReviewSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let review: WeeklyReview
+
+    var body: some View {
+        NavigationStack {
+            List {
+                ForEach(review.sections, id: \.title) { section in
+                    Section(section.title) {
+                        ForEach(section.lines, id: \.self) { line in
+                            Text(line).font(.subheadline)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("本周回顾")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+        }
+    }
+}

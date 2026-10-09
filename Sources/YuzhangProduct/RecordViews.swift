@@ -373,19 +373,19 @@ public struct SafeToSpendCard: View {
             }
             switch state.safeToSpend {
             case .exact(let v):
-                Text(fmt(v))
+                Text(YZMoney.format(minor: v))
                     .font(YZTypography.amount)
                     .monospacedDigit()
                     .contentTransition(.numericText())
             case .approximate(let v):
-                Text("约 \(fmt(v))")
+                Text("约 " + YZMoney.format(minor: v, approximate: true))
                     .font(YZTypography.amount)
                     .monospacedDigit()
                     .contentTransition(.numericText())
             case .unavailable:
                 Text("暂无法可靠估算").font(YZTypography.title).foregroundStyle(.secondary)
             }
-            Text("本月已支出 \(fmt(state.monthSpentMinor)) · 收入 \(fmt(state.monthIncomeMinor))")
+            Text("本月已支出 \(YZMoney.format(minor: state.monthSpentMinor)) · 收入 \(YZMoney.format(minor: state.monthIncomeMinor))")
                 .font(YZTypography.caption)
                 .foregroundStyle(.secondary)
         }

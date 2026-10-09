@@ -41,3 +41,35 @@ public enum ReportPeriod: String, CaseIterable, Sendable {
         }
     }
 }
+
+
+/// 金额展示策略（冻结规格：禁止假精确）。
+/// - 精确值：有分则显示两位，否则整数
+/// - 近似值：取整到百元（¥12,062.74 → ¥12,100），永不显示分
+public enum YZMoney {
+    public static func format(minor: Int64, approximate: Bool = false) -> String {
+        if approximate {
+            let yuan = Double(minor) / 100
+            let rounded = (yuan / 100).rounded() * 100
+            return "¥" + grouped(Int64(rounded))
+        }
+        let hasCents = minor % 100 != 0
+        if hasCents {
+            let formatter = NumberFormatter()
+            formatter.numberStyle = .decimal
+            formatter.groupingSeparator = ","
+            formatter.minimumFractionDigits = 2
+            formatter.maximumFractionDigits = 2
+            let yuan = Double(minor) / 100
+            return "¥" + (formatter.string(from: NSNumber(value: yuan)) ?? String(format: "%.2f", yuan))
+        }
+        return "¥" + grouped(minor / 100)
+    }
+
+    private static func grouped(_ value: Int64) -> String {
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        formatter.groupingSeparator = ","
+        return formatter.string(from: NSNumber(value: value)) ?? String(value)
+    }
+}
