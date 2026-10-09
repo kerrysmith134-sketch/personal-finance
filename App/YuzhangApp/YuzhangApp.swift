@@ -77,6 +77,36 @@ final class AppModel {
         case scenario(ScenarioResult, ScenarioQuestion)
     }
     private(set) var lastAskResult: AskResult?
+
+    /// 一轮问答（对话历史：Ask 是对话，不是一次性查询）。
+    struct AskExchange: Identifiable {
+        let id = UUID()
+        let question: String
+        let result: AskResult
+        let grounded: GroundedAnswer?
+        let at: Date
+    }
+    private(set) var askHistory: [AskExchange] = []
+
+    /// 追问建议：基于上一轮的问题类型给下一步最可能想问的（避免每次从零开始）。
+    var followUps: [String] {
+        guard let last = askHistory.last else { return [] }
+        switch last.result {
+        case .analysis(let answer):
+            switch answer.intent {
+            case .howMuchSpent: return ["和上月比怎么样", "哪个分类涨得最多", "这个月还能花多少"]
+            case .whySpendingMore: return ["哪个分类涨得最多", "如果少花 500 会怎样", "和上月比怎么样"]
+            case .howMuchIncome: return ["这个月结余多少", "收入稳定吗", "能存下多少"]
+            case .netFlow: return ["这个月还能花多少", "如果每月多存 1000 会怎样", "目标进度如何"]
+            case .unknown: return []
+            }
+        case .decision:
+            return ["如果不买会怎样", "多久能恢复", "还有更省的方案吗"]
+        case .scenario:
+            return ["这个方案安全吗", "换成每月少花 1000 呢", "目标会推迟多久"]
+        }
+    }
+
     /// 兼容旧引用
     var lastAnswer: FinancialAnswer? {
         if case let .analysis(answer) = lastAskResult { return answer }
@@ -946,6 +976,7 @@ final class AppModel {
                 reference: Date(), currency: .cny, timeZone: timeZone
             )
             lastAskResult = .decision(answer)
+            askHistory.append(AskExchange(question: question, result: .decision(answer), grounded: nil, at: Date()))
             return
         }
         if let (delta, horizon) = Self.parseWhatIf(question) {
@@ -957,6 +988,7 @@ final class AppModel {
             )
             if let result {
                 lastAskResult = .scenario(result, questionModel)
+                askHistory.append(AskExchange(question: question, result: .scenario(result, questionModel), grounded: nil, at: Date()))
                 return
             }
         }
@@ -967,6 +999,7 @@ final class AppModel {
                 answer, ledgerVersion: ledgerVersion, transactions: transactions, reference: Date()
             )
             lastAskResult = .analysis(answer)
+            askHistory.append(AskExchange(question: question, result: .analysis(answer), grounded: lastGrounded, at: Date()))
         }
     }
 
@@ -1151,9 +1184,7 @@ struct RootView: View {
         return NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: YZSpacing.large) {
-                    if let result = model.lastAskResult {
-                        askResultCard(result).padding(.horizontal, YZSpacing.large)
-                    } else {
+                    if model.askHistory.isEmpty {
                         VStack(spacing: 14) {
                             Image("AppIconPreview")
                                 .resizable()
@@ -1178,6 +1209,31 @@ struct RootView: View {
                         }
                         .frame(maxWidth: .infinity)
                         .padding(.horizontal, YZSpacing.large)
+                    } else {
+                        // 对话历史（最新在下），Ask 是对话而不是一次性查询
+                        ForEach(model.askHistory) { exchange in
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack {
+                                    Spacer()
+                                    Text(exchange.question)
+                                        .font(.subheadline)
+                                        .padding(.horizontal, 12).padding(.vertical, 7)
+                                        .background(Color.accentColor.opacity(0.12), in: Capsule())
+                                        .foregroundStyle(Color.accentColor)
+                                }
+                                askResultCard(exchange.result, grounded: exchange.grounded)
+                            }
+                            .padding(.horizontal, YZSpacing.large)
+                        }
+                        if !model.followUps.isEmpty {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("继续问").font(.caption).foregroundStyle(.secondary)
+                                ForEach(model.followUps, id: \.self) { text in
+                                    askSuggestion(text, icon: "arrow.turn.down.right")
+                                }
+                            }
+                            .padding(.horizontal, YZSpacing.large)
+                        }
                     }
                 }
                 .padding(.vertical, YZSpacing.large)
@@ -1218,10 +1274,11 @@ struct RootView: View {
     }
 
     @ViewBuilder
-    private func askResultCard(_ result: AppModel.AskResult) -> some View {
+    /// 每轮问答对应的证据链（历史轮次用它自己的 grounded，而不是"当前"那条）。
+    private func askResultCard(_ result: AppModel.AskResult, grounded: GroundedAnswer? = nil) -> some View {
         switch result {
         case .analysis(let answer):
-            answerCard(answer)
+            answerCard(answer, grounded: grounded)
         case .decision(let decision):
             decisionCard(decision)
         case .scenario(let scenario, let question):
@@ -1347,12 +1404,13 @@ struct RootView: View {
         }
     }
 
-    private func answerCard(_ answer: FinancialAnswer) -> some View {
-        VStack(alignment: .leading, spacing: YZSpacing.small) {
+    private func answerCard(_ answer: FinancialAnswer, grounded: GroundedAnswer? = nil) -> some View {
+        let proof = grounded ?? model.lastGrounded
+        return VStack(alignment: .leading, spacing: YZSpacing.small) {
             HStack {
                 Text(answer.headline).font(YZTypography.title)
                 Spacer()
-                if let grounded = model.lastGrounded {
+                if let grounded = proof {
                     Text(grounded.authorityLabel)
                         .font(.caption2.weight(.semibold))
                         .padding(.horizontal, 8).padding(.vertical, 3)
@@ -1375,7 +1433,7 @@ struct RootView: View {
                 }
                 .buttonStyle(.plain)
             }
-            if let grounded = model.lastGrounded, !grounded.chain.nodes.isEmpty {
+            if let grounded = proof, !grounded.chain.nodes.isEmpty {
                 DisclosureGroup {
                     VStack(alignment: .leading, spacing: 6) {
                         ForEach(grounded.chain.nodes, id: \.id) { node in
