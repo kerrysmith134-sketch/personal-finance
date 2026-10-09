@@ -26,8 +26,9 @@ public extension ActionType {
         }
     }
 
-    /// 是否允许自动执行（R4+ 只能准备，必须显式确认后才由更高授权执行）。
-    var isExecutableAutomatically: Bool { risk <= .r3 }
+    /// 是否允许自动执行。R3 起属「需确认的变更」（冻结自主分级：预算调整/记账 = 需确认），
+    /// 只有 R0-R2（本地可逆、本地影响状态）才可自动执行；毕业后由 AutonomyPolicy 提升。
+    var isExecutableAutomatically: Bool { risk <= .r2 }
 
     /// 是否能产出「已备好的动作提案」（prepare* 仅到此为止）。
     var isPreparable: Bool { risk == .r4 }
