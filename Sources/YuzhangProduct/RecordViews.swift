@@ -2,6 +2,33 @@ import SwiftUI
 import YuzhangDomain
 import YuzhangFinance
 
+#if os(iOS)
+import UIKit
+
+/// 触觉反馈（iOS 原生体验的细节层）。
+public enum Haptics {
+    public static func success() {
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+    }
+    public static func warning() {
+        UINotificationFeedbackGenerator().notificationOccurred(.warning)
+    }
+    public static func light() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+    public static func selection() {
+        UISelectionFeedbackGenerator().selectionChanged()
+    }
+}
+#else
+public enum Haptics {
+    public static func success() {}
+    public static func warning() {}
+    public static func light() {}
+    public static func selection() {}
+}
+#endif
+
 // 确认卡片 + 首页（docs/05 冻结 IA）。View 只渲染 ViewModelState，不写业务判断（INV-04）。
 // 右滑确认 / 左滑丢弃（PRD §9.2），点击展开修改面板默认聚焦金额。
 
@@ -64,6 +91,8 @@ public final class RecordSession {
 
 public struct ConfirmationCardView: View {
     @Binding var session: RecordSession
+    @GestureState private var dragX: CGFloat = 0
+    @State private var showSuccess = false
     let formatter: (Money) -> String
     /// 编辑面板的可选候选（PRD §9.2：金额与分类是最高频修改项）。
     var categories: [CategoryRecord] = []
@@ -88,9 +117,29 @@ public struct ConfirmationCardView: View {
     }
 
     public var body: some View {
-        if let draft = session.draft, session.phase == .pendingConfirmation {
-            card(for: draft)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
+        ZStack {
+            if let draft = session.draft, session.phase == .pendingConfirmation {
+                card(for: draft)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            if showSuccess {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 56))
+                    .foregroundStyle(.green)
+                    .symbolEffect(.bounce)
+                    .transition(.scale.combined(with: .opacity))
+            }
+        }
+        .animation(.spring(duration: 0.35), value: session.phase)
+        .onChange(of: session.phase) { _, newPhase in
+            if newPhase == .recorded {
+                Haptics.success()
+                withAnimation { showSuccess = true }
+                Task {
+                    try? await Task.sleep(for: .seconds(0.8))
+                    withAnimation { showSuccess = false }
+                }
+            }
         }
     }
 
@@ -160,16 +209,38 @@ public struct ConfirmationCardView: View {
             }
         }
         .padding(YZSpacing.large)
+        .background(
+            (dragX > 20 ? Color.green.opacity(0.12) : dragX < -20 ? Color.red.opacity(0.10) : Color.clear),
+            in: RoundedRectangle(cornerRadius: YZRadius.card)
+        )
         .background(.background.secondary, in: RoundedRectangle(cornerRadius: YZRadius.card))
-        .gesture(
-            DragGesture(minimumDistance: 30).onEnded { value in
-                // 右滑确认 / 左滑丢弃（PRD §9.2 冻结交互）
-                if value.translation.width > 60 {
-                    onConfirm()
-                } else if value.translation.width < -60 {
-                    onDiscard()
-                }
+        .overlay(alignment: dragX > 40 ? .leading : dragX < -40 ? .trailing : .center) {
+            if abs(dragX) > 40 {
+                Image(systemName: dragX > 0 ? "checkmark.circle.fill" : "trash.circle.fill")
+                    .font(.system(size: 32))
+                    .foregroundStyle(dragX > 0 ? .green : .red)
+                    .padding(.horizontal, YZSpacing.large)
+                    .transition(.opacity)
             }
+        }
+        .offset(x: dragX)
+        .gesture(
+            DragGesture(minimumDistance: 12)
+                .updating($dragX) { value, state, _ in
+                    state = value.translation.width // 跟手
+                }
+                .onEnded { value in
+                    // 右滑确认 / 左滑丢弃（PRD §9.2 冻结交互）
+                    if value.translation.width > 60 {
+                        Haptics.light()
+                        onConfirm()
+                    } else if value.translation.width < -60 {
+                        Haptics.warning()
+                        onDiscard()
+                    } else {
+                        Haptics.selection()
+                    }
+                }
         )
     }
 
@@ -198,11 +269,19 @@ public struct RecordInputView: View {
         self.onSubmit = onSubmit
     }
 
+    @FocusState private var inputFocused: Bool
+
     public var body: some View {
         VStack(spacing: YZSpacing.medium) {
             TextField("说一句，记笔账（例：咖啡 35）", text: $input, axis: .vertical)
                 .textFieldStyle(.roundedBorder)
+                .focused($inputFocused)
+                .submitLabel(.done)
                 .onSubmit(submit)
+                .onChange(of: session.phase) { _, newValue in
+                    // 入账成功 → 自动回到输入框，支撑连续记账（<10s/笔的体感关键）
+                    if newValue == .recorded { inputFocused = true }
+                }
 
             HStack {
                 Spacer()
@@ -227,6 +306,7 @@ public struct RecordInputView: View {
     /// 长按说话 / 松手解析（PRD §9.2 冻结交互）；识别失败回落文本输入。
     private var micButton: some View {
         Button {
+            Haptics.light() // 触觉绑定在动作上，不在渲染路径
             // 点按行为（无长按手势的辅助按钮）：开始/结束一轮
             Task {
                 if case .listening = speech.state {
@@ -239,6 +319,19 @@ public struct RecordInputView: View {
         } label: {
             Image(systemName: speech.isSupported ? "mic.circle.fill" : "mic.slash.circle")
                 .font(.title)
+                .symbolEffect(
+                    .pulse.byLayer,
+                    options: .repeating,
+                    isActive: {
+                        if case .listening = speech.state { return true }
+                        return false
+                    }()
+                )
+                .foregroundStyle({
+                    if case .listening = speech.state { return AnyShapeStyle(.red) }
+                    if case .denied = speech.state { return AnyShapeStyle(.secondary) }
+                    return AnyShapeStyle(.tint)
+                }())
         }
         .simultaneousGesture(
             LongPressGesture(minimumDuration: 0.2).onEnded { _ in
@@ -267,9 +360,15 @@ public struct SafeToSpendCard: View {
             Text("可放心使用").font(YZTypography.caption).foregroundStyle(.secondary)
             switch state.safeToSpend {
             case .exact(let v):
-                Text(fmt(v)).font(YZTypography.amount).monospacedDigit()
+                Text(fmt(v))
+                    .font(YZTypography.amount)
+                    .monospacedDigit()
+                    .contentTransition(.numericText())
             case .approximate(let v):
-                Text("约 \(fmt(v))").font(YZTypography.amount).monospacedDigit()
+                Text("约 \(fmt(v))")
+                    .font(YZTypography.amount)
+                    .monospacedDigit()
+                    .contentTransition(.numericText())
             case .unavailable:
                 Text("暂无法可靠估算").font(YZTypography.title).foregroundStyle(.secondary)
             }
@@ -281,6 +380,7 @@ public struct SafeToSpendCard: View {
         .padding(YZSpacing.large)
         .background(.background.secondary, in: RoundedRectangle(cornerRadius: YZRadius.card))
         .padding(.horizontal, YZSpacing.large)
+        .animation(.snappy, value: state.ledgerVersion)
     }
 
     private func fmt(_ v: Int64) -> String {
@@ -303,8 +403,8 @@ public enum YZRadius {
 public enum YZTypography {
     public static let title: Font = .title3.weight(.semibold)
     public static let caption: Font = .caption
-    /// 金融数字专用（防换行抖动 + 对齐）
-    public static let amount: Font = .system(size: 34, weight: .semibold, design: .rounded)
+    /// 金融数字专用：语义字号（随 Dynamic Type 缩放）+ 圆体（金融感）+ 等宽数字由调用处修饰
+    public static let amount: Font = .system(.largeTitle, design: .rounded).weight(.semibold)
 }
 
 /// iOS 小数键盘；macOS 无此修饰符（跨平台编译）。

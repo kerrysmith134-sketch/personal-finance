@@ -537,6 +537,22 @@ struct RootView: View {
                 VStack(alignment: .leading, spacing: YZSpacing.large) {
                     if let answer = model.lastAnswer {
                         answerCard(answer).padding(.horizontal, YZSpacing.large)
+                    } else {
+                        ContentUnavailableView {
+                            Label("问我关于你的钱", systemImage: "bubble.left.and.text.bubble.right")
+                        } description: {
+                            Text("所有回答都基于你自己的账本，附计算口径")
+                        } actions: {
+                            VStack(spacing: 8) {
+                                ForEach(["这个月为什么花这么多？", "这个月花了多少？", "结余多少？"], id: \.self) { sample in
+                                    Button(sample) {
+                                        model.askInput = sample
+                                        Task { await model.ask() }
+                                    }
+                                    .buttonStyle(.bordered)
+                                }
+                            }
+                        }
                     }
                 }
                 .padding(.vertical, YZSpacing.large)

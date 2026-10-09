@@ -28,6 +28,9 @@ targets:
         SWIFT_VERSION: "6.0"
         SWIFT_STRICT_CONCURRENCY: complete
         GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: 语帐
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: "用于把你说的一句话转成文字记账，音频不会上传"
         INFOPLIST_KEY_NSMicrophoneUsageDescription: "用于语音记账，录音仅在设备端识别"
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES

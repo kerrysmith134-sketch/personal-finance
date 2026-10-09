@@ -24,8 +24,10 @@ struct OnboardingView: View {
             Spacer()
             Button(page < 2 ? "继续" : "开始记账") {
                 if page < 2 {
+                    Haptics.selection()
                     withAnimation { page += 1 }
                 } else {
+                    Haptics.success()
                     model.completeOnboarding()
                 }
             }
@@ -41,6 +43,7 @@ struct OnboardingView: View {
             Image(systemName: "waveform.circle.fill")
                 .font(.system(size: 72))
                 .foregroundStyle(.tint)
+                .symbolEffect(.bounce, options: .repeat(2))
             Text("语帐").font(.largeTitle.bold())
             Text("说一句话，账就记好了")
                 .font(.title3)

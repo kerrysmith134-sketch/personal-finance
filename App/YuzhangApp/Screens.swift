@@ -1,5 +1,6 @@
 import SwiftUI
 import Charts
+import UIKit
 import UserNotifications
 import YuzhangShared
 import YuzhangDomain
@@ -78,14 +79,32 @@ struct LedgerScreen: View {
                     }
                 }
 
-                Section("全部交易（点击编辑）") {
-                    ForEach(model.transactions.reversed(), id: \.id) { tx in
-                        Button {
-                            model.detailTransaction = tx
-                        } label: {
-                            transactionRow(tx)
+                if model.transactions.isEmpty {
+                    Section {
+                        ContentUnavailableView {
+                            Label("还没有账目", systemImage: "tray")
+                        } description: {
+                            Text("回首页说一句「咖啡 35」，3 秒记好第一笔")
                         }
-                        .buttonStyle(.plain)
+                    }
+                } else {
+                    Section("全部交易（点击编辑）") {
+                        ForEach(model.transactions.reversed(), id: \.id) { tx in
+                            Button {
+                                model.detailTransaction = tx
+                            } label: {
+                                transactionRow(tx)
+                            }
+                            .buttonStyle(.plain)
+                            .contextMenu {
+                                Button {
+                                    UIPasteboard.general.string = String(format: "%.2f", Double(tx.amount.minorUnits) / 100)
+                                    Haptics.selection()
+                                } label: {
+                                    Label("复制金额", systemImage: "doc.on.doc")
+                                }
+                            }
+                        }
                     }
                 }
             }
