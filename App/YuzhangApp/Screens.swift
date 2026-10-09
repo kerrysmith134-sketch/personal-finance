@@ -40,15 +40,45 @@ struct LedgerScreen: View {
                 }
 
                 if !model.transactions.isEmpty {
-                    Section("近 7 天支出趋势") {
-                        Chart(model.last7DayExpenses(), id: \.day) { point in
+                    let week = model.last7DayExpenses()
+                    let peak = week.map(\.yuan).max() ?? 0
+                    Section("近 7 天支出") {
+                        Chart(week, id: \.day) { point in
                             BarMark(
                                 x: .value("日", point.day, unit: .day),
-                                y: .value("支出", point.yuan)
+                                y: .value("支出", point.yuan),
+                                width: .fixed(18)
                             )
-                            .foregroundStyle(.tint)
+                            .foregroundStyle(barStyle(point.yuan, peak: peak))
+                            .cornerRadius(5)
+                            .annotation(position: .top, spacing: 4) {
+                                if peak > 0, point.yuan == peak {
+                                    Text(String(format: "%.0f", point.yuan))
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
                         }
-                        .frame(height: 120)
+                        .chartXAxis {
+                            AxisMarks(values: .stride(by: .day, count: 2)) { value in
+                                AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [3, 3]))
+                                    .foregroundStyle(.quaternary)
+                                AxisValueLabel {
+                                    if let date = value.as(Date.self) {
+                                        // 中文数字日期，避免英文月份（10/5）
+                                        Text("\(Calendar.current.component(.month, from: date))/\(Calendar.current.component(.day, from: date))")
+                                    }
+                                }
+                            }
+                        }
+                        .chartYAxis {
+                            AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { _ in
+                                AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
+                                    .foregroundStyle(.quaternary)
+                                AxisValueLabel()
+                            }
+                        }
+                        .frame(height: 132)
                     }
                 }
 
@@ -57,7 +87,8 @@ struct LedgerScreen: View {
                         Button {
                             Task { await model.loadEvidence(categoryName: slice.name) }
                         } label: {
-                            HStack {
+                            HStack(spacing: 12) {
+                                CategoryBadge(name: slice.name)
                                 Text(slice.name)
                                 Spacer()
                                 Text(String(format: "¥%.2f", slice.yuan)).monospacedDigit()
@@ -70,7 +101,12 @@ struct LedgerScreen: View {
 
                 Section("账户余额") {
                     ForEach(model.accountBalances(), id: \.name) { account in
-                        HStack {
+                        HStack(spacing: 12) {
+                            Image(systemName: "creditcard.fill")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .frame(width: 34, height: 34)
+                                .background(Color.indigo.gradient, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                             Text(account.name)
                             Spacer()
                             Text(String(format: "¥%.2f", account.yuan))
@@ -120,6 +156,15 @@ struct LedgerScreen: View {
         }
     }
 
+    /// 支出强度热力：低=灰青 → 中=主青 → 高=琥珀（一眼看出"哪天花得多"）
+    private func barStyle(_ value: Double, peak: Double) -> AnyShapeStyle {
+        guard peak > 0, value > 0 else { return AnyShapeStyle(Color.gray.opacity(0.25)) }
+        let ratio = value / peak
+        if ratio >= 0.67 { return AnyShapeStyle(Color.orange.gradient) }
+        if ratio >= 0.34 { return AnyShapeStyle(Color.teal.gradient) }
+        return AnyShapeStyle(Color.teal.opacity(0.45).gradient)
+    }
+
     private func summaryCell(_ label: String, _ minor: Int64, _ color: Color) -> some View {
         VStack(spacing: 2) {
             Text(label).font(.caption).foregroundStyle(.secondary)
@@ -133,7 +178,12 @@ struct LedgerScreen: View {
     private func transactionRow(_ tx: YuzhangDomain.Transaction) -> some View {
         let amountText = String(format: "%@¥%.2f", sign(tx.type), Double(tx.amount.minorUnits) / 100)
         let amountColor: Color = tx.type == .income ? .green : .primary
-        HStack {
+        HStack(spacing: 12) {
+            Image(systemName: typeSymbol(tx.type))
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 34, height: 34)
+                .background(typeTint(tx.type).gradient, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             VStack(alignment: .leading, spacing: 2) {
                 Text(typeLabel(tx.type)).font(.subheadline)
                 Text(DateFormatter.short.string(from: tx.occurredAt))
@@ -143,6 +193,24 @@ struct LedgerScreen: View {
             Text(amountText)
                 .monospacedDigit()
                 .foregroundStyle(amountColor)
+        }
+    }
+
+    private func typeSymbol(_ type: TransactionType) -> String {
+        switch type {
+        case .expense: return "arrow.up.right"
+        case .income: return "arrow.down.left"
+        case .transfer: return "arrow.left.arrow.right"
+        case .refund: return "arrow.uturn.left"
+        }
+    }
+
+    private func typeTint(_ type: TransactionType) -> Color {
+        switch type {
+        case .expense: return .teal
+        case .income: return .green
+        case .transfer: return .blue
+        case .refund: return .orange
         }
     }
 
@@ -173,7 +241,7 @@ struct MeScreen: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("账户") {
+                Section(header: Label("账户", systemImage: "creditcard")) {
                     ForEach(model.accounts, id: \.id) { account in
                         HStack {
                             Text(account.name)
@@ -204,7 +272,7 @@ struct MeScreen: View {
                     }
                 }
 
-                Section("分类") {
+                Section(header: Label("分类", systemImage: "tag")) {
                     ForEach(model.categories, id: \.id) { category in
                         Text(category.name)
                             .swipeActions(edge: .leading) {
@@ -223,7 +291,7 @@ struct MeScreen: View {
                     }
                 }
 
-                Section("数据") {
+                Section(header: Label("数据", systemImage: "square.and.arrow.up.on.square")) {
                     Button("导出 CSV") { showExportShare = true }
                     Button("JSON 备份") { Task { await model.exportBackup() } }
                     Button("导入支付宝/微信账单") { showBillImporter = true }
@@ -232,19 +300,19 @@ struct MeScreen: View {
                     }
                 }
 
-                Section("隐私") {
+                Section(header: Label("隐私", systemImage: "lock.shield")) {
                     LabeledContent("数据存储", value: "仅本机（SQLite）")
                     LabeledContent("追踪", value: "无")
                     LabeledContent("收集", value: "无")
                 }
 
-                Section("自主授权（Adaptive Autonomy）") {
+                Section(header: Label("自主授权", systemImage: "slider.horizontal.3")) {
                     ForEach(model.autonomySummary, id: \.0) { capability, level in
                         LabeledContent(capability, value: level)
                     }
                 }
 
-                Section("云端 AI（可选增强）") {
+                Section(header: Label("云端 AI（可选增强）", systemImage: "cloud")) {
                     Toggle("开启云端 AI", isOn: Binding(
                         get: { model.cloudAIEnabled },
                         set: { model.cloudAIEnabled = $0 }
@@ -273,7 +341,7 @@ struct MeScreen: View {
                     }
                 }
 
-                Section("AI 运行记录（审计链）") {
+                Section(header: Label("AI 运行记录（审计链）", systemImage: "cpu")) {
                     if model.recentAIRuns.isEmpty {
                         Text("暂无记录（本地规则引擎调用不产生云端审计）").font(.caption).foregroundStyle(.secondary)
                     }
@@ -291,7 +359,7 @@ struct MeScreen: View {
                     }
                 }
 
-                Section("关于") {
+                Section(header: Label("关于", systemImage: "info.circle")) {
                     LabeledContent("版本", value: "0.1.0 (架构冻结 v1.0)")
                     LabeledContent("Ledger 版本", value: "\(model.ledgerVersion)")
                 }

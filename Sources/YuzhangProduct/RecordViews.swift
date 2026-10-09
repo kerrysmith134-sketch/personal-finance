@@ -262,6 +262,7 @@ public struct RecordInputView: View {
     @Binding var session: RecordSession
     @State private var input: String = ""
     @State private var speech = SpeechInputService()
+    @FocusState private var inputFocused: Bool
     let onSubmit: (String) -> Void
 
     public init(session: Binding<RecordSession>, onSubmit: @escaping (String) -> Void) {
@@ -269,85 +270,87 @@ public struct RecordInputView: View {
         self.onSubmit = onSubmit
     }
 
-    @FocusState private var inputFocused: Bool
+    private var isListening: Bool {
+        if case .listening = speech.state { return true }
+        return false
+    }
+
+    private var transcript: String {
+        if case .listening(let text) = speech.state { return text }
+        return ""
+    }
 
     public var body: some View {
-        VStack(spacing: YZSpacing.medium) {
-            TextField("说一句，记笔账（例：咖啡 35）", text: $input, axis: .vertical)
-                .textFieldStyle(.roundedBorder)
-                .focused($inputFocused)
-                .submitLabel(.done)
-                .onSubmit(submit)
-                .onChange(of: session.phase) { _, newValue in
-                    // 入账成功 → 自动回到输入框，支撑连续记账（<10s/笔的体感关键）
-                    if newValue == .recorded { inputFocused = true }
-                }
-                .onAppear {
-                    // 冷启动零点击：首页出现即聚焦输入框（Time to First Record < 60s）
-                    if session.draft == nil { inputFocused = true }
-                }
+        // 一体化输入条（iOS 原生形态）：
+        // [🎙] 说话 ｜ [输入框（打字兜底，一等公民）] ｜ [➤ 有字才出现的发送]
+        // 提交方式：键盘回车 / 内嵌箭头；不再有独立的「解析」按钮。
+        HStack(spacing: 10) {
+            Button(action: toggleListening) {
+                Image(systemName: isListening ? "waveform" : "mic.fill")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 36, height: 36)
+                    .background(
+                        (isListening ? Color.red : Color.accentColor).gradient,
+                        in: Circle()
+                    )
+                    .symbolEffect(.variableColor.iterative, isActive: isListening)
+            }
+            .accessibilityLabel(isListening ? "停止聆听" : "按住说话")
 
-            HStack {
-                Spacer()
-                if session.phase == .drafting {
-                    ProgressView()
-                } else if case .listening(let transcript) = speech.state {
-                    Text(transcript.isEmpty ? "聆听中…" : transcript)
-                        .font(YZTypography.caption)
-                        .foregroundStyle(.secondary)
-                    micButton
-                } else {
-                    micButton
-                    Button("解析", action: submit)
-                        .buttonStyle(.borderedProminent)
-                        .disabled(input.trimmingCharacters(in: .whitespaces).isEmpty)
+            if isListening {
+                Text(transcript.isEmpty ? "聆听中…" : transcript)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                TextField("说一句，记笔账（例：咖啡 35）", text: $input)
+                    .focused($inputFocused)
+                    .submitLabel(.send)
+                    .onSubmit(submit)
+            }
+
+            if !isListening, !input.trimmingCharacters(in: .whitespaces).isEmpty {
+                Button(action: submit) {
+                    Image(systemName: "arrow.up.circle.fill")
+                        .font(.system(size: 28))
+                        .foregroundStyle(.tint)
                 }
+                .transition(.scale.combined(with: .opacity))
+                .accessibilityLabel("提交解析")
             }
         }
+        .padding(8)
+        .background(.background.secondary, in: Capsule())
+        .overlay(
+            Capsule().strokeBorder(isListening ? Color.red.opacity(0.45) : Color.clear, lineWidth: 1.5)
+        )
+        .animation(.snappy(duration: 0.22), value: isListening)
+        .animation(.snappy(duration: 0.22), value: input.isEmpty)
         .padding(.horizontal, YZSpacing.large)
     }
 
-    /// 长按说话 / 松手解析（PRD §9.2 冻结交互）；识别失败回落文本输入。
-    private var micButton: some View {
-        Button {
-            Haptics.light() // 触觉绑定在动作上，不在渲染路径
-            // 点按行为（无长按手势的辅助按钮）：开始/结束一轮
-            Task {
-                if case .listening = speech.state {
-                    let transcript = await speech.stop()
-                    if !transcript.isEmpty { input = transcript; submit() }
-                } else {
-                    await speech.start()
+    private func toggleListening() {
+        Haptics.light()
+        Task {
+            if isListening {
+                let spoken = await speech.stop()
+                if !spoken.isEmpty {
+                    input = spoken
+                    submit()
                 }
+            } else {
+                await speech.start()
             }
-        } label: {
-            Image(systemName: speech.isSupported ? "mic.circle.fill" : "mic.slash.circle")
-                .font(.title)
-                .symbolEffect(
-                    .pulse.byLayer,
-                    options: .repeating,
-                    isActive: {
-                        if case .listening = speech.state { return true }
-                        return false
-                    }()
-                )
-                .foregroundStyle({
-                    if case .listening = speech.state { return AnyShapeStyle(.red) }
-                    if case .denied = speech.state { return AnyShapeStyle(.secondary) }
-                    return AnyShapeStyle(.tint)
-                }())
         }
-        .simultaneousGesture(
-            LongPressGesture(minimumDuration: 0.2).onEnded { _ in
-                Task { await speech.start() }
-            }
-        )
     }
 
     private func submit() {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         input = ""
+        inputFocused = false
         onSubmit(text)
     }
 }

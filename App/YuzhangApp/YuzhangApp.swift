@@ -1,5 +1,8 @@
 import SwiftUI
 import os
+#if os(iOS)
+import UIKit
+#endif
 import YuzhangShared
 import YuzhangDomain
 import YuzhangFinance
@@ -473,6 +476,14 @@ final class AppModel {
 struct RootView: View {
     @Environment(AppModel.self) private var model
 
+    /// 符号可用性兜底：确保任何系统版本上 Tab 图标不空显。
+    static func tabSymbol(_ preferred: String, fallback: String) -> String {
+        #if os(iOS)
+        if UIImage(systemName: preferred) != nil { return preferred }
+        #endif
+        return fallback
+    }
+
     /// QA/演示：默认打开哪个 Tab（UserDefaults "yuzhang.debugTab"：home/ledger/ask/me）。
     private static var initialTab: Int {
         switch UserDefaults.standard.string(forKey: "yuzhang.debugTab") {
@@ -488,17 +499,21 @@ struct RootView: View {
         @Bindable var model = model
         return TabView(selection: $selectedTab) {
             homeTab
-                .tabItem { Label("首页", systemImage: "house") }
+                .tabItem { Label("首页", systemImage: Self.tabSymbol("house.fill", fallback: "house")) }
                 .tag(0)
             LedgerScreen()
-                .tabItem { Label("账本", systemImage: "list.bullet.rectangle") }
+                // 账本 = 小票（与 App 图标同源，品牌化识别）
+                .tabItem { Label("账本", systemImage: Self.tabSymbol("receipt.fill", fallback: "list.bullet.rectangle.fill")) }
                 .tag(1)
             askTab
-                .tabItem { Label("问语帐", systemImage: "bubble.left.and.text.bubble.right") }
+                .tabItem { Label("问语帐", systemImage: Self.tabSymbol("waveform.and.bubble.left.fill", fallback: Self.tabSymbol("questionmark.bubble.fill", fallback: "message.fill"))) }
                 .tag(2)
             MeScreen()
-                .tabItem { Label("我的", systemImage: "person") }
+                .tabItem { Label("我的", systemImage: Self.tabSymbol("person.crop.circle.fill", fallback: "person.fill")) }
                 .tag(3)
+        }
+        .onChange(of: selectedTab) { _, _ in
+            Haptics.selection() // 切换触觉（iOS 原生手感）
         }
         .sheet(isPresented: Binding(
             get: { !model.onboardingDone },
@@ -637,13 +652,17 @@ struct RootView: View {
             VStack(alignment: .leading, spacing: YZSpacing.small) {
                 Text("最近交易").font(YZTypography.caption).foregroundStyle(.secondary)
                 ForEach(model.transactions.suffix(8).reversed(), id: \.id) { tx in
-                    HStack {
-                        Text(Self.typeLabel(tx.type))
-                            .font(YZTypography.caption)
-                            .foregroundStyle(.secondary)
-                            .frame(width: 40, alignment: .leading)
-                        Text(DateFormatter.shortString(tx.occurredAt))
-                            .font(YZTypography.caption).foregroundStyle(.secondary)
+                    HStack(spacing: 10) {
+                        Image(systemName: Self.typeSymbol(tx.type))
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 26, height: 26)
+                            .background(Self.typeTint(tx.type).gradient, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(Self.typeLabel(tx.type)).font(YZTypography.caption)
+                            Text(DateFormatter.shortString(tx.occurredAt))
+                                .font(.caption2).foregroundStyle(.secondary)
+                        }
                         Spacer()
                         Text(String(format: "¥%.2f", Double(tx.amount.minorUnits) / 100))
                             .monospacedDigit()
@@ -655,6 +674,24 @@ struct RootView: View {
     }
 
     private func hideKeyboardIfPossible() {}
+
+    static func typeSymbol(_ type: TransactionType) -> String {
+        switch type {
+        case .expense: return "arrow.up.right"
+        case .income: return "arrow.down.left"
+        case .transfer: return "arrow.left.arrow.right"
+        case .refund: return "arrow.uturn.left"
+        }
+    }
+
+    static func typeTint(_ type: TransactionType) -> Color {
+        switch type {
+        case .expense: return .teal
+        case .income: return .green
+        case .transfer: return .blue
+        case .refund: return .orange
+        }
+    }
 
     static func typeLabel(_ type: TransactionType) -> String {
         switch type {
