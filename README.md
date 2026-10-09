@@ -64,6 +64,7 @@ swift build && swift test   # 内核与数据层（macOS 可跑）
 - [x] **Phase 5c** What-if/Scenario + Planning（Plan Drift 分级）+ IncomeModel + LifeEventDetector + AutonomyPolicy（自主阶梯）+ ProactiveEngine（注意力预算队列）+ CachedFXProvider（会话缓存）+ Siri 快捷指令（App Intents）
 - [x] **v1.1 升级 1** Apple Foundation Models 端侧 Provider（三层路由：规则→端侧→云端，免费/离线/私有）
 - [x] **v1.1 升级 2** 支付宝/微信账单导入适配器（GBK 解码 + 交易号幂等 + 状态过滤，Me 页入口）
+- [x] **v1.1 收尾** Me 页管理接线（分类删除归「其他」/账户设默认滑操作）+ AI 审计链查看 + StoreKit 2 订阅骨架（FeatureGate：核心记账永久免费）
 - [ ] **Phase 4c** TestFlight（需 Apple 开发者账号）
 - [ ] **Phase 5** Decision/Action/Chief-of-Staff v0 → 双区提审
 

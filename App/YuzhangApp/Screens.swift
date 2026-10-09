@@ -85,6 +85,14 @@ struct MeScreen: View {
                             Text(String(format: "¥%.2f", Double(account.initialBalanceMinor) / 100))
                                 .monospacedDigit().foregroundStyle(.secondary)
                         }
+                        .swipeActions(edge: .trailing) {
+                            if !account.isDefault {
+                                Button {
+                                    Task { await model.setDefaultAccount(account) }
+                                } label: { Label("设默认", systemImage: "star") }
+                                .tint(.yellow)
+                            }
+                        }
                     }
                     HStack {
                         TextField("新账户名称", text: $newAccountName)
@@ -101,6 +109,12 @@ struct MeScreen: View {
                 Section("分类") {
                     ForEach(model.categories, id: \.id) { category in
                         Text(category.name)
+                            .swipeActions(edge: .trailing) {
+                                // PRD §7.3：删除分类，交易归「其他」；「其他」本身由数据层保护
+                                Button(role: .destructive) {
+                                    Task { await model.deleteCategory(category) }
+                                } label: { Label("删除", systemImage: "trash") }
+                            }
                     }
                 }
 
@@ -125,12 +139,31 @@ struct MeScreen: View {
                     }
                 }
 
+                Section("AI 运行记录（审计链）") {
+                    if model.recentAIRuns.isEmpty {
+                        Text("暂无记录（本地规则引擎调用不产生云端审计）").font(.caption).foregroundStyle(.secondary)
+                    }
+                    ForEach(model.recentAIRuns, id: \.id) { run in
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack {
+                                Text(run.model).font(.caption)
+                                Spacer()
+                                Text(run.status.rawValue).font(.caption2)
+                                    .foregroundStyle(run.status == .completed ? .green : .orange)
+                            }
+                            Text(DateFormatter.short.string(from: run.startedAt))
+                                .font(.caption2).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+
                 Section("关于") {
                     LabeledContent("版本", value: "0.1.0 (架构冻结 v1.0)")
                     LabeledContent("Ledger 版本", value: "\(model.ledgerVersion)")
                 }
             }
             .navigationTitle("我的")
+            .task { await model.loadAIRuns() }
             .sheet(isPresented: $showExportShare) {
                 if let csv = model.csvExport {
                     ShareSheet(items: [csv])

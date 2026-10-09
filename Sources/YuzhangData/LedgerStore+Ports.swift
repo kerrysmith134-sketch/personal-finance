@@ -44,6 +44,29 @@ extension LedgerStore: GoalsPort {
 }
 
 extension LedgerStore: AIRunRecordingPort {
+    public func fetchRecentAIRuns(limit: Int) async throws -> [AIRun] {
+        try db.rows("SELECT * FROM ai_runs ORDER BY started_at DESC LIMIT ?",
+                    [.int(Int64(limit))]).compactMap { row in
+            guard let idText = row["id"]?.text, let id = UUID(uuidString: idText),
+                  let model = row["model"]?.text,
+                  let promptVersion = row["prompt_version"]?.text,
+                  let inputHash = row["input_hash"]?.text,
+                  let statusRaw = row["status"]?.text,
+                  let startedText = row["started_at"]?.text,
+                  let started = ISO8601.date(from: startedText) else { return nil }
+            return AIRun(
+                id: id, agent: row["agent"]?.text ?? "",
+                model: model, modelVersion: row["model_version"]?.text,
+                promptVersion: promptVersion, schemaVersion: row["schema_version"]?.text ?? "",
+                inputHash: inputHash, outputHash: row["output_hash"]?.text,
+                status: AIRun.Status(rawValue: statusRaw) ?? .failed,
+                error: row["error"]?.text,
+                startedAt: started,
+                completedAt: row["completed_at"]?.text.flatMap(ISO8601.date(from:))
+            )
+        }
+    }
+
     public func recordAIRun(_ run: AIRun) async throws {
         try db.run(
             "INSERT OR REPLACE INTO ai_runs (id,agent,model,model_version,prompt_version,schema_version,input_hash,output_hash,status,error,started_at,completed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",

@@ -44,6 +44,48 @@ final class AppModel {
     private(set) var ledgerVersion: Int64 = 0
     private(set) var csvExport: String?
     var importMessage: String?
+    private(set) var recentAIRuns: [AIRun] = []
+    /// Evidence 下钻：按分类名过滤的交易（Ask 页点击证据行触发）。
+    @MainActor
+    func deleteCategory(_ category: CategoryRecord) async {
+        guard let store else { return }
+        try? await store.deleteCategory(category.id)
+        await refresh()
+    }
+
+    @MainActor
+    func setDefaultAccount(_ account: Account) async {
+        guard let store else { return }
+        try? await store.setDefaultAccount(account.id)
+        await refresh()
+    }
+
+    @MainActor
+    func renameAccount(_ account: Account, to newName: String) async {
+        guard let store else { return }
+        try? await store.renameAccount(account.id, to: newName)
+        await refresh()
+    }
+
+    @MainActor
+    func loadAIRuns() async {
+        guard let store else { return }
+        recentAIRuns = (try? await store.fetchRecentAIRuns(limit: 10)) ?? []
+    }
+
+    /// 证据下钻：某分类本月交易。
+    @MainActor
+    func transactions(categoryName: String) async -> [YuzhangDomain.Transaction] {
+        guard let store else { return [] }
+        var result: [YuzhangDomain.Transaction] = []
+        for tx in transactions {
+            guard let cid = tx.categoryID else { continue }
+            if let name = try? await store.findCategoryName(cid), name == categoryName {
+                result.append(tx)
+            }
+        }
+        return result
+    }
     private(set) var autonomySummary: [(String, String)] = [
         ("分类", "自动"), ("提醒", "自动"), ("洞察", "自动"),
         ("记账确认", "需确认"), ("转账", "需确认"),
