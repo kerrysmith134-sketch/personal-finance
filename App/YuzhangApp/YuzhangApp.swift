@@ -796,6 +796,29 @@ final class AppModel {
         set { UserDefaults.standard.set(Int(newValue), forKey: "yuzhang.cashBufferMinor") }
     }
 
+    /// 从 JSON 备份恢复（换手机 / 重装）。返回可读的结果说明，不谎报"全部恢复"。
+    @MainActor
+    func restoreBackupFile(_ data: Data) async -> String {
+        guard let store else { return "存储未就绪" }
+        do {
+            let backup = try LedgerExporter.decodeBackup(data)
+            let report = try await store.restoreBackup(
+                accounts: backup.accounts, transactions: backup.transactions, events: backup.events
+            )
+            await refresh()
+            var message = "恢复完成：新增 \(report.insertedTotal) 条，已存在跳过 \(report.skippedTotal) 条"
+            if report.transactionsInserted + report.transactionsExisting != backup.transactions.count {
+                message += "；备份中共 \(backup.transactions.count) 笔交易"
+            }
+            if !report.inconsistencies.isEmpty {
+                message += "。有 \(report.inconsistencies.count) 处不一致已跳过：\(report.inconsistencies.first ?? "")"
+            }
+            return message
+        } catch {
+            return "恢复失败：\(error)"
+        }
+    }
+
     /// 退到后台时落盘：合并并截断 WAL。既缩短下次冷启动（免去重放整个 WAL），
     /// 也把强杀/崩溃后的恢复成本控制在小范围内。
     @MainActor

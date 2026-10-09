@@ -597,3 +597,148 @@ extension LedgerStore {
         return Double(good.count) / Double(resolved.count)
     }
 }
+
+// MARK: - 备份恢复（换手机 / 重装不丢数据）
+
+/// 恢复结果。诚实计数：新增 / 已存在 / 跳过，不谎报"全部恢复"。
+public struct RestoreReport: Hashable, Sendable {
+    public var accountsInserted = 0
+    public var accountsExisting = 0
+    public var transactionsInserted = 0
+    public var transactionsExisting = 0
+    public var eventsInserted = 0
+    public var eventsExisting = 0
+    /// 账本一致性问题（恢复后重放校验发现的不一致，按 ID 记录）。
+    public var inconsistencies: [String] = []
+
+    public var insertedTotal: Int { accountsInserted + transactionsInserted + eventsInserted }
+    public var skippedTotal: Int { accountsExisting + transactionsExisting + eventsExisting }
+}
+
+extension LedgerStore {
+    /// 从备份恢复：按主键「不存在才插入」（INSERT OR IGNORE），因此可重复执行、
+    /// 也可对已有数据的设备做增量补齐（换手机时把旧机备份导入新机）。
+    /// 不做覆盖：已存在的记录不被修改（账本真值不可被备份悄悄改写，INV-15/20）。
+    @discardableResult
+    public func restoreBackup(
+        accounts: [Account],
+        transactions: [Transaction],
+        events: [EconomicEvent]
+    ) async throws -> RestoreReport {
+        var report = RestoreReport()
+        try db.execute("BEGIN IMMEDIATE")
+        do {
+            for account in accounts {
+                let before = try db.rows("SELECT 1 FROM accounts WHERE id = ?", [.text(account.id.rawValue.uuidString)])
+                if before.isEmpty {
+                    try db.run(
+                        """
+                        INSERT INTO accounts (id,name,type,currency_code,initial_balance_minor,is_default,status,created_at,updated_at)
+                        VALUES (?,?,?,?,?,?,?,?,?)
+                        """,
+                        [
+                            .text(account.id.rawValue.uuidString), .text(account.name), .text(account.type.rawValue),
+                            .text(account.currency.rawValue), .int(account.initialBalanceMinor),
+                            .int(account.isDefault ? 1 : 0), .text(account.status.rawValue),
+                            .text(ISO8601.string(from: account.createdAt)), .text(ISO8601.string(from: account.updatedAt)),
+                        ]
+                    )
+                    report.accountsInserted += 1
+                } else {
+                    report.accountsExisting += 1
+                }
+            }
+            for t in transactions {
+                let before = try db.rows("SELECT 1 FROM transactions WHERE id = ?", [.text(t.id.rawValue.uuidString)])
+                if before.isEmpty {
+                    try Self.insertTransactionRow(db, t)
+                    report.transactionsInserted += 1
+                } else {
+                    report.transactionsExisting += 1
+                }
+            }
+            for event in events {
+                let before = try db.rows("SELECT 1 FROM economic_events WHERE id = ?", [.text(event.id.rawValue.uuidString)])
+                if before.isEmpty {
+                    // 单条失败（例如事件引用了本备份里没有的交易 → 外键拒绝）不阻断整次恢复：
+                    // 跳过并记录，其余可恢复的部分照常写入。宁可部分恢复 + 明确报告，
+                    // 也不要因为一条坏记录让用户「什么都恢复不了」。
+                    do {
+                        try Self.insertEventRow(db, event, createdAt: event.occurredAt)
+                        report.eventsInserted += 1
+                    } catch {
+                        report.inconsistencies.append(
+                            "事件 \(event.id.rawValue.uuidString) 无法恢复（\(error)）"
+                        )
+                    }
+                } else {
+                    report.eventsExisting += 1
+                }
+            }
+            try db.execute("COMMIT")
+        } catch {
+            try? db.execute("ROLLBACK")
+            throw error
+        }
+
+        // 恢复后自检：交易都有对应事件、事件效应都能落到已知账户（不一致只报告不隐藏）
+        let accountIDs = Set(accounts.map { $0.id.rawValue.uuidString })
+        let transactionIDs = Set(transactions.map { $0.id.rawValue.uuidString })
+        for event in events where !transactionIDs.contains(event.transactionID.rawValue.uuidString) {
+            report.inconsistencies.append("事件 \(event.id.rawValue.uuidString) 缺少对应交易")
+        }
+        for event in events {
+            for effect in event.effects where !accountIDs.contains(effect.accountID.rawValue.uuidString) {
+                report.inconsistencies.append("事件 \(event.id.rawValue.uuidString) 引用了备份中不存在的账户")
+            }
+        }
+        // 去重（同一事件可能因多个原因被记两次）
+        report.inconsistencies = Array(Set(report.inconsistencies)).sorted()
+        return report
+    }
+
+    /// 交易行插入（与 record() 的列一致，供恢复复用）。
+    static func insertTransactionRow(_ db: SQLiteDatabase, _ t: Transaction) throws {
+        try db.run(
+            """
+            INSERT INTO transactions
+            (id,account_id,destination_account_id,type,amount_minor,currency_code,occurred_at,
+             merchant_id,category_id,note,source,financial_status,workflow_status,created_at,updated_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """,
+            [
+                .text(t.id.rawValue.uuidString), .text(t.accountID.rawValue.uuidString),
+                t.destinationAccountID.map { .text($0.rawValue.uuidString) } ?? .null,
+                .text(t.type.rawValue), .int(t.amount.minorUnits), .text(t.amount.currency.rawValue),
+                .text(ISO8601.string(from: t.occurredAt)),
+                t.merchantID.map { .text($0.rawValue.uuidString) } ?? .null,
+                t.categoryID.map { .text($0.rawValue.uuidString) } ?? .null,
+                t.note.map { .text($0) } ?? .null,
+                .text(t.source.rawValue), .text(t.financialStatus.rawValue), .text(t.workflowStatus.rawValue),
+                .text(ISO8601.string(from: t.createdAt)), .text(ISO8601.string(from: t.updatedAt)),
+            ]
+        )
+    }
+
+    /// 经济事件 + 效应插入（供恢复复用）。
+    static func insertEventRow(_ db: SQLiteDatabase, _ event: EconomicEvent, createdAt: Date) throws {
+        try db.run(
+            "INSERT INTO economic_events (id,transaction_id,event_type,occurred_at,created_at) VALUES (?,?,?,?,?)",
+            [
+                .text(event.id.rawValue.uuidString), .text(event.transactionID.rawValue.uuidString),
+                .text(event.type.rawValue), .text(ISO8601.string(from: event.occurredAt)),
+                .text(ISO8601.string(from: createdAt)),
+            ]
+        )
+        for effect in event.effects {
+            try db.run(
+                "INSERT INTO economic_effects (id,event_id,account_id,effect_direction,amount_minor,currency_code) VALUES (?,?,?,?,?,?)",
+                [
+                    .text(effect.id.rawValue.uuidString), .text(event.id.rawValue.uuidString),
+                    .text(effect.accountID.rawValue.uuidString), .text(effect.direction.rawValue),
+                    .int(effect.amount.minorUnits), .text(effect.amount.currency.rawValue),
+                ]
+            )
+        }
+    }
+}

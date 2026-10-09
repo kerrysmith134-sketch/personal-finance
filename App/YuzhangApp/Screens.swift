@@ -510,6 +510,7 @@ struct MeScreen: View {
     @State private var newAccountName = ""
     @State private var showExportShare = false
     @State private var showBillImporter = false
+    @State private var showBackupImporter = false
     @State private var renameTarget: CategoryRecord?
     @State private var renameText = ""
     @State private var showBufferEditor = false
@@ -699,13 +700,26 @@ struct MeScreen: View {
                     }
                 }
 
-                Section(header: Label("数据", systemImage: "square.and.arrow.up.on.square")) {
+                Section(header: Label("数据与换机", systemImage: "square.and.arrow.up.on.square")) {
                     Button { showExportShare = true } label: { itemRow("导出 CSV", icon: "tablecells", tint: .teal) }
-                    Button { Task { await model.exportBackup() } } label: { itemRow("JSON 备份", icon: "shippingbox.fill", tint: .indigo) }
+                    Button { Task { await model.exportBackup() } } label: { itemRow("导出 JSON 备份", icon: "shippingbox.fill", tint: .indigo) }
+                    Button { showBackupImporter = true } label: { itemRow("从 JSON 备份恢复", icon: "arrow.counterclockwise.circle.fill", tint: .green) }
                     Button { showBillImporter = true } label: { itemRow("导入支付宝/微信账单", icon: "arrow.down.doc.fill", tint: .orange) }
+                    Text("换手机或重装前先导出备份；在新设备上选择「从 JSON 备份恢复」即可迁移。恢复只补齐缺失记录，不覆盖已有数据。")
+                        .font(.caption2).foregroundStyle(.tertiary)
                     if let message = model.importMessage {
                         Text(message).font(.caption).foregroundStyle(.secondary)
                     }
+                }
+
+                Section(header: Label("iCloud 同步", systemImage: "icloud")) {
+                    HStack {
+                        itemRow("同步状态", icon: "arrow.triangle.2.circlepath.icloud", tint: .blue)
+                        Spacer()
+                        Text("未启用").foregroundStyle(.secondary)
+                    }
+                    Text("自动多设备同步需要 iCloud 容器（需付费开发者账号）。当前请用上方 JSON 备份迁移；开启 iCloud 后历史数据会自动上传，无需重新记账。")
+                        .font(.caption2).foregroundStyle(.tertiary)
                 }
 
                 Section(header: Label("隐私", systemImage: "lock.shield")) {
@@ -812,6 +826,15 @@ struct MeScreen: View {
                     defer { if secured { url.stopAccessingSecurityScopedResource() } }
                     if let data = try? Data(contentsOf: url) {
                         Task { model.importMessage = await model.importBillFile(data) }
+                    }
+                }
+            }
+            .fileImporter(isPresented: $showBackupImporter, allowedContentTypes: [.json, .data]) { result in
+                if case let .success(url) = result {
+                    let secured = url.startAccessingSecurityScopedResource()
+                    defer { if secured { url.stopAccessingSecurityScopedResource() } }
+                    if let data = try? Data(contentsOf: url) {
+                        Task { model.importMessage = await model.restoreBackupFile(data) }
                     }
                 }
             }
