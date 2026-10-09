@@ -499,17 +499,17 @@ struct RootView: View {
         @Bindable var model = model
         return TabView(selection: $selectedTab) {
             homeTab
-                .tabItem { Label("首页", systemImage: Self.tabSymbol("house.fill", fallback: "house")) }
+                .tabItem { Label { Text("首页") } icon: { BrandTabIcon(kind: .home) } }
                 .tag(0)
             LedgerScreen()
-                // 账本 = 小票（与 App 图标同源，品牌化识别）
-                .tabItem { Label("账本", systemImage: Self.tabSymbol("receipt.fill", fallback: "list.bullet.rectangle.fill")) }
+                // 账本 = 手绘小票（与 App 图标同源，品牌化识别）
+                .tabItem { Label { Text("账本") } icon: { BrandTabIcon(kind: .ledger) } }
                 .tag(1)
             askTab
-                .tabItem { Label("问语帐", systemImage: Self.tabSymbol("waveform.and.bubble.left.fill", fallback: Self.tabSymbol("questionmark.bubble.fill", fallback: "message.fill"))) }
+                .tabItem { Label { Text("问语帐") } icon: { BrandTabIcon(kind: .ask) } }
                 .tag(2)
             MeScreen()
-                .tabItem { Label("我的", systemImage: Self.tabSymbol("person.crop.circle.fill", fallback: "person.fill")) }
+                .tabItem { Label { Text("我的") } icon: { BrandTabIcon(kind: .me) } }
                 .tag(3)
         }
         .onChange(of: selectedTab) { _, _ in
