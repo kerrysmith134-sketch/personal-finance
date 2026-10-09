@@ -32,6 +32,15 @@ final class AppModel {
     private var store: LedgerStore?
     private var api: FinancialAPI?
     private var pipeline: RecordPipeline?
+    private let clock = SystemClock()
+    private let timeZone = TimeZone.current
+
+    // 云端 AI 设置（「不冻结」层：Provider 可换；Key 存 UserDefaults 属骨架级，正式版迁移 Keychain）
+    var cloudAIEnabled: Bool = UserDefaults.standard.bool(forKey: "yuzhang.cloudAI.enabled")
+    var cloudAPIKey: String = UserDefaults.standard.string(forKey: "yuzhang.cloudAI.key") ?? ""
+    var cloudBaseURL: String = UserDefaults.standard.string(forKey: "yuzhang.cloudAI.baseURL") ?? "https://api.deepseek.com/v1"
+    var cloudModel: String = UserDefaults.standard.string(forKey: "yuzhang.cloudAI.model") ?? "deepseek-chat"
+
 
     var session = RecordSession()
     private(set) var homeState: HomeState?
@@ -151,8 +160,8 @@ final class AppModel {
                     name: "现金", type: .cash, currency: .cny, initialBalanceMinor: 0, isDefault: true
                 )
             }
-            let clock = SystemClock()
-            let timeZone = TimeZone.current
+            let clock = self.clock
+            let timeZone = self.timeZone
             let fx = CachedFXProvider()
             fx.setFetcher { from, to in
                 // frankfurter.app（欧洲央行免费汇率，无 Key）：/latest?from=JPY&to=CNY
@@ -171,11 +180,9 @@ final class AppModel {
                 clock: clock, timeZone: timeZone, fx: fx
             )
             self.pipeline = pipeline
-            // 云端 AI（用户开启后）：RecordingGateway 把每次调用落 ai_runs 审计链
-            let gateway: (any LLMGateway)? = nil // Provider 配置接入设置页后: RecordingLLMGateway(inner: OpenAICompatibleProvider(...), recorder: store)
             self.api = FinancialAPI(
                 pipeline: pipeline,
-                agent: TransactionAgent(gateway: gateway, onDeviceGateway: FoundationModelsProvider()),
+                agent: TransactionAgent(gateway: buildCloudGateway(), onDeviceGateway: FoundationModelsProvider()),
                 clock: clock, timeZone: timeZone
             )
             _ = UserNotificationReminderPort() // 提醒调度端口（ActionKernel 接线 Phase 5d）
@@ -183,6 +190,30 @@ final class AppModel {
         } catch {
             bootstrapError = String(describing: error)
         }
+    }
+
+    /// 云端 AI（用户开启后）：RecordingGateway 装饰器把每次调用落 ai_runs 审计链。
+    private func buildCloudGateway() -> (any LLMGateway)? {
+        guard cloudAIEnabled, !cloudAPIKey.isEmpty, let url = URL(string: cloudBaseURL), let store else { return nil }
+        let provider = OpenAICompatibleProvider(config: OpenAICompatibleConfig(
+            baseURL: url, apiKey: cloudAPIKey, model: cloudModel
+        ))
+        return RecordingLLMGateway(inner: provider, recorder: store)
+    }
+
+    /// 保存云端 AI 设置并热重建 agent（无需重启）。
+    @MainActor
+    func saveCloudSettings() async {
+        UserDefaults.standard.set(cloudAIEnabled, forKey: "yuzhang.cloudAI.enabled")
+        UserDefaults.standard.set(cloudAPIKey, forKey: "yuzhang.cloudAI.key")
+        UserDefaults.standard.set(cloudBaseURL, forKey: "yuzhang.cloudAI.baseURL")
+        UserDefaults.standard.set(cloudModel, forKey: "yuzhang.cloudAI.model")
+        guard let pipeline else { return }
+        api = FinancialAPI(
+            pipeline: pipeline,
+            agent: TransactionAgent(gateway: buildCloudGateway(), onDeviceGateway: FoundationModelsProvider()),
+            clock: clock, timeZone: timeZone
+        )
     }
 
     @MainActor
@@ -193,10 +224,103 @@ final class AppModel {
         categories = (try? await store.fetchCategories()) ?? []
         let version = (try? await store.currentLedgerVersion()) ?? 0
         ledgerVersion = version
+        cachedEvents = (try? await store.fetchEvents()) ?? []
         homeState = api.homeState(
             accounts: accounts, transactions: transactions,
             ledgerVersion: version, constitutionMinimumBufferMinor: nil
         )
+        await maybeNotifyPrimaryInsight()
+    }
+
+    /// 主动通知（Sprint 91 冻结门槛：仅 Primary 级洞察、每天最多 1 条、需用户已授权通知）。
+    @MainActor
+    private func maybeNotifyPrimaryInsight() async {
+        guard weeklyPushEnabled, accounts.isEmpty == false else { return }
+        let key = "yuzhang.lastNotify.day"
+        let today = Int(Date().timeIntervalSince1970 / 86_400)
+        guard UserDefaults.standard.integer(forKey: key) != today else { return }
+
+        let recurring = RecurringEngine.detect(transactions: transactions, categories: categories, currency: .cny, reference: Date())
+        let goals = (try? await store?.fetchGoals()) ?? []
+        let brief = BriefEngine.brief(
+            transactions: transactions, goals: goals, recurring: recurring,
+            current: DateInterval(start: calendar.date(from: calendar.dateComponents([.year, .month], from: Date())) ?? Date(), duration: Date().timeIntervalSince(calendar.date(from: calendar.dateComponents([.year, .month], from: Date())) ?? Date())),
+            baseline: DateInterval(start: calendar.date(byAdding: .month, value: -1, to: calendar.date(from: calendar.dateComponents([.year, .month], from: Date())) ?? Date()) ?? Date(), duration: 30 * 86_400),
+            currency: .cny, timeZone: timeZone, reference: Date()
+        )
+        guard let primary = brief.items.first(where: { $0.tier == .primary }) else { return }
+        let port = UserNotificationReminderPort()
+        if (try? await port.schedule(title: primary.headline, at: Date().addingTimeInterval(60))) != nil {
+            UserDefaults.standard.set(today, forKey: key)
+        }
+    }
+
+    /// 报表周期（PRD §9.4：周/月/年/自定义 → v1.2 三档）。
+    enum ReportPeriod: String, CaseIterable {
+        case month = "本月"
+        case last30 = "近 30 天"
+        case year = "今年"
+
+        var interval: DateInterval {
+            let cal = Calendar.current
+            let now = Date()
+            switch self {
+            case .month:
+                let start = cal.date(from: cal.dateComponents([.year, .month], from: now))!
+                return DateInterval(start: start, duration: now.timeIntervalSince(start))
+            case .last30:
+                return DateInterval(start: now.addingTimeInterval(-30 * 86_400), duration: 30 * 86_400)
+            case .year:
+                let start = cal.date(from: cal.dateComponents([.year], from: now))!
+                return DateInterval(start: start, duration: now.timeIntervalSince(start))
+            }
+        }
+    }
+
+    /// 周期现金流（收入/支出/结余分开统计，PRD §9.4）。
+    @MainActor
+    func cashflow(for period: ReportPeriod) -> CashflowSummary {
+        CashflowEngine.cashflow(transactions: transactions, period: period.interval, currency: .cny)
+    }
+
+    /// 周期分类分布（下钻用，金额降序）。
+    @MainActor
+    func distribution(for period: ReportPeriod) -> [(name: String, yuan: Double)] {
+        SpendingEngine.byCategory(
+            transactions: transactions, categories: categories,
+            period: period.interval, currency: .cny
+        ).prefix(8).map { ($0.categoryName, Double($0.totalMinor) / 100) }
+    }
+
+    /// 近 7 天每日支出（趋势图）。
+    @MainActor
+    func last7DayExpenses() -> [(day: Date, yuan: Double)] {
+        let cal = calendar
+        let today = cal.startOfDay(for: Date())
+        return (0..<7).reversed().map { offset in
+            let dayStart = cal.date(byAdding: .day, value: -offset, to: today)!
+            let interval = DateInterval(start: dayStart, duration: 86_400)
+            let total = transactions.reduce(Int64(0)) { sum, t in
+                guard t.type == .expense, t.financialStatus == .active,
+                      interval.contains(t.occurredAt) else { return sum }
+                return sum + t.amount.minorUnits
+            }
+            return (dayStart, Double(total) / 100)
+        }
+    }
+
+    private(set) var cachedEvents: [EconomicEvent] = []
+
+    /// 账户余额分布（Ledger 重放派生，刷新时缓存）。
+    @MainActor
+    func accountBalances() -> [(name: String, yuan: Double)] {
+        guard let state = try? FinancialStateEngine.replay(accounts: accounts, events: cachedEvents, ledgerVersion: ledgerVersion) else {
+            return []
+        }
+        return accounts.compactMap { account in
+            guard let balance = state.balance(of: account.id) else { return nil }
+            return (account.name, Double(balance.minorUnits) / 100)
+        }
     }
 
     /// Ledger Tab：本月分类分布（金额降序前 8）。

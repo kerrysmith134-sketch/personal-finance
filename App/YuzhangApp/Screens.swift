@@ -1,4 +1,5 @@
 import SwiftUI
+import Charts
 import UserNotifications
 import YuzhangShared
 import YuzhangDomain
@@ -13,23 +14,70 @@ import YuzhangProduct
 
 struct LedgerScreen: View {
     @Environment(AppModel.self) private var model
+    @State private var period: AppModel.ReportPeriod = .month
 
     var body: some View {
-        @Bindable var model = model
         NavigationStack {
             List {
+                Section {
+                    Picker("周期", selection: $period) {
+                        ForEach(AppModel.ReportPeriod.allCases, id: \.self) { p in
+                            Text(p.rawValue).tag(p)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+
+                    let flow = model.cashflow(for: period)
+                    HStack {
+                        summaryCell("收入", flow.incomeMinor, .green)
+                        Divider()
+                        summaryCell("支出", flow.expenseMinor, .primary)
+                        Divider()
+                        summaryCell("结余", flow.netMinor, flow.netMinor >= 0 ? .green : .red)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+
                 if !model.transactions.isEmpty {
-                    Section("近 30 天分类分布") {
-                        ForEach(model.categoryDistribution.prefix(5), id: \.name) { slice in
+                    Section("近 7 天支出趋势") {
+                        Chart(model.last7DayExpenses(), id: \.day) { point in
+                            BarMark(
+                                x: .value("日", point.day, unit: .day),
+                                y: .value("支出", point.yuan)
+                            )
+                            .foregroundStyle(.tint)
+                        }
+                        .frame(height: 120)
+                    }
+                }
+
+                Section("分类（点击看明细）") {
+                    ForEach(model.distribution(for: period), id: \.name) { slice in
+                        Button {
+                            Task { await model.loadEvidence(categoryName: slice.name) }
+                        } label: {
                             HStack {
                                 Text(slice.name)
                                 Spacer()
-                                Text(String(format: "¥%.2f", slice.yuan))
-                                    .monospacedDigit()
+                                Text(String(format: "¥%.2f", slice.yuan)).monospacedDigit()
+                                Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
                             }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                Section("账户余额") {
+                    ForEach(model.accountBalances(), id: \.name) { account in
+                        HStack {
+                            Text(account.name)
+                            Spacer()
+                            Text(String(format: "¥%.2f", account.yuan))
+                                .monospacedDigit().foregroundStyle(.secondary)
                         }
                     }
                 }
+
                 Section("全部交易") {
                     ForEach(model.transactions.reversed(), id: \.id) { tx in
                         HStack {
@@ -49,6 +97,15 @@ struct LedgerScreen: View {
             .navigationTitle("账本")
             .refreshable { await model.refresh() }
         }
+    }
+
+    private func summaryCell(_ label: String, _ minor: Int64, _ color: Color) -> some View {
+        VStack(spacing: 2) {
+            Text(label).font(.caption).foregroundStyle(.secondary)
+            Text(String(format: "¥%.0f", Double(minor) / 100))
+                .font(.headline).monospacedDigit().foregroundStyle(color)
+        }
+        .frame(maxWidth: .infinity)
     }
 
     private func typeLabel(_ type: TransactionType) -> String {
@@ -145,6 +202,35 @@ struct MeScreen: View {
                 Section("自主授权（Adaptive Autonomy）") {
                     ForEach(model.autonomySummary, id: \.0) { capability, level in
                         LabeledContent(capability, value: level)
+                    }
+                }
+
+                Section("云端 AI（可选增强）") {
+                    Toggle("开启云端 AI", isOn: Binding(
+                        get: { model.cloudAIEnabled },
+                        set: { model.cloudAIEnabled = $0 }
+                    ))
+                    if model.cloudAIEnabled {
+                        TextField("API 地址", text: Binding(
+                            get: { model.cloudBaseURL },
+                            set: { model.cloudBaseURL = $0 }
+                        ))
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        TextField("模型名", text: Binding(
+                            get: { model.cloudModel },
+                            set: { model.cloudModel = $0 }
+                        ))
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        SecureField("API Key", text: Binding(
+                            get: { model.cloudAPIKey },
+                            set: { model.cloudAPIKey = $0 }
+                        ))
+                        Button("保存并生效") { Task { await model.saveCloudSettings() } }
+                    } else {
+                        Text("默认：本地规则 + 端侧 AI（免费/离线/私有）。云端仅在低置信度时补充。")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                 }
 
