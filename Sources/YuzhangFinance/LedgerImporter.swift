@@ -212,7 +212,7 @@ public enum CSVImporter {
                 case ",": endField()
                 // CR+LF 在 Swift 中是单个字素簇（grapheme cluster），必须显式匹配（R6 TDD 发现）
                 case "\r\n": endRecord()
-                case "\r": break
+                case "\r": endRecord() // 孤立 \r（旧 Mac 行尾）也成行（TDD 战役三 R4 发现）
                 case "\n": endRecord()
                 default: field.append(c)
                 }

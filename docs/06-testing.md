@@ -113,3 +113,23 @@ L1 Unit  L2 Property  L3 Golden  L4 Integration  L5 End-to-End
 | R10 | 全量回归 | **修挂死级 bug**：expandChineseNumerals 中 Substring 索引与 input 索引混用，游标不推进 → 无限循环+内存膨胀（30 分钟挂死）。重写为 UTF-16 偏移单调推进 |
 
 **战役二战果**：5 个真 bug（含 1 个挂死级），新增 12+9 个用例，全量 177 个测试零失败。
+
+## 9. TDD 战役三（2026-10-09，14 轮）
+
+| 轮次 | 探测面 | 结果 |
+|---|---|---|
+| R1 | Product 层 RecordSession 状态机 | ✅ |
+| R2 | 卡片编辑链路（改分类/账户 → Ledger + 学习） | ✅ 编辑值完整流转 |
+| R3 | ReportPeriod 周期数学（移入 Product 包可测） | ✅ |
+| R4 | 旧 Mac 孤立 \r 行尾 | **修 1 bug**：\r 行尾不成行（CSV 整体解析失败） |
+| R5 | FX 天价汇率 | **修 1 bug**：Decimal → Int64 溢出 trap（补上界守卫） |
+| R6 | 解析边界（小额/日期数字/周几词/非数字伪金额） | ✅（周几词为已知缺口，v1.3） |
+| R7 | 外键完整性（不存在商户 ID） | ✅ FK 拒绝 + 零副作用 |
+| R8 | ActionKernel 幂等 + 过期截止计划 | ✅ |
+| R9 | 账单遗留行（零钱通/支付宝收入/BOM 无表头） | ✅ |
+| R10 | **时钟回拨（reference < createdAt）** | **修挂死级 1 bug**：`DateInterval(start:end:)` 在 end<start 直接 trap——GoalEngine 崩溃。加 max 防护 |
+| R11–R12 | 全量回归 | 发现 1 处性能余量不足 → **根因优化**：`fetchEvents` N+1 查询（10 万笔= 20 万次 SQL）改为 2 条批量查询 + 内存分组 |
+| R13–R14 | 全量回归 ×2 | ✅ 196 用例连续两轮零失败 |
+
+**战役三战果**：3 个真 bug（1 挂死级时钟回拨 trap、2 边界）+ 1 处性能根因优化（批量查询），196 个测试。
+**两轮战役累计**：修复 16 个真 bug，其中崩溃/挂死级 5 个。

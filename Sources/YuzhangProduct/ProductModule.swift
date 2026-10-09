@@ -18,3 +18,26 @@ public enum PerformanceBudget {
     public static let localParseMilliseconds: Int = 500
     public static let coldStartSeconds: TimeInterval = 60 - 53 // Time to Financial Value < 60s
 }
+
+
+/// 报表周期（PRD §9.4：周/月/年/自定义 → v1.2 三档）。表现层逻辑，随 UI 层走。
+public enum ReportPeriod: String, CaseIterable, Sendable {
+    case month = "本月"
+    case last30 = "近 30 天"
+    case year = "今年"
+
+    public var interval: DateInterval {
+        let cal = Calendar.current
+        let now = Date()
+        switch self {
+        case .month:
+            let start = cal.date(from: cal.dateComponents([.year, .month], from: now))!
+            return DateInterval(start: start, duration: now.timeIntervalSince(start))
+        case .last30:
+            return DateInterval(start: now.addingTimeInterval(-30 * 86_400), duration: 30 * 86_400)
+        case .year:
+            let start = cal.date(from: cal.dateComponents([.year], from: now))!
+            return DateInterval(start: start, duration: now.timeIntervalSince(start))
+        }
+    }
+}

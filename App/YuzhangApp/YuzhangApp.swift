@@ -266,28 +266,6 @@ final class AppModel {
         }
     }
 
-    /// 报表周期（PRD §9.4：周/月/年/自定义 → v1.2 三档）。
-    enum ReportPeriod: String, CaseIterable {
-        case month = "本月"
-        case last30 = "近 30 天"
-        case year = "今年"
-
-        var interval: DateInterval {
-            let cal = Calendar.current
-            let now = Date()
-            switch self {
-            case .month:
-                let start = cal.date(from: cal.dateComponents([.year, .month], from: now))!
-                return DateInterval(start: start, duration: now.timeIntervalSince(start))
-            case .last30:
-                return DateInterval(start: now.addingTimeInterval(-30 * 86_400), duration: 30 * 86_400)
-            case .year:
-                let start = cal.date(from: cal.dateComponents([.year], from: now))!
-                return DateInterval(start: start, duration: now.timeIntervalSince(start))
-            }
-        }
-    }
-
     /// 周期现金流（收入/支出/结余分开统计，PRD §9.4）。
     @MainActor
     func cashflow(for period: ReportPeriod) -> CashflowSummary {

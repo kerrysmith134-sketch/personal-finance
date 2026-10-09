@@ -160,8 +160,33 @@ public actor LedgerStore {
     }
 
     public func fetchEvents() async throws -> [EconomicEvent] {
+        // 批量读取（TDD 战役三：原 N+1 模式——每事件一次效应查询，10 万笔会变成 20 万次）。
+        // 两条查询 + 内存分组：重放路径从 O(n) 次查询降为 2 次。
         let eventRows = try db.rows("SELECT * FROM economic_events ORDER BY occurred_at, created_at")
+        let effectRows = try db.rows("SELECT * FROM economic_effects ORDER BY id")
+
+        var effectsByEvent: [String: [EconomicEffect]] = [:]
+        effectsByEvent.reserveCapacity(eventRows.count)
+        for effectRow in effectRows {
+            guard let effectIDText = effectRow["id"]?.text,
+                  let effectID = UUID(uuidString: effectIDText),
+                  let eventIDText = effectRow["event_id"]?.text,
+                  let accountText = effectRow["account_id"]?.text,
+                  let accountID = UUID(uuidString: accountText),
+                  let directionText = effectRow["effect_direction"]?.text,
+                  let direction = EffectDirection(rawValue: directionText),
+                  let amountMinor = effectRow["amount_minor"]?.int,
+                  let currencyText = effectRow["currency_code"]?.text else { continue }
+            effectsByEvent[eventIDText, default: []].append(EconomicEffect(
+                id: EconomicEffectID(effectID),
+                accountID: AccountID(accountID),
+                direction: direction,
+                amount: Money(unchecked: amountMinor, currency: CurrencyCode(unchecked: currencyText))
+            ))
+        }
+
         var events: [EconomicEvent] = []
+        events.reserveCapacity(eventRows.count)
         for row in eventRows {
             guard let eventIDText = row["id"]?.text,
                   let eventID = UUID(uuidString: eventIDText),
@@ -170,35 +195,13 @@ public actor LedgerStore {
                   let typeText = row["event_type"]?.text,
                   let occurredText = row["occurred_at"]?.text,
                   let occurred = ISO8601.date(from: occurredText) else { continue }
-            let effectRows = try db.rows(
-                "SELECT * FROM economic_effects WHERE event_id = ?",
-                [.text(eventIDText)]
-            )
-            let effects: [EconomicEffect] = effectRows.compactMap { effectRow in
-                guard let effectIDText = effectRow["id"]?.text,
-                      let effectID = UUID(uuidString: effectIDText),
-                      let accountText = effectRow["account_id"]?.text,
-                      let accountID = UUID(uuidString: accountText),
-                      let directionText = effectRow["effect_direction"]?.text,
-                      let direction = EffectDirection(rawValue: directionText),
-                      let amountMinor = effectRow["amount_minor"]?.int,
-                      let currencyText = effectRow["currency_code"]?.text else { return nil }
-                return EconomicEffect(
-                    id: EconomicEffectID(effectID),
-                    accountID: AccountID(accountID),
-                    direction: direction,
-                    amount: Money(unchecked: amountMinor, currency: CurrencyCode(unchecked: currencyText))
-                )
-            }
-            events.append(
-                EconomicEvent(
-                    id: EconomicEventID(eventID),
-                    transactionID: TransactionID(txID),
-                    type: EconomicEventType(rawValue: typeText) ?? .adjustment,
-                    effects: effects,
-                    occurredAt: occurred
-                )
-            )
+            events.append(EconomicEvent(
+                id: EconomicEventID(eventID),
+                transactionID: TransactionID(txID),
+                type: EconomicEventType(rawValue: typeText) ?? .adjustment,
+                effects: effectsByEvent[eventIDText] ?? [],
+                occurredAt: occurred
+            ))
         }
         return events
     }

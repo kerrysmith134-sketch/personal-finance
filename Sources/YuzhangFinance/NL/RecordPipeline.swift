@@ -209,6 +209,10 @@ public final class RecordPipeline: Sendable {
             throw RecordPipelineError.fxRateUnavailable(from: amount.currency, to: accountCurrency)
         }
         var converted = Decimal(amount.minorUnits) * rate
+        // 天价汇率/巨额金额防护：超出 Int64 拒绝而非 trap（TDD 战役三 R5）
+        guard converted <= Decimal(Int64.max), converted >= 0 else {
+            throw RecordPipelineError.fxRateUnavailable(from: amount.currency, to: accountCurrency)
+        }
         converted = NSDecimalNumber(decimal: converted).rounding(accordingToBehavior:
             NSDecimalNumberHandler(roundingMode: .plain, scale: 0, raiseOnExactness: false, raiseOnOverflow: false, raiseOnUnderflow: false, raiseOnDivideByZero: false)).decimalValue
         return try Money(minorUnits: NSDecimalNumber(decimal: converted).int64Value, currency: accountCurrency)

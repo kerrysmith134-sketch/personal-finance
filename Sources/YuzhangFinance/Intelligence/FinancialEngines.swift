@@ -312,7 +312,9 @@ public enum GoalEngine {
         transactions: [Transaction],
         reference: Date
     ) -> GoalProgress {
-        let interval = DateInterval(start: goal.createdAt, end: reference)
+        // 时钟回拨/未来创建时间防护（TDD 战役三 R10：DateInterval(start:end:) 在 end<start 时 trap）
+        let effectiveEnd = max(goal.createdAt, reference)
+        let interval = DateInterval(start: goal.createdAt, end: effectiveEnd)
         let flow = CashflowEngine.cashflow(transactions: transactions, period: interval, currency: goal.currency)
         let saved = max(0, flow.netMinor)
         let remaining = max(0, goal.targetMinor - saved)

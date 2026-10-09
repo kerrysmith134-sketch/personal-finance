@@ -15,14 +15,14 @@ import YuzhangProduct
 
 struct LedgerScreen: View {
     @Environment(AppModel.self) private var model
-    @State private var period: AppModel.ReportPeriod = .month
+    @State private var period: ReportPeriod = .month
 
     var body: some View {
         NavigationStack {
             List {
                 Section {
                     Picker("周期", selection: $period) {
-                        ForEach(AppModel.ReportPeriod.allCases, id: \.self) { p in
+                        ForEach(ReportPeriod.allCases, id: \.self) { p in
                             Text(p.rawValue).tag(p)
                         }
                     }
