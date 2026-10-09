@@ -45,6 +45,44 @@ final class AppModel {
     private(set) var csvExport: String?
     var importMessage: String?
     private(set) var recentAIRuns: [AIRun] = []
+    private(set) var onboardingDone: Bool = UserDefaults.standard.bool(forKey: "yuzhang.onboarding.done")
+    private(set) var weeklyPushEnabled: Bool = UserDefaults.standard.bool(forKey: "yuzhang.weeklyPush.enabled")
+    private(set) var evidenceTransactions: [YuzhangDomain.Transaction] = []
+    var evidenceTitle: String?
+
+    @MainActor
+    func completeOnboarding() {
+        UserDefaults.standard.set(true, forKey: "yuzhang.onboarding.done")
+        onboardingDone = true
+    }
+
+    /// 开启每周摘要推送（首次前弹权限；CocoaPods 无）。每周日 20:00。
+    @MainActor
+    func enableWeeklyPushFromOnboarding() async {
+        let port = UserNotificationReminderPort()
+        let nextSunday20 = Self.nextWeekday(1, hour: 20)
+        if (try? await port.schedule(title: "本周财务摘要：打开语帐看看这周的钱去了哪", at: nextSunday20)) != nil {
+            UserDefaults.standard.set(true, forKey: "yuzhang.weeklyPush.enabled")
+            weeklyPushEnabled = true
+        }
+    }
+
+    static func nextWeekday(_ weekday: Int, hour: Int) -> Date {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = .current
+        var comps = DateComponents()
+        comps.weekday = weekday
+        comps.hour = hour
+        comps.minute = 0
+        return cal.nextDate(after: Date(), matching: comps, matchingPolicy: .nextTime) ?? Date().addingTimeInterval(7 * 86_400)
+    }
+
+    /// Evidence 下钻：加载分类交易 + sheet 标题。
+    @MainActor
+    func loadEvidence(categoryName: String) async {
+        evidenceTitle = categoryName
+        evidenceTransactions = await transactions(categoryName: categoryName)
+    }
     /// Evidence 下钻：按分类名过滤的交易（Ask 页点击证据行触发）。
     @MainActor
     func deleteCategory(_ category: CategoryRecord) async {
@@ -57,6 +95,13 @@ final class AppModel {
     func setDefaultAccount(_ account: Account) async {
         guard let store else { return }
         try? await store.setDefaultAccount(account.id)
+        await refresh()
+    }
+
+    @MainActor
+    func renameCategory(_ category: CategoryRecord, to newName: String) async {
+        guard let store else { return }
+        try? await store.renameCategory(category.id, to: newName)
         await refresh()
     }
 
@@ -290,6 +335,20 @@ struct RootView: View {
             MeScreen()
                 .tabItem { Label("我的", systemImage: "person") }
         }
+        .sheet(isPresented: Binding(
+            get: { !model.onboardingDone },
+            set: { _ in }
+        )) {
+            OnboardingView()
+                .environment(model)
+                .interactiveDismissDisabled()
+        }
+        .sheet(item: Binding(
+            get: { model.evidenceTitle.map(EvidenceTitle.init) },
+            set: { if $0 == nil { model.evidenceTitle = nil } }
+        )) { title in
+            EvidenceSheet(title: title.value, transactions: model.evidenceTransactions)
+        }
     }
 
     private var homeTab: some View {
@@ -363,7 +422,21 @@ struct RootView: View {
     private func answerCard(_ answer: FinancialAnswer) -> some View {
         VStack(alignment: .leading, spacing: YZSpacing.small) {
             Text(answer.headline).font(YZTypography.title)
-            ForEach(answer.evidence, id: \.self) { Text("· \($0)").font(YZTypography.caption) }
+            ForEach(answer.evidence, id: \.self) { line in
+                // 证据下钻（INV-16）：点击查看该分类的交易明细
+                Button {
+                    if let name = Self.categoryName(fromEvidence: line) {
+                        Task { await model.loadEvidence(categoryName: name) }
+                    }
+                } label: {
+                    HStack {
+                        Text("· \(line)").font(YZTypography.caption)
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
+                    }
+                }
+                .buttonStyle(.plain)
+            }
             if !answer.caveats.isEmpty {
                 Text(answer.caveats.joined(separator: "；"))
                     .font(YZTypography.caption).foregroundStyle(.secondary)
@@ -396,6 +469,13 @@ struct RootView: View {
     }
 
     private func hideKeyboardIfPossible() {}
+
+    /// 「餐饮：+¥420，贡献 66%」→ 餐饮
+    static func categoryName(fromEvidence line: String) -> String? {
+        guard let colon = line.firstIndex(of: "：") ?? line.firstIndex(of: ":") else { return nil }
+        let name = String(line[line.startIndex..<colon]).trimmingCharacters(in: .whitespaces)
+        return name.isEmpty ? nil : name
+    }
 }
 
 extension DateFormatter {

@@ -72,6 +72,8 @@ struct MeScreen: View {
     @State private var newAccountName = ""
     @State private var showExportShare = false
     @State private var showBillImporter = false
+    @State private var renameTarget: CategoryRecord?
+    @State private var renameText = ""
 
     var body: some View {
         NavigationStack {
@@ -109,6 +111,13 @@ struct MeScreen: View {
                 Section("分类") {
                     ForEach(model.categories, id: \.id) { category in
                         Text(category.name)
+                            .swipeActions(edge: .leading) {
+                                Button {
+                                    renameTarget = category
+                                    renameText = category.name
+                                } label: { Label("重命名", systemImage: "pencil") }
+                                .tint(.blue)
+                            }
                             .swipeActions(edge: .trailing) {
                                 // PRD §7.3：删除分类，交易归「其他」；「其他」本身由数据层保护
                                 Button(role: .destructive) {
@@ -164,6 +173,19 @@ struct MeScreen: View {
             }
             .navigationTitle("我的")
             .task { await model.loadAIRuns() }
+            .alert("重命名分类", isPresented: Binding(
+                get: { renameTarget != nil },
+                set: { if !$0 { renameTarget = nil } }
+            )) {
+                TextField("新名称", text: $renameText)
+                Button("取消", role: .cancel) { renameTarget = nil }
+                Button("保存") {
+                    if let target = renameTarget, !renameText.trimmingCharacters(in: .whitespaces).isEmpty {
+                        Task { await model.renameCategory(target, to: renameText) }
+                    }
+                    renameTarget = nil
+                }
+            }
             .sheet(isPresented: $showExportShare) {
                 if let csv = model.csvExport {
                     ShareSheet(items: [csv])
@@ -205,5 +227,43 @@ struct UserNotificationReminderPort: ReminderSchedulingPort {
         let request = UNNotificationRequest(identifier: id, content: content, trigger: trigger)
         try await center.add(request)
         return id
+    }
+}
+
+
+// MARK: - Evidence 下钻（INV-16：每条结论可追溯到交易）
+
+struct EvidenceTitle: Identifiable {
+    let value: String
+    var id: String { value }
+}
+
+struct EvidenceSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let title: String
+    let transactions: [YuzhangDomain.Transaction]
+
+    var body: some View {
+        NavigationStack {
+            List {
+                ForEach(transactions, id: \.id) { tx in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(tx.note ?? tx.type.rawValue).font(.subheadline)
+                            Text(DateFormatter.short.string(from: tx.occurredAt))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Text(String(format: "¥%.2f", Double(tx.amount.minorUnits) / 100))
+                            .monospacedDigit()
+                    }
+                }
+                if transactions.isEmpty {
+                    Text("该分类本月暂无交易").foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("「\(title)」明细")
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+        }
     }
 }
