@@ -243,9 +243,14 @@ struct MeScreen: View {
             List {
                 Section(header: Label("账户", systemImage: "creditcard")) {
                     ForEach(model.accounts, id: \.id) { account in
-                        HStack {
+                        HStack(spacing: 12) {
+                            Image(systemName: "creditcard.fill")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .frame(width: 34, height: 34)
+                                .background(Color.indigo.gradient, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                             Text(account.name)
-                            if account.isDefault { Text("默认").font(.caption2).padding(3).background(.quaternary, in: Capsule()) }
+                            if account.isDefault { Text("默认").font(.caption2).padding(3).background(Color.accentColor.opacity(0.15), in: Capsule()).foregroundStyle(Color.accentColor) }
                             Spacer()
                             // 显示重放后的当前余额（与账本 Tab 一致）；账户管理场景看的就是「现在有多少钱」
                             Text(String(format: "¥%.2f", model.balanceYuan(for: account)))
@@ -274,7 +279,10 @@ struct MeScreen: View {
 
                 Section(header: Label("分类", systemImage: "tag")) {
                     ForEach(model.categories, id: \.id) { category in
-                        Text(category.name)
+                        HStack(spacing: 12) {
+                            CategoryBadge(name: category.name)
+                            Text(category.name)
+                        }
                             .swipeActions(edge: .leading) {
                                 Button {
                                     renameTarget = category
@@ -292,18 +300,18 @@ struct MeScreen: View {
                 }
 
                 Section(header: Label("数据", systemImage: "square.and.arrow.up.on.square")) {
-                    Button("导出 CSV") { showExportShare = true }
-                    Button("JSON 备份") { Task { await model.exportBackup() } }
-                    Button("导入支付宝/微信账单") { showBillImporter = true }
+                    Button { showExportShare = true } label: { itemRow("导出 CSV", icon: "tablecells", tint: .teal) }
+                    Button { Task { await model.exportBackup() } } label: { itemRow("JSON 备份", icon: "shippingbox.fill", tint: .indigo) }
+                    Button { showBillImporter = true } label: { itemRow("导入支付宝/微信账单", icon: "arrow.down.doc.fill", tint: .orange) }
                     if let message = model.importMessage {
                         Text(message).font(.caption).foregroundStyle(.secondary)
                     }
                 }
 
                 Section(header: Label("隐私", systemImage: "lock.shield")) {
-                    LabeledContent("数据存储", value: "仅本机（SQLite）")
-                    LabeledContent("追踪", value: "无")
-                    LabeledContent("收集", value: "无")
+                    HStack { itemRow("数据存储", icon: "internaldrive.fill", tint: .gray); Spacer(); Text("仅本机（SQLite）").foregroundStyle(.secondary) }
+                    HStack { itemRow("追踪", icon: "eye.slash.fill", tint: .gray); Spacer(); Text("无").foregroundStyle(.secondary) }
+                    HStack { itemRow("收集", icon: "hand.raised.fill", tint: .gray); Spacer(); Text("无").foregroundStyle(.secondary) }
                 }
 
                 Section(header: Label("自主授权", systemImage: "slider.horizontal.3")) {
@@ -428,6 +436,21 @@ struct UserNotificationReminderPort: ReminderSchedulingPort {
 
 
 // MARK: - Evidence 下钻（INV-16：每条结论可追溯到交易）
+
+extension MeScreen {
+    /// 行前彩色小图标（数据/隐私等设置行统一视觉）。
+    @ViewBuilder
+    func itemRow(_ title: String, icon: String, tint: Color) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 29, height: 29)
+                .background(tint.gradient, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            Text(title).foregroundStyle(.primary)
+        }
+    }
+}
 
 struct EvidenceTitle: Identifiable {
     let value: String

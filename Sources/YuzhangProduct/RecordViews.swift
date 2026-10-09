@@ -364,7 +364,13 @@ public struct SafeToSpendCard: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: YZSpacing.small) {
-            Text("可放心使用").font(YZTypography.caption).foregroundStyle(.secondary)
+            HStack {
+                Text("可放心使用").font(YZTypography.caption).foregroundStyle(.secondary)
+                Spacer()
+                Image(systemName: "waveform")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Color.accentColor.opacity(0.55))
+            }
             switch state.safeToSpend {
             case .exact(let v):
                 Text(fmt(v))
@@ -385,7 +391,17 @@ public struct SafeToSpendCard: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(YZSpacing.large)
-        .background(.background.secondary, in: RoundedRectangle(cornerRadius: YZRadius.card))
+        .background(
+            LinearGradient(
+                colors: [Color.accentColor.opacity(0.20), Color.accentColor.opacity(0.06)],
+                startPoint: .topLeading, endPoint: .bottomTrailing
+            ),
+            in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous)
+                .strokeBorder(Color.accentColor.opacity(0.15), lineWidth: 1)
+        )
         .padding(.horizontal, YZSpacing.large)
         .animation(.snappy, value: state.ledgerVersion)
     }

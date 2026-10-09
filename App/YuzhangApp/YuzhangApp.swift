@@ -584,21 +584,28 @@ struct RootView: View {
                     if let answer = model.lastAnswer {
                         answerCard(answer).padding(.horizontal, YZSpacing.large)
                     } else {
-                        ContentUnavailableView {
-                            Label("问我关于你的钱", systemImage: "bubble.left.and.text.bubble.right")
-                        } description: {
+                        VStack(spacing: 14) {
+                            Image("AppIconPreview")
+                                .resizable()
+                                .frame(width: 72, height: 72)
+                                .clipShape(RoundedRectangle(cornerRadius: 72 * 0.2237, style: .continuous))
+                                .shadow(color: .black.opacity(0.12), radius: 10, y: 4)
+                                .padding(.top, 32)
+                            Text("问我关于你的钱")
+                                .font(.title3.weight(.semibold))
                             Text("所有回答都基于你自己的账本，附计算口径")
-                        } actions: {
-                            VStack(spacing: 8) {
-                                ForEach(["这个月为什么花这么多？", "这个月花了多少？", "结余多少？"], id: \.self) { sample in
-                                    Button(sample) {
-                                        model.askInput = sample
-                                        Task { await model.ask() }
-                                    }
-                                    .buttonStyle(.bordered)
-                                }
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center)
+                            VStack(spacing: 10) {
+                                askSuggestion("这个月为什么花这么多？", icon: "chart.line.uptrend.xyaxis")
+                                askSuggestion("这个月花了多少？", icon: "yensign.circle")
+                                askSuggestion("结余多少？", icon: "banknote")
                             }
+                            .padding(.top, 10)
                         }
+                        .frame(maxWidth: .infinity)
+                        .padding(.horizontal, YZSpacing.large)
                     }
                 }
                 .padding(.vertical, YZSpacing.large)
@@ -616,6 +623,26 @@ struct RootView: View {
                 .background(.bar)
             }
         }
+    }
+
+    /// 品牌化建议问题胶囊（图标 + 文字，品牌色系）。
+    private func askSuggestion(_ text: String, icon: String) -> some View {
+        Button {
+            model.askInput = text
+            Task { await model.ask() }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: icon)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                Text(text).font(.subheadline.weight(.medium))
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 11)
+            .background(Color.accentColor.opacity(0.12), in: Capsule())
+            .overlay(Capsule().strokeBorder(Color.accentColor.opacity(0.18), lineWidth: 1))
+        }
+        .buttonStyle(.plain)
     }
 
     private func answerCard(_ answer: FinancialAnswer) -> some View {
