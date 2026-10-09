@@ -333,35 +333,106 @@ final class AppModel {
             }
         }
 
-        // 待关注队列（ProactiveEngine 的规则来源，逐条可解释）
-        var queue: [WorkItem] = []
+        // 待关注队列：Control Tower 仲裁（优先级 + 注意力预算 + 通知门槛），Silent 也留档
+        var candidates: [IntelligenceCandidate] = []
         for (goal, _) in goalProgress {
             if let plan = goalPlans[goal.id], plan.driftLevel == .severe || plan.driftLevel == .constraintBreach {
-                queue.append(WorkItem(
-                    id: "drift-\(goal.id)",
-                    icon: "flag.badge.ellipsis", tint: "red",
-                    title: "「\(goal.name)」计划偏离",
-                    detail: plan.driftDays.map { "按当前速度预计晚约 \($0) 天" } ?? "按当前速度将错过计划节点"
+                let isBreach = plan.driftLevel == .constraintBreach
+                candidates.append(IntelligenceCandidate(
+                    source: "planning", title: "「\(goal.name)」计划偏离",
+                    detail: plan.driftDays.map { "按当前速度预计晚约 \($0) 天" } ?? "按当前速度将错过计划节点",
+                    priority: isBreach ? .p0 : .p1,
+                    materiality: isBreach ? 0.9 : 0.65,
+                    interventionValue: 0.7, requiresAction: true, evidenceCount: 3,
+                    episodeKey: "plan-drift-\(goal.id.rawValue.uuidString)"
                 ))
             }
         }
         let lifeEvents = LifeEventDetector.detect(transactions: transactions, income: incomeModel, reference: Date(), currency: .cny, timeZone: timeZone)
         for event in lifeEvents where event.kind == .incomeGap {
-            queue.append(WorkItem(
-                id: "income-gap", icon: "exclamationmark.triangle.fill", tint: "orange",
-                title: "预期收入未到账", detail: event.headline
+            candidates.append(IntelligenceCandidate(
+                source: "lifeEvent", title: "预期收入未到账", detail: event.headline,
+                priority: .p1, materiality: 0.75, interventionValue: 0.6,
+                requiresAction: true, evidenceCount: 2, episodeKey: "income-gap"
             ))
         }
         for series in recurring where series.kind == .subscription {
             let days = Int(series.nextExpectedAt.timeIntervalSince(Date()) / 86_400)
             if days >= 0 && days <= 7 {
-                queue.append(WorkItem(
-                    id: "sub-\(series.merchantID)", icon: "repeat.circle.fill", tint: "indigo",
-                    title: "订阅即将扣费", detail: "约 \(YZMoney.format(minor: series.medianAmountMinor)) \(days == 0 ? "今天" : "\(days) 天后")扣费"
+                candidates.append(IntelligenceCandidate(
+                    source: "recurring", title: "订阅即将扣费",
+                    detail: "约 \(YZMoney.format(minor: series.medianAmountMinor)) \(days == 0 ? "今天" : "\(days) 天后")扣费",
+                    priority: .p2, materiality: 0.4, interventionValue: 0.5,
+                    requiresAction: false, evidenceCount: 3,
+                    episodeKey: "sub-\(series.merchantID.rawValue.uuidString)"
                 ))
             }
         }
-        workQueue = queue
+        // 流动性击穿（来自现金流时间轴）→ P0
+        if let timeline = cashTimeline, let breach = timeline.breachDate {
+            candidates.append(IntelligenceCandidate(
+                source: "cashFlowTimeline", title: "现金可能击穿安全底线",
+                detail: "预计 \(Self.shortLabel(breach)) 触底至 \(YZMoney.format(minor: timeline.minimum.balanceMinor))",
+                priority: .p0, materiality: 0.9, interventionValue: 0.8,
+                requiresAction: true, evidenceCount: 3, episodeKey: "buffer-breach"
+            ))
+        }
+        // 近期干预史：去重 + 结果回流的数据源
+        let pastInterventions = (try? await store.fetchInterventions(limit: 50)) ?? []
+        let history = pastInterventions.map { (episodeKey: $0.episodeKey, at: $0.createdAt) }
+        let tower = ControlTower.evaluate(
+            trigger: .appLaunch, candidates: candidates,
+            budget: AttentionBudget(
+                dailyLimit: PolicyRegistry.default.int(.attentionDailyBudget), highPriorityLimit: 2,
+                consumed: Self.consumedToday(history)
+            ),
+            notificationHistory: history,
+            notificationPolicy: NotificationPolicy.from(.default),
+            now: Date(), calendar: calendar
+        )
+        controlTower = tower
+
+        // 留档：判决 + 干预（同话题冷却期内不重复写，避免每次刷新堆积）
+        for (index, plan) in tower.plans.enumerated() {
+            let decision = tower.decisions.first { $0.candidateID == plan.candidate.id }
+            let seenRecently = history.contains {
+                $0.episodeKey == plan.candidate.episodeKey
+                    && Date().timeIntervalSince($0.at) < Double(PolicyRegistry.default.int(.notificationCooldownHours)) * 3_600
+            }
+            if let decision, !seenRecently {
+                try? await store.recordPriorityDecision(
+                    candidateID: plan.candidate.id, episodeKey: plan.candidate.episodeKey,
+                    rank: decision.rank, score: decision.score,
+                    competingCount: decision.competingCandidates.count,
+                    reason: decision.selectedReason, policyVersion: decision.policyVersion, at: Date()
+                )
+                let id = try? await store.recordIntervention(
+                    episodeKey: plan.candidate.episodeKey, title: plan.candidate.title,
+                    channel: plan.channel.rawValue, priority: plan.priority.rawValue,
+                    reason: plan.reason, at: Date()
+                )
+                interventionIDs[plan.candidate.episodeKey] = id
+            }
+            _ = index
+        }
+        // 冷却期内的重复话题沿用已存的干预 id（结果回流用）
+        for record in pastInterventions where interventionIDs[record.episodeKey] == nil {
+            interventionIDs[record.episodeKey] = record.id
+        }
+
+        workQueue = tower.plans.filter { $0.channel != .silent }.map { plan in
+            WorkItem(
+                id: plan.candidate.id,
+                icon: Self.icon(for: plan.candidate.source),
+                tint: Self.tint(for: plan.priority),
+                title: plan.candidate.title,
+                detail: plan.candidate.detail,
+                priority: plan.priority.rawValue,
+                channel: plan.channel.rawValue,
+                episodeKey: plan.candidate.episodeKey
+            )
+        }
+        noActionHeadline = tower.noActionHeadline
 
         // 30 天现金流轨迹（确定性推演，含最低点与缓冲击穿日）
         cashTimeline = CashFlowTimelineEngine.project(
@@ -576,15 +647,67 @@ final class AppModel {
     private(set) var brief: Brief?
     /// 基线是否充足（上月无可比数据 → 显示"积累中"而非"一切正常"）
     private(set) var hasComparableBaseline = false
-    /// 待关注队列（ProactiveEngine：计划偏离/收入断档/订阅临近）
+    /// 待关注队列（Control Tower 仲裁后的干预计划：带优先级与通道）
     struct WorkItem: Identifiable, Hashable {
         let id: String
         let icon: String
         let tint: String   // 语义色名，视图层映射
         let title: String
         let detail: String
+        let priority: String
+        let channel: String
+        let episodeKey: String
     }
     private(set) var workQueue: [WorkItem] = []
+    /// 本轮 Control Tower 结果（候选/判决/注意力消耗/Negative Assurance）
+    private(set) var controlTower: ControlTowerResult?
+    /// 无值得打扰之事时的明确结论
+    private(set) var noActionHeadline: String?
+    /// Episode → 干预记录 ID（结果回流用）
+    private var interventionIDs: [String: String] = [:]
+
+    /// 今日已消耗的注意力（排除 Silent：静默不算打扰）。
+    static func consumedToday(_ history: [(episodeKey: String, at: Date)]) -> Int {
+        let cal = Calendar.current
+        return history.filter { cal.isDate($0.at, inSameDayAs: Date()) }.count
+    }
+
+    static func icon(for source: String) -> String {
+        switch source {
+        case "planning": return "flag.badge.ellipsis"
+        case "lifeEvent": return "exclamationmark.triangle.fill"
+        case "recurring": return "repeat.circle.fill"
+        case "cashFlowTimeline": return "chart.line.downtrend.xyaxis"
+        default: return "sparkle"
+        }
+    }
+
+    static func tint(for priority: PriorityLevel) -> String {
+        switch priority {
+        case .p0: return "red"
+        case .p1: return "orange"
+        case .p2: return "indigo"
+        case .p3: return "teal"
+        case .p4: return "gray"
+        }
+    }
+
+    static func shortLabel(_ date: Date) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "M月d日"
+        return f.string(from: date)
+    }
+
+    /// 用户对一条干预的回应（记录结果回流：Intervention Precision 的度量基础）。
+    @MainActor
+    func respond(to item: WorkItem, outcome: InterventionOutcome) async {
+        guard let store, let id = interventionIDs[item.episodeKey] else { return }
+        try? await store.recordInterventionOutcome(id: id, outcome: outcome.rawValue, at: Date())
+        if outcome == .dismissed || outcome == .acted {
+            workQueue.removeAll { $0.id == item.id }
+        }
+    }
     /// 目标及其计划（里程碑/预计完成）
     private(set) var goalPlans: [GoalID: FinancialPlan] = [:]
     /// 已学习的商户→分类映射（「语帐如何理解我」）
@@ -1414,27 +1537,69 @@ struct RootView: View {
     private var workQueueSection: some View {
         if !model.workQueue.isEmpty {
             VStack(alignment: .leading, spacing: YZSpacing.small) {
-                Label("待关注", systemImage: "bell.badge")
-                    .font(YZTypography.caption.weight(.semibold))
-                    .foregroundStyle(.orange)
+                HStack {
+                    Label("待关注", systemImage: "bell.badge")
+                        .font(YZTypography.caption.weight(.semibold))
+                        .foregroundStyle(.orange)
+                    Spacer()
+                    if let tower = model.controlTower {
+                        Text("注意力 \(tower.attentionConsumed)/\(PolicyRegistry.default.int(.attentionDailyBudget))")
+                            .font(.caption2).foregroundStyle(.tertiary)
+                    }
+                }
                 ForEach(model.workQueue) { item in
-                    HStack(alignment: .top, spacing: 10) {
-                        Image(systemName: item.icon)
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: 26, height: 26)
-                            .background(workTint(item.tint).gradient, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(item.title).font(.subheadline.weight(.medium))
-                            Text(item.detail).font(.caption).foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(alignment: .top, spacing: 10) {
+                            Image(systemName: item.icon)
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .frame(width: 26, height: 26)
+                                .background(workTint(item.tint).gradient, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text(item.title).font(.subheadline.weight(.medium))
+                                    Text(item.priority)
+                                        .font(.system(size: 9, weight: .bold))
+                                        .padding(.horizontal, 5).padding(.vertical, 1)
+                                        .background(workTint(item.tint).opacity(0.15), in: Capsule())
+                                        .foregroundStyle(workTint(item.tint))
+                                }
+                                Text(item.detail).font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
                         }
-                        Spacer()
+                        // 结果回流：采纳 / 不用了（度量 Intervention Precision）
+                        HStack(spacing: 8) {
+                            Button {
+                                Task { await model.respond(to: item, outcome: .acted) }
+                            } label: {
+                                Label("知道了", systemImage: "checkmark").font(.caption2)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.mini)
+                            .tint(workTint(item.tint))
+                            Button {
+                                Task { await model.respond(to: item, outcome: .dismissed) }
+                            } label: {
+                                Label("不用了", systemImage: "xmark").font(.caption2)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                            Spacer()
+                        }
                     }
                     .padding(YZSpacing.large)
                     .background(.background.secondary, in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
                 }
             }
             .padding(.horizontal, YZSpacing.large)
+        } else if let headline = model.noActionHeadline,
+                  model.hasComparableBaseline, model.workQueue.isEmpty {
+            // Negative Assurance：没有值得打扰的事，就明确说出来（而不是留空）
+            EmptyView()
+            Text(headline)
+                .font(.caption).foregroundStyle(.secondary)
+                .padding(.horizontal, YZSpacing.large)
         }
     }
 

@@ -423,3 +423,152 @@ extension LedgerStore {
         return (modelVersion, row["ledger_version"]?.int ?? 0, maturity, created)
     }
 }
+
+// MARK: - Chief-of-Staff Runtime（迁移 005）
+
+/// Episode 的存储表示（Data 层不依赖 Finance 的模型类型，用 primitive 承载）。
+public struct EpisodeRecord: Hashable, Sendable {
+    public let id: String
+    public let key: String
+    public let title: String
+    public let state: String
+    public let priority: String
+    public let updates: Int
+    public let openedAt: Date
+    public let lastTransitionAt: Date
+
+    public init(id: String, key: String, title: String, state: String, priority: String,
+                updates: Int, openedAt: Date, lastTransitionAt: Date) {
+        self.id = id; self.key = key; self.title = title; self.state = state
+        self.priority = priority; self.updates = updates
+        self.openedAt = openedAt; self.lastTransitionAt = lastTransitionAt
+    }
+}
+
+/// 干预记录（含结果回流，用于度量 Intervention Precision）。
+public struct InterventionRecord: Hashable, Sendable {
+    public let id: String
+    public let episodeKey: String
+    public let title: String
+    public let channel: String
+    public let priority: String
+    public let reason: String
+    public let outcome: String?
+    public let createdAt: Date
+}
+
+extension LedgerStore {
+    /// 写入/更新 Episode（同 id upsert；状态与更新时间以最新为准）。
+    public func upsertEpisode(_ record: EpisodeRecord) async throws {
+        try db.run(
+            """
+            INSERT INTO financial_episodes
+              (id, key, title, state, priority, updates, opened_at, last_transition_at)
+            VALUES (?,?,?,?,?,?,?,?)
+            ON CONFLICT(id) DO UPDATE SET
+              state = excluded.state, priority = excluded.priority,
+              updates = excluded.updates, last_transition_at = excluded.last_transition_at
+            """,
+            [
+                .text(record.id), .text(record.key), .text(record.title), .text(record.state),
+                .text(record.priority), .int(Int64(record.updates)),
+                .text(ISO8601.string(from: record.openedAt)),
+                .text(ISO8601.string(from: record.lastTransitionAt)),
+            ]
+        )
+    }
+
+    public func fetchEpisodes(limit: Int = 50) async throws -> [EpisodeRecord] {
+        try db.rows("SELECT * FROM financial_episodes ORDER BY last_transition_at DESC LIMIT ?",
+                    [.int(Int64(limit))]).compactMap { row in
+            guard let id = row["id"]?.text, let key = row["key"]?.text, let title = row["title"]?.text,
+                  let state = row["state"]?.text, let priority = row["priority"]?.text,
+                  let opened = row["opened_at"]?.text.flatMap(ISO8601.date(from:)),
+                  let last = row["last_transition_at"]?.text.flatMap(ISO8601.date(from:))
+            else { return nil }
+            return EpisodeRecord(id: id, key: key, title: title, state: state, priority: priority,
+                                 updates: Int(row["updates"]?.int ?? 0), openedAt: opened, lastTransitionAt: last)
+        }
+    }
+
+    /// 记录一次优先级判决（可审计：为什么选它、与多少候选比较）。
+    public func recordPriorityDecision(
+        candidateID: String, episodeKey: String, rank: Int, score: Double,
+        competingCount: Int, reason: String, policyVersion: String, at date: Date
+    ) async throws {
+        try db.run(
+            """
+            INSERT INTO priority_decisions
+              (id, candidate_id, episode_key, rank, score, competing_count, selected_reason, policy_version, created_at)
+            VALUES (?,?,?,?,?,?,?,?,?)
+            """,
+            [
+                .text(UUID().uuidString), .text(candidateID), .text(episodeKey), .int(Int64(rank)),
+                .real(score), .int(Int64(competingCount)), .text(reason), .text(policyVersion),
+                .text(ISO8601.string(from: date)),
+            ]
+        )
+    }
+
+    /// 优先级判决记录（「为什么这次提醒它」的可解释依据；审计界面复用）。
+    public func fetchPriorityDecisions(limit: Int = 50) async throws -> [(candidateID: String, episodeKey: String, rank: Int, score: Double, competing: Int, reason: String, at: Date)] {
+        try db.rows("SELECT * FROM priority_decisions ORDER BY created_at DESC LIMIT ?", [.int(Int64(limit))]).compactMap { row in
+            guard let candidateID = row["candidate_id"]?.text, let episodeKey = row["episode_key"]?.text,
+                  let reason = row["selected_reason"]?.text,
+                  let at = row["created_at"]?.text.flatMap(ISO8601.date(from:)) else { return nil }
+            return (candidateID, episodeKey, Int(row["rank"]?.int ?? 0),
+                    row["score"]?.real ?? 0, Int(row["competing_count"]?.int ?? 0), reason, at)
+        }
+    }
+
+    /// 记录一次干预（Silent 也记录：留档不等于打扰）。
+    @discardableResult
+    public func recordIntervention(
+        episodeKey: String, title: String, channel: String, priority: String,
+        reason: String, at date: Date
+    ) async throws -> String {
+        let id = UUID().uuidString
+        try db.run(
+            """
+            INSERT INTO interventions
+              (id, episode_key, title, channel, priority, reason, outcome, created_at, resolved_at)
+            VALUES (?,?,?,?,?,?,NULL,?,NULL)
+            """,
+            [
+                .text(id), .text(episodeKey), .text(title), .text(channel),
+                .text(priority), .text(reason), .text(ISO8601.string(from: date)),
+            ]
+        )
+        return id
+    }
+
+    /// 回填干预结果（acted/dismissed/snoozed/…）：Intervention Precision 的度量基础。
+    public func recordInterventionOutcome(id: String, outcome: String, at date: Date) async throws {
+        try db.run("UPDATE interventions SET outcome = ?, resolved_at = ? WHERE id = ?",
+                   [.text(outcome), .text(ISO8601.string(from: date)), .text(id)])
+    }
+
+    /// 近期干预（用于去重与结果回流）。
+    public func fetchInterventions(limit: Int = 50) async throws -> [InterventionRecord] {
+        try db.rows("SELECT * FROM interventions ORDER BY created_at DESC LIMIT ?",
+                    [.int(Int64(limit))]).compactMap { row in
+            guard let id = row["id"]?.text, let episodeKey = row["episode_key"]?.text,
+                  let title = row["title"]?.text, let channel = row["channel"]?.text,
+                  let priority = row["priority"]?.text, let reason = row["reason"]?.text,
+                  let created = row["created_at"]?.text.flatMap(ISO8601.date(from:))
+            else { return nil }
+            return InterventionRecord(
+                id: id, episodeKey: episodeKey, title: title, channel: channel,
+                priority: priority, reason: reason, outcome: row["outcome"]?.text, createdAt: created
+            )
+        }
+    }
+
+    /// 干预精确度：被采纳或被明确认为有用的 / 已回流结果的。
+    public func interventionPrecision() async throws -> Double {
+        let resolved = try await fetchInterventions(limit: 200).filter { $0.outcome != nil }
+        guard !resolved.isEmpty else { return 1 }
+        let good = resolved.filter { $0.outcome == "acted" || $0.outcome == "explicitlyHelpful" }
+        return Double(good.count) / Double(resolved.count)
+    }
+}

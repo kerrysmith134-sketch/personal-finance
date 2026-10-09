@@ -4,7 +4,7 @@ import Foundation
 // 001 基线对应 Migrations/001_initial.sql；两处必须同步维护（测试校验一致性）。
 
 enum Migrations {
-    static let latestVersion: Int64 = 4
+    static let latestVersion: Int64 = 5
 
     static let migration001 = """
     -- 语帐 Ledger 基线（Truth 表族 + 版本表）
@@ -128,6 +128,9 @@ enum Migrations {
         if current < 4 {
             try applyStep(db, migration004PersonalModel, toVersion: 4)
         }
+        if current < 5 {
+            try applyStep(db, migration005ChiefOfStaff, toVersion: 5)
+        }
     }
 
     /// 单步迁移：独立事务 + 版本戳；失败整体回滚（docs/03 §4）。
@@ -183,6 +186,47 @@ enum Migrations {
         created_at TEXT NOT NULL
     );
     CREATE INDEX idx_learning_log_created ON learning_log(created_at);
+    """
+
+    /// 005：Chief-of-Staff Runtime（Episode 为工作单元，判决与干预全部留档）。
+    static let migration005ChiefOfStaff = """
+    CREATE TABLE financial_episodes (
+        id TEXT PRIMARY KEY,
+        key TEXT NOT NULL,
+        title TEXT NOT NULL,
+        state TEXT NOT NULL,
+        priority TEXT NOT NULL,
+        updates INTEGER NOT NULL DEFAULT 0,
+        opened_at TEXT NOT NULL,
+        last_transition_at TEXT NOT NULL
+    );
+    CREATE INDEX idx_episodes_key ON financial_episodes(key);
+    CREATE INDEX idx_episodes_state ON financial_episodes(state);
+
+    CREATE TABLE priority_decisions (
+        id TEXT PRIMARY KEY,
+        candidate_id TEXT NOT NULL,
+        episode_key TEXT NOT NULL,
+        rank INTEGER NOT NULL,
+        score REAL NOT NULL,
+        competing_count INTEGER NOT NULL,
+        selected_reason TEXT NOT NULL,
+        policy_version TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE interventions (
+        id TEXT PRIMARY KEY,
+        episode_key TEXT NOT NULL,
+        title TEXT NOT NULL,
+        channel TEXT NOT NULL,
+        priority TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        outcome TEXT,
+        created_at TEXT NOT NULL,
+        resolved_at TEXT
+    );
+    CREATE INDEX idx_interventions_created ON interventions(created_at);
     """
 
     static let migration003AIRuntime = """
