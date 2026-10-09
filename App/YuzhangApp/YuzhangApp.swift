@@ -1131,12 +1131,11 @@ struct RootView: View {
         return NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: YZSpacing.large) {
+                    // 第一屏：我现在能花多少 + 立即记账（最高频动作紧跟主卡）
                     if let state = model.homeState {
                         SafeToSpendCard(state: state)
                             .onAppear { LaunchMetrics.mark("home-first-frame") }
                     }
-
-                    financialStateCard
 
                     RecordInputView(session: $model.session) { text in
                         Task { await model.submitRecord(text) }
@@ -1163,11 +1162,16 @@ struct RootView: View {
                         .padding(.horizontal, YZSpacing.large)
                     }
 
-                    aiBriefSection
-                    workQueueSection
-                    forecastCard
-                    cashFlowTimelineCard
-                    goalsSection
+                    // 第二层：需要我注意的事（合并洞察与干预队列，最多 2 条；无事时一行说明）
+                    attentionSection
+
+                    // 第三层：财务状态（净值/健康度 + 30 天现金流曲线，一张卡看完）
+                    financialStateCard
+
+                    // 第四层：趋势与目标
+                    trendAndGoalsSection
+
+                    // 第五层：最近交易（明细归账本页，首页只留最近 5 笔）
                     recentTransactions
                         .padding(.horizontal, YZSpacing.large)
                 }
@@ -1541,41 +1545,41 @@ struct RootView: View {
 
     // MARK: - AI 可见层（引擎 → 卡片）
 
+    /// 第二层：需要你注意的事。合并「AI 观察」与干预队列（控制塔产物），
+    /// 最多 1 条洞察 + 2 条干预；无事可做时明确说出来（Negative Assurance），不留空白。
     @ViewBuilder
-    private var aiBriefSection: some View {
-        if let brief = model.brief {
-            VStack(alignment: .leading, spacing: YZSpacing.small) {
-                HStack {
-                    Label("AI 观察", systemImage: "sparkles")
-                        .font(YZTypography.caption.weight(.semibold))
-                        .foregroundStyle(Color.accentColor)
-                    Spacer()
-                    Button("本周回顾") { showWeeklyReview = true }
-                        .font(YZTypography.caption)
-                }
-                if brief.isAllClear {
-                    // 「一切正常」是合法且高质量的状态（冻结设计）；
-                    // 基线不足时不得冒充"一切正常"，要说明正在积累
-                    HStack(spacing: 10) {
-                        Image(systemName: model.hasComparableBaseline ? "checkmark.seal.fill" : "hourglass")
-                            .foregroundStyle(model.hasComparableBaseline ? .green : .orange)
-                        Text(model.hasComparableBaseline
-                             ? "本月支出节奏在预期内，没有需要你处理的事。"
-                             : "账本正在积累中。记满一个完整月后，我就能发现你的异常、趋势和目标偏离。")
-                            .font(.subheadline).foregroundStyle(.secondary)
-                    }
-                    .padding(YZSpacing.large)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(.background.secondary, in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
-                } else {
-                    ForEach(brief.items, id: \.self) { item in
-                        briefCard(item)
-                    }
-                }
+    private var attentionSection: some View {
+        let briefItems = model.brief?.items ?? []
+        let queue = model.workQueue
+        VStack(alignment: .leading, spacing: YZSpacing.small) {
+            HStack {
+                Label("需要你注意", systemImage: "bell.badge")
+                    .font(YZTypography.caption.weight(.semibold))
+                    .foregroundStyle(.orange)
+                Spacer()
+                Button("本周回顾") { showWeeklyReview = true }
+                    .font(YZTypography.caption)
             }
-            .padding(.horizontal, YZSpacing.large)
+            if briefItems.isEmpty && queue.isEmpty {
+                HStack(spacing: 10) {
+                    Image(systemName: model.hasComparableBaseline ? "checkmark.seal.fill" : "hourglass")
+                        .foregroundStyle(model.hasComparableBaseline ? .green : .orange)
+                    Text(model.hasComparableBaseline
+                         ? "本月节奏在预期内，没有需要你处理的事。"
+                         : "账本正在积累中。记满一个完整月后，我就能发现你的异常、趋势和目标偏离。")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+                .padding(YZSpacing.large)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.background.secondary, in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
+            } else {
+                ForEach(briefItems.prefix(1), id: \.self) { briefCard($0) }
+                ForEach(queue.prefix(2)) { item in interventionRow(item) }
+            }
         }
+        .padding(.horizontal, YZSpacing.large)
     }
+
 
     private func briefCard(_ item: BriefItem) -> some View {
         let tint: Color = item.category == .spending ? .orange
@@ -1609,75 +1613,51 @@ struct RootView: View {
         .background(.background.secondary, in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
     }
 
-    @ViewBuilder
-    private var workQueueSection: some View {
-        if !model.workQueue.isEmpty {
-            VStack(alignment: .leading, spacing: YZSpacing.small) {
-                HStack {
-                    Label("待关注", systemImage: "bell.badge")
-                        .font(YZTypography.caption.weight(.semibold))
-                        .foregroundStyle(.orange)
-                    Spacer()
-                    if let tower = model.controlTower {
-                        Text("注意力 \(tower.attentionConsumed)/\(PolicyRegistry.default.int(.attentionDailyBudget))")
-                            .font(.caption2).foregroundStyle(.tertiary)
+    /// 单条干预（控制塔产物）：优先级徽章 + 结果回流（采纳/不用了，用于度量 Intervention Precision）。
+    private func interventionRow(_ item: AppModel.WorkItem) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: item.icon)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 26, height: 26)
+                    .background(workTint(item.tint).gradient, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(item.title).font(.subheadline.weight(.medium))
+                        Text(item.priority)
+                            .font(.system(size: 9, weight: .bold))
+                            .padding(.horizontal, 5).padding(.vertical, 1)
+                            .background(workTint(item.tint).opacity(0.15), in: Capsule())
+                            .foregroundStyle(workTint(item.tint))
                     }
+                    Text(item.detail).font(.caption).foregroundStyle(.secondary)
                 }
-                ForEach(model.workQueue) { item in
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(alignment: .top, spacing: 10) {
-                            Image(systemName: item.icon)
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .frame(width: 26, height: 26)
-                                .background(workTint(item.tint).gradient, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 6) {
-                                    Text(item.title).font(.subheadline.weight(.medium))
-                                    Text(item.priority)
-                                        .font(.system(size: 9, weight: .bold))
-                                        .padding(.horizontal, 5).padding(.vertical, 1)
-                                        .background(workTint(item.tint).opacity(0.15), in: Capsule())
-                                        .foregroundStyle(workTint(item.tint))
-                                }
-                                Text(item.detail).font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                        }
-                        // 结果回流：采纳 / 不用了（度量 Intervention Precision）
-                        HStack(spacing: 8) {
-                            Button {
-                                Task { await model.respond(to: item, outcome: .acted) }
-                            } label: {
-                                Label("知道了", systemImage: "checkmark").font(.caption2)
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.mini)
-                            .tint(workTint(item.tint))
-                            Button {
-                                Task { await model.respond(to: item, outcome: .dismissed) }
-                            } label: {
-                                Label("不用了", systemImage: "xmark").font(.caption2)
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.mini)
-                            Spacer()
-                        }
-                    }
-                    .padding(YZSpacing.large)
-                    .background(.background.secondary, in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
-                }
+                Spacer()
             }
-            .padding(.horizontal, YZSpacing.large)
-        } else if let headline = model.noActionHeadline,
-                  model.hasComparableBaseline, model.workQueue.isEmpty {
-            // Negative Assurance：没有值得打扰的事，就明确说出来（而不是留空）
-            EmptyView()
-            Text(headline)
-                .font(.caption).foregroundStyle(.secondary)
-                .padding(.horizontal, YZSpacing.large)
+            HStack(spacing: 8) {
+                Button {
+                    Task { await model.respond(to: item, outcome: .acted) }
+                } label: {
+                    Label("知道了", systemImage: "checkmark").font(.caption2)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.mini)
+                .tint(workTint(item.tint))
+                Button {
+                    Task { await model.respond(to: item, outcome: .dismissed) }
+                } label: {
+                    Label("不用了", systemImage: "xmark").font(.caption2)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                Spacer()
+            }
         }
+        .padding(YZSpacing.large)
+        .background(.background.secondary, in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
     }
+
 
     private func workTint(_ name: String) -> Color {
         switch name {
@@ -1688,55 +1668,91 @@ struct RootView: View {
         }
     }
 
+    /// 第四层：趋势与目标。预测与目标是同一类「往后看」的信息，合并为一张卡。
     @ViewBuilder
-    private var forecastCard: some View {
-        if let forecast = model.forecast {
-            let flow = model.cashflow(for: .month)
-            let projectedNet = flow.incomeMinor - forecast.p50Minor
-            VStack(alignment: .leading, spacing: 8) {
-                Label("本月预测", systemImage: "chart.line.flattrend.xyaxis")
+    private var trendAndGoalsSection: some View {
+        VStack(alignment: .leading, spacing: YZSpacing.small) {
+            HStack {
+                Label("趋势与目标", systemImage: "chart.line.flattrend.xyaxis")
                     .font(YZTypography.caption.weight(.semibold))
                     .foregroundStyle(.indigo)
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text("约 " + YZMoney.format(minor: forecast.p50Minor, approximate: true))
-                        .font(.title2.weight(.semibold)).monospacedDigit()
-                    Text("预计支出").font(.caption).foregroundStyle(.secondary)
-                }
-                // 区间可信度门槛：p10 过低（数据稀疏、波动过大）时只报 P50，不展示荒诞区间
-                if forecast.p10Minor >= forecast.p50Minor * 2 / 5 {
-                    Text("区间 " + YZMoney.format(minor: forecast.p10Minor, approximate: true)
-                         + "–" + YZMoney.format(minor: forecast.p90Minor, approximate: true)
-                         + " · 预计结余 约 " + YZMoney.format(minor: projectedNet, approximate: true))
-                        .font(.caption).foregroundStyle(.secondary)
-                } else {
-                    Text("预计结余 约 " + YZMoney.format(minor: projectedNet, approximate: true)
-                         + " · 记账天数越多，区间越准")
-                        .font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button {
+                    goalInput = ""
+                    showGoalCreator = true
+                } label: {
+                    Label("用一句话建目标", systemImage: "plus.circle.fill")
+                        .font(YZTypography.caption)
                 }
             }
-            .padding(YZSpacing.large)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.background.secondary, in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
-            .padding(.horizontal, YZSpacing.large)
-        } else if !model.transactions.isEmpty {
-            Text("再记几天账，我就能预测这个月的支出和结余。")
-                .font(.caption).foregroundStyle(.secondary)
-                .padding(.horizontal, YZSpacing.large)
+
+            if let forecast = model.forecast {
+                let flow = model.cashflow(for: .month)
+                let projectedNet = flow.incomeMinor - forecast.p50Minor
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text("约 " + YZMoney.format(minor: forecast.p50Minor, approximate: true))
+                            .font(.title3.weight(.semibold)).monospacedDigit()
+                        Text("本月预计支出").font(.caption).foregroundStyle(.secondary)
+                    }
+                    // 区间可信度门槛：p10 过低（数据稀疏、波动过大）时只报 P50，不展示荒诞区间
+                    if forecast.p10Minor >= forecast.p50Minor * 2 / 5 {
+                        Text("区间 " + YZMoney.format(minor: forecast.p10Minor, approximate: true)
+                             + "–" + YZMoney.format(minor: forecast.p90Minor, approximate: true)
+                             + " · 预计结余 约 " + YZMoney.format(minor: projectedNet, approximate: true))
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        Text("预计结余 约 " + YZMoney.format(minor: projectedNet, approximate: true)
+                             + " · 记账天数越多，区间越准")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .padding(YZSpacing.large)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.background.secondary, in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
+            } else if !model.transactions.isEmpty {
+                Text("再记几天账，我就能预测这个月的支出和结余。")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .padding(.horizontal, 2)
+            }
+
+            if model.goalProgress.isEmpty {
+                Text("还没有目标。试试输入「存 3 万旅行基金」。")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .padding(YZSpacing.large)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.background.secondary, in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
+            } else {
+                ForEach(model.goalProgress, id: \.goal.id) { entry in
+                    goalCard(entry.goal, entry.progress)
+                }
+            }
         }
+        .padding(.horizontal, YZSpacing.large)
     }
 
-    /// 30 天现金流轨迹：曲线（最低点 / 缓冲击穿日），而不是一个孤立的数字。
-    /// 纯只读推演（INV-06），不影响 Ledger。
+    /// 30 天现金流轨迹曲线（嵌入财务状态卡内，避免两张卡各占半屏）。
+    /// 曲线比孤立数字更能说明「中途会不会击穿」。纯只读推演（INV-06）。
     @ViewBuilder
-    private var cashFlowTimelineCard: some View {
+    private var cashFlowChart: some View {
         if let timeline = model.cashTimeline, timeline.points.count > 1 {
             let minimum = timeline.minimum
             let buffer = timeline.bufferMinor
             VStack(alignment: .leading, spacing: 10) {
-                Label("30 天现金流轨迹", systemImage: "chart.xyaxis.line")
-                    .font(YZTypography.caption.weight(.semibold))
-                    .foregroundStyle(.indigo)
-
+                Divider()
+                HStack {
+                    Label("30 天现金流", systemImage: "chart.xyaxis.line")
+                        .font(YZTypography.caption.weight(.semibold))
+                        .foregroundStyle(.indigo)
+                    Spacer()
+                    if let breach = timeline.breachDate {
+                        Label("预计 " + Self.shortDateLabel(breach) + " 触底", systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption2.weight(.semibold)).foregroundStyle(.orange)
+                    } else {
+                        Label("不会击穿底线", systemImage: "checkmark.shield.fill")
+                            .font(.caption2).foregroundStyle(.green)
+                    }
+                }
                 Chart {
                     ForEach(timeline.points, id: \.date) { point in
                         AreaMark(
@@ -1797,25 +1813,14 @@ struct RootView: View {
                     Label("最低 " + YZMoney.format(minor: minimum.balanceMinor),
                           systemImage: "arrow.down.to.line")
                         .font(.caption2).foregroundStyle(.secondary)
-                    Text(shortDate(minimum.date)).font(.caption2).foregroundStyle(.tertiary)
+                    Text(Self.shortDateLabel(minimum.date)).font(.caption2).foregroundStyle(.tertiary)
                     Spacer()
-                    if let breach = timeline.breachDate {
-                        Label("预计 " + shortDate(breach) + " 触底", systemImage: "exclamationmark.triangle.fill")
-                            .font(.caption2.weight(.semibold)).foregroundStyle(.orange)
-                    } else {
-                        Label("不会击穿底线", systemImage: "checkmark.shield.fill")
-                            .font(.caption2).foregroundStyle(.green)
+                    if let buffer {
+                        Text("按 " + YZMoney.format(minor: buffer) + " 底线推演")
+                            .font(.caption2).foregroundStyle(.tertiary)
                     }
                 }
-                if let buffer, timeline.breachDate == nil {
-                    Text("已按 " + YZMoney.format(minor: buffer) + " 安全底线推演")
-                        .font(.caption2).foregroundStyle(.tertiary)
-                }
             }
-            .padding(YZSpacing.large)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.background.secondary, in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
-            .padding(.horizontal, YZSpacing.large)
         }
     }
 
@@ -1864,6 +1869,7 @@ struct RootView: View {
                 if let reason = sheet.health.reasons.first {
                     Text(reason).font(.caption2).foregroundStyle(.secondary)
                 }
+                cashFlowChart
             }
             .padding(YZSpacing.large)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1890,35 +1896,6 @@ struct RootView: View {
         case .atRisk: return .red
         case .unknownLevel: return .secondary
         }
-    }
-
-    @ViewBuilder
-    private var goalsSection: some View {
-        VStack(alignment: .leading, spacing: YZSpacing.small) {
-            HStack {
-                Label("目标", systemImage: "target")
-                    .font(YZTypography.caption.weight(.semibold))
-                    .foregroundStyle(.red)
-                Spacer()
-                Button {
-                    goalInput = ""
-                    showGoalCreator = true
-                } label: {
-                    Label("用一句话建目标", systemImage: "plus.circle.fill")
-                        .font(YZTypography.caption)
-                }
-            }
-            if model.goalProgress.isEmpty {
-                Text("还没有目标。试试输入「存 3 万旅行基金」。")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .padding(.vertical, 6)
-            } else {
-                ForEach(model.goalProgress, id: \.goal.id) { entry in
-                    goalCard(entry.goal, entry.progress)
-                }
-            }
-        }
-        .padding(.horizontal, YZSpacing.large)
     }
 
     private func goalCard(_ goal: GoalDefinition, _ progress: GoalProgress) -> some View {
