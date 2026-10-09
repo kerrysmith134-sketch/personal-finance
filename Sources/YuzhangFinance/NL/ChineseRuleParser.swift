@@ -137,12 +137,26 @@ public enum ChineseRuleParser {
             }
             if categoryHint == nil { categoryHint = Knowledge.fallbackIncomeCategory }
         }
-        for (category, keywords) in Knowledge.categoryKeywords where categoryHint == nil {
+        if categoryHint == nil {
+            // 两轮匹配（此前按列表顺序取第一个命中，「健身卡年费」会被排在前面的「订阅/年费」抢走）：
+            //   第一轮只看具体内容分类（数码/运动/教育…），第二轮才看泛化口径（订阅/购物/人情/日用）
+            //   同一轮内取最长命中——更长 = 更具体（「充电器」比「线」可信）
+            let patternCategories: Set<String> = ["订阅", "购物", "人情", "日用"]
             let lower = text.lowercased()
-            if keywords.contains(where: { lower.contains($0.lowercased()) }) {
-                categoryHint = category
-                break
+            func bestMatch(onlyConcrete: Bool) -> String? {
+                var best: (category: String, length: Int)?
+                for (category, keywords) in Knowledge.categoryKeywords {
+                    if onlyConcrete && patternCategories.contains(category) { continue }
+                    for keyword in keywords {
+                        let keywordText = keyword.lowercased()
+                        if lower.contains(keywordText), best == nil || keywordText.count > best!.length {
+                            best = (category, keywordText.count)
+                        }
+                    }
+                }
+                return best?.category
             }
+            categoryHint = bestMatch(onlyConcrete: true) ?? bestMatch(onlyConcrete: false)
         }
         if categoryHint == nil, let merchant {
             let normalized = MerchantNormalizer.normalize(merchant)
@@ -189,7 +203,8 @@ public enum ChineseRuleParser {
         let pattern =
             "(?:[¥￥]|RMB)\\s*((?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?)"          // ¥35
         + "|(?:[$＄])\\s*((?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?)"                // $35
-        + "|((?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?)\\s*(万)?\\s*(美元|美金|日元|日圆|円|港币|港元|欧元|英镑|韩元|块钱|块|元)?" // 35 / 35美元 / 2万
+        // 裸数字要求两侧都不是拉丁字母：否则 PS5/iPhone15/4K 里的 5/15/4 会被当成 ¥5/¥15/¥4
+        + "|(?<![A-Za-z])((?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?)(?![A-Za-z])\\s*(万)?\\s*(美元|美金|日元|日圆|円|港币|港元|欧元|英镑|韩元|块钱|块|元)?" // 35 / 35美元 / 2万
 
         var results: [MoneyCandidate] = []
         for match in matches(pattern, in: text) {
