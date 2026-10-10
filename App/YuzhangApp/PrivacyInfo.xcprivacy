@@ -2,28 +2,34 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!-- 隐私清单（docs/07 §3）：不追踪、不收集；本地优先 -->
+	<!-- 隐私清单：只申报**真实使用**的内容，不照抄模板。
+	     核对依据（2026-10-10，见 docs/19）：
+	     · 出网面只有两处：云端 AI（默认关闭，用户显式开启并自填 Key）与汇率查询（仅记录外币时懒触发）；
+	     · 不使用任何第三方分析/崩溃上报 SDK；
+	     · 不使用 IDFA，不做跨 App 追踪。 -->
+
+	<!-- 1) 不追踪 -->
 	<key>NSPrivacyTracking</key>
 	<false/>
 	<key>NSPrivacyTrackingDomains</key>
 	<array/>
+
+	<!-- 2) 不收集数据：账目、小票、设置全部只在本机；
+	        云端 AI 与汇率查询的数据流向已在隐私政策中披露，且都不携带个人数据。 -->
 	<key>NSPrivacyCollectedDataTypes</key>
 	<array/>
+
+	<!-- 3) 必要理由 API：本项目只用到一个类别 -->
 	<key>NSPrivacyAccessedAPITypes</key>
 	<array>
 		<dict>
-			<key>NSPrivacyAccessedAPIType</key>
-			<string>NSPrivacyAccessedAPICategoryFileTimestamp</string>
-			<key>NSPrivacyAccessedAPITypeReasons</key>
-			<array>
-				<string>C617.1</string>
-			</array>
-		</dict>
-		<dict>
+			<!-- UserDefaults：存设置与少量本地状态（深色模式、开关、最近一次启动耗时等）。
+			     全项目 47 处使用，均为访问本 App 自己的偏好设置。 -->
 			<key>NSPrivacyAccessedAPIType</key>
 			<string>NSPrivacyAccessedAPICategoryUserDefaults</string>
 			<key>NSPrivacyAccessedAPITypeReasons</key>
 			<array>
+				<!-- CA92.1：仅访问本 App 自身的偏好设置 -->
 				<string>CA92.1</string>
 			</array>
 		</dict>

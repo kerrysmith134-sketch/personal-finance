@@ -1201,3 +1201,60 @@ extension LedgerStore: RecurringPlanPort {
         )
     }
 }
+
+// MARK: - 清空数据（隐私政策必须能兑现的能力）
+
+public struct WipeReport: Sendable {
+    public let deletedRows: [String: Int]
+    public var total: Int { deletedRows.values.reduce(0, +) }
+}
+
+public protocol DataWipingPort: Sendable {
+    /// 清空**全部**本地账本数据。返回各表删除行数（供界面如实复述「删了什么」）。
+    func wipeAllData() async throws -> WipeReport
+}
+
+extension LedgerStore: DataWipingPort {
+    /// 清空所有用户数据（保留 schema 与迁移版本）。
+    ///
+    /// 设计取舍：**删行而不是删库文件**。
+    /// 删文件需要先关闭当前连接（App 里 store 是单例，正在被各引擎使用），
+    /// 处理不当会留下半开的连接或重启后读到旧文件；删行在一个事务里完成，
+    /// 连接保持有效、失败可整回滚，清空后 App 立刻可用。
+    ///
+    /// 顺序按外键依赖从叶子到根，避免外键拒绝。
+    public func wipeAllData() async throws -> WipeReport {
+        let tables = [
+            "economic_effects", "economic_events",          // 事件与效应（余额重放的来源）
+            "transaction_relations", "transaction_operations", "transactions",
+            "recurring_occurrences", "recurring_plans",
+            "category_budgets", "interventions", "priority_decisions", "financial_episodes",
+            "learning_log", "memory_items", "personal_model_snapshots",
+            "action_executions", "actions", "goals",
+            "ai_runs", "audit_events", "app_settings",
+            "merchants", "categories", "accounts",
+        ]
+        var report: WipeReport
+        try db.execute("BEGIN IMMEDIATE")
+        do {
+            var deleted: [String: Int] = [:]
+            for table in tables {
+                // 注意 scalarInt 默认取名为 "v" 的列——别名不匹配会静默返回 0
+                let before = try db.scalarInt("SELECT COUNT(*) AS v FROM \(table)") ?? 0
+                try db.execute("DELETE FROM \(table)")
+                if before > 0 { deleted[table] = Int(before) }
+            }
+            // 账本版本归零：重放从一个干净的起点开始（不归零会让版本号虚高）
+            try db.execute("UPDATE ledger_metadata SET current_version = 0 WHERE id = 1")
+            try db.execute("COMMIT")
+            report = WipeReport(deletedRows: deleted)
+        } catch {
+            try? db.execute("ROLLBACK")
+            throw error
+        }
+        // WAL 收缩：清空后让文件也真正变小（否则磁盘占用不变，用户会觉得"没删掉"）
+        try? db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        try? db.execute("VACUUM")
+        return report
+    }
+}

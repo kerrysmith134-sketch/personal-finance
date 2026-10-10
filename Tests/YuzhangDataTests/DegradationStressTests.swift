@@ -132,3 +132,70 @@ final class DegradationStressTests: XCTestCase {
         XCTAssertEqual(process.terminationStatus, 0)
     }
 }
+
+// MARK: - 清空数据（隐私政策里承诺的"删除数据"必须真能兑现）
+
+extension DegradationStressTests {
+    /// 清空后：账目、账户、分类、目标、重复计划、审计**全部归零**，
+    /// 且库仍然可用（不是"删坏了"）。
+    func testWipeAllDataRemovesEverythingAndKeepsDatabaseUsable() async throws {
+        let store = try LedgerStore(inMemory: true)
+        try await store.seedDefaultCategories()
+        let account = try await store.createAccount(name: "现金", type: .cash, currency: .cny, initialBalanceMinor: 100_000)
+        for index in 0..<5 {
+            _ = try await store.record(LedgerRecordCommand(
+                idempotencyKey: IdempotencyKey("wipe-\(index)"), type: .expense,
+                amount: Money(unchecked: 1_000, currency: .cny), accountID: account.id,
+                occurredAt: Date(), rawInput: "第 \(index) 笔", source: .text
+            ))
+        }
+        try await store.upsertRecurringPlan(RecurringPlan(
+            name: "房贷", amountMinor: 482_300, currency: .cny,
+            cadence: .monthly(day: 15), nextDueAt: Date(), createdAt: Date()
+        ))
+        _ = try await store.createGoal(GoalDefinition(name: "旅行基金", targetMinor: 100_000, currency: .cny, deadline: nil, createdAt: Date()))
+
+        let before = try await store.fetchTransactions()
+        XCTAssertEqual(before.count, 5)
+
+        let report = try await store.wipeAllData()
+        XCTAssertGreaterThan(report.total, 0, "应报告删除行数")
+        XCTAssertEqual(report.deletedRows["transactions"], 5)
+
+        let after = try await store.fetchTransactions()
+        XCTAssertTrue(after.isEmpty, "账目应被清空")
+        let accounts = try await store.fetchAccounts()
+        XCTAssertTrue(accounts.isEmpty, "账户应被清空")
+        let plans = try await store.fetchRecurringPlans()
+        XCTAssertTrue(plans.isEmpty, "重复计划应被清空")
+        let goals = try await store.fetchGoals()
+        XCTAssertTrue(goals.isEmpty, "目标应被清空")
+        let version = try await store.currentLedgerVersion()
+        XCTAssertEqual(version, 0, "账本版本应归零（重放从干净起点开始）")
+
+        // 关键：清空后库**仍然可用**（用户接着记账不能报错）
+        let fresh = try await store.createAccount(name: "现金", type: .cash, currency: .cny, initialBalanceMinor: 0)
+        _ = try await store.record(LedgerRecordCommand(
+            idempotencyKey: IdempotencyKey("after-wipe"), type: .expense,
+            amount: Money(unchecked: 2_500, currency: .cny), accountID: fresh.id,
+            occurredAt: Date(), source: .manual
+        ))
+        let resumed = try await store.fetchTransactions()
+        XCTAssertEqual(resumed.count, 1, "清空后应能继续记账")
+        let resumedVersion = try await store.currentLedgerVersion()
+        XCTAssertEqual(resumedVersion, 1)
+    }
+
+    /// 幂等：**清过一次之后再清必须为 0**，且不能报错。
+    /// 注意"新库"并不空——迁移会预置收入分类，所以第一次清空有行数是正常的。
+    func testWipeIsIdempotent() async throws {
+        let store = try LedgerStore(inMemory: true)
+        try await store.seedDefaultCategories()
+        let first = try await store.wipeAllData()
+        XCTAssertGreaterThan(first.total, 0, "新库里有迁移预置的分类，第一次清空应有行数")
+        let second = try await store.wipeAllData()
+        XCTAssertEqual(second.total, 0, "再清一次应为 0")
+        let third = try await store.wipeAllData()
+        XCTAssertEqual(third.total, 0)
+    }
+}

@@ -122,7 +122,13 @@ struct LedgerScreen: View {
 
                 spendingRhythmSection
 
-                anomalySection
+                // 门控 1/3：异常检测需要基线模型 → Pro
+                if model.allows(.advancedAnalysis) {
+                    anomalySection
+                } else {
+                    ProLockedCard(feature: .advancedAnalysis)
+                        .padding(.horizontal, YZSpacing.large)
+                }
 
                 merchantRankSection
 
@@ -714,9 +720,11 @@ struct MeScreen: View {
     @State private var showBackupImporter = false
     @State private var showBufferEditor = false
     @State private var bufferInput = ""
+    @State private var showWipeConfirm = false
 
     var body: some View {
         NavigationStack {
+            ScrollViewReader { proxy in
             List {
                 Section(header: Label("账户", systemImage: "creditcard")) {
                     ForEach(model.accounts, id: \.id) { account in
@@ -915,6 +923,56 @@ struct MeScreen: View {
                     }
                 }
 
+                // 危险区：隐私政策承诺"你可以删除全部数据"，就必须真有这个入口
+                Section(header: Label("订阅", systemImage: "sparkles")) {
+                    // 供 QA 截图定位（首页/我的页都很长）
+                    Button {
+                        model.showPaywall = true
+                    } label: {
+                        HStack(spacing: 10) {
+                            Label("语账 Pro", systemImage: "sparkles")
+                            Spacer()
+                            Text(model.subscriptionStatusText)
+                                .font(YZTypography.meta).foregroundStyle(.secondary)
+                        }
+                        .frame(minHeight: 44)
+                    }
+                }
+                .id("subscription")
+
+                Section(header: Label("关于与条款", systemImage: "doc.text")) {
+                    NavigationLink {
+                        LegalDocumentScreen(title: "隐私政策", body_: LegalText.privacyPolicy)
+                    } label: {
+                        Label("隐私政策", systemImage: "hand.raised").frame(minHeight: 44)
+                    }
+                    NavigationLink {
+                        LegalDocumentScreen(title: "用户协议", body_: LegalText.termsOfService)
+                    } label: {
+                        Label("用户协议", systemImage: "doc.plaintext").frame(minHeight: 44)
+                    }
+                    // 政策里承诺"数据只存本机"，这里把**当前的联网事实**直接摊开给用户看：
+                    // 说清"现在会不会联网"比让人自己去读政策更有用。
+                    LabeledContent("联网状态", value: model.networkUsageSummary)
+                }
+
+                Section(header: Label("危险区", systemImage: "exclamationmark.triangle")) {
+                    Button(role: .destructive) {
+                        showWipeConfirm = true
+                    } label: {
+                        Label("清空所有数据", systemImage: "trash")
+                            .frame(minHeight: 44)
+                    }
+                    .confirmationDialog("确定清空所有数据？", isPresented: $showWipeConfirm, titleVisibility: .visible) {
+                        Button("清空全部数据", role: .destructive) {
+                            Task { await model.wipeAllData() }
+                        }
+                        Button("取消", role: .cancel) {}
+                    } message: {
+                        Text("会删除：全部账目、账户、目标、重复计划、小票图片、云端 AI 密钥。此操作不可撤销，也没有服务端副本可恢复。（只想删某几笔，用账本页左滑删除。）")
+                    }
+                }
+
                 Section(header: Label("iCloud 同步", systemImage: "icloud")) {
                     HStack {
                         itemRow("同步状态", icon: "arrow.triangle.2.circlepath.icloud", tint: .blue)
@@ -943,6 +1001,10 @@ struct MeScreen: View {
                 }
 
                 DisclosureGroup {
+                    // 门控 3/3：云端 AI 要调用第三方模型（有真实成本）→ Pro
+                    if !model.allows(.cloudAI) {
+                        ProLockedCard(feature: .cloudAI)
+                    }
                     Toggle("开启云端 AI", isOn: Binding(
                         get: { model.cloudAIEnabled },
                         set: { model.cloudAIEnabled = $0 }
@@ -1017,6 +1079,14 @@ struct MeScreen: View {
                 }
             }
             .navigationTitle("我的")
+        .task {
+            // QA/截图：滚到指定区块（我的页也很长）
+            guard let target = UserDefaults.standard.string(forKey: "yuzhang.debugScrollTo"), !target.isEmpty else { return }
+            try? await Task.sleep(for: .seconds(1.2))
+            proxy.scrollTo(target, anchor: .top)
+        }
+        }
+        
             .task {
                 await model.loadEventsIfNeeded()
                 await model.loadAIRuns()
@@ -1809,6 +1879,141 @@ struct AllTransactionsScreen: View {
     }
 }
 
+
+/// 付费墙。
+///
+/// 三条自我约束：
+///   · **先讲清楚什么免费**（记账、账本、导出都在免费里），再讲 Pro 多什么——
+///     否则用户会以为"记账要收费"而直接离开；
+///   · 价格只用 StoreKit 给的本地化字符串，不自己拼；
+///   · 没有可售商品时如实说明（未配置/未登录），不假装能买。
+struct PaywallScreen: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: YZSpacing.large) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("语账 Pro").font(.title.bold())
+                        Text(model.effectiveEntitlement.isPro
+                             ? "你已开通 Pro，谢谢支持。"
+                             : "记账永远免费。Pro 买的是**深度与算力**。")
+                            .font(YZTypography.primary).foregroundStyle(.secondary)
+                    }
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Pro 包含").font(YZTypography.sectionHeader)
+                        ForEach(FeatureGate.paywallFeatures, id: \.rawValue) { feature in
+                            VStack(alignment: .leading, spacing: 3) {
+                                Label(feature.displayName, systemImage: "sparkles")
+                                    .font(YZTypography.primary)
+                                Text(feature.detail)
+                                    .font(YZTypography.meta).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .padding(YZSpacing.large)
+                    .background(.background.secondary, in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("免费就有").font(YZTypography.sectionHeader)
+                        ForEach(FeatureGate.freeHighlights, id: \.self) { line in
+                            Label(line, systemImage: "checkmark")
+                                .font(YZTypography.meta).foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(YZSpacing.large)
+                    .background(.background.secondary, in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
+
+                    if model.effectiveEntitlement.isPro {
+                        if let renewal = model.effectiveEntitlement.renewalDescription {
+                            Text(renewal).font(YZTypography.meta).foregroundStyle(.secondary)
+                        }
+                    } else if model.proProducts.isEmpty {
+                        Text("暂时没有可订阅的商品（可能是还没配置或未登录 App Store）。免费功能不受影响。")
+                            .font(YZTypography.meta).foregroundStyle(.secondary)
+                    } else {
+                        ForEach(model.proProducts, id: \.id) { product in
+                            Button {
+                                Task { await model.purchase(product.id) }
+                            } label: {
+                                HStack {
+                                    Text(product.displayName).font(YZTypography.primary)
+                                    Spacer()
+                                    Text("\(product.displayPrice) / \(product.periodDescription)")
+                                        .font(YZTypography.meta).monospacedDigit()
+                                }
+                                .frame(minHeight: 44)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(model.purchaseInFlight)
+                        }
+                    }
+
+                    Button("恢复购买") { Task { await model.restorePurchases() } }
+                        .font(YZTypography.meta)
+
+                    Text("订阅由 App Store 结算，可随时在系统「设置 → Apple ID → 订阅」里取消。取消后 Pro 功能在到期日停止，已记录的账目不受影响。")
+                        .font(YZTypography.micro).foregroundStyle(.tertiary)
+                }
+                .padding(YZSpacing.large)
+            }
+            .navigationTitle("订阅")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
+            }
+            .task {
+                await model.loadProProducts()
+                await model.refreshEntitlement()
+            }
+        }
+    }
+}
+
+/// 被 Pro 锁住的功能卡（替代直接藏掉数据：告诉用户"这里有东西，且怎么解锁"）。
+struct ProLockedCard: View {
+    @Environment(AppModel.self) private var model
+    let feature: ProFeature
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label(feature.displayName, systemImage: "lock")
+                .font(YZTypography.primary)
+            Text(feature.detail)
+                .font(YZTypography.meta).foregroundStyle(.secondary)
+            Button("了解 Pro") { model.showPaywall = true }
+                .font(YZTypography.meta.weight(.semibold))
+                .frame(minHeight: 44)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(YZSpacing.large)
+        .background(.background.secondary, in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
+    }
+}
+
+/// 隐私政策 / 用户协议（离线可读）。
+///
+/// 文本来自 `LegalText`（Sources/YuzhangProduct/LegalText.swift）——
+/// 与代码行为的一致性由 `LegalTextTests` 守着，避免"政策腐烂"。
+struct LegalDocumentScreen: View {
+    let title: String
+    let body_: String
+
+    var body: some View {
+        ScrollView {
+            Text(body_)
+                .font(YZTypography.primary)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(YZSpacing.large)
+        }
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
 
 /// 重复记账管理页：看清"哪些会自动记、下次什么时候、多少钱"，可暂停/删除。
 struct RecurringPlansScreen: View {

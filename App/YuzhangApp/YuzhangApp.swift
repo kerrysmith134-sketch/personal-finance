@@ -260,6 +260,138 @@ final class AppModel {
 
     var detailTransaction: YuzhangDomain.Transaction?
 
+    // MARK: - 订阅（Pro）
+
+    /// 订阅通道：生产用 StoreKit，QA/预览可用 Mock（由 bootstrap 注入）。
+    var subscriptions: (any SubscriptionPort)?
+    private(set) var entitlement: Entitlement = .free
+    private(set) var proProducts: [SubscriptionProduct] = []
+    var showPaywall = false
+    private(set) var purchaseInFlight = false
+
+    /// 门控的**唯一入口**：界面一律问它，不自己判断 isPro。
+    func allows(_ feature: ProFeature) -> Bool {
+        FeatureGate.allows(feature, entitlement: effectiveEntitlement)
+    }
+
+    /// QA/截图：`yuzhang.debugPro=true` 直接按 Pro 呈现（正常用户走不到）。
+    var effectiveEntitlement: Entitlement {
+        if UserDefaults.standard.bool(forKey: "yuzhang.debugPro") {
+            return .pro(expiresAt: nil, isInGracePeriod: false)
+        }
+        return entitlement
+    }
+
+    @MainActor
+    func refreshEntitlement() async {
+        guard let subscriptions else { return }
+        entitlement = await subscriptions.currentEntitlement()
+    }
+
+    @MainActor
+    func loadProProducts() async {
+        guard let subscriptions else { return }
+        proProducts = await subscriptions.products()
+    }
+
+    @MainActor
+    func purchase(_ productID: String) async {
+        guard let subscriptions, !purchaseInFlight else { return }
+        purchaseInFlight = true
+        defer { purchaseInFlight = false }
+        do {
+            entitlement = try await subscriptions.purchase(productID: productID)
+            showPaywall = false
+            notice("已开通 Pro，谢谢支持")
+        } catch let error as SubscriptionError {
+            // 用户取消不该弹错误（那是他的选择）；其余如实说明
+            switch error {
+            case .cancelled: break
+            case .pending: notice("购买待确认（可能需要家长批准）", isError: true)
+            case .unavailable: notice("暂时没有可订阅的商品，请稍后再试", isError: true)
+            case .failed(let reason): notice("购买未完成：\(reason)", isError: true)
+            }
+        } catch {
+            notice("购买未完成：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    @MainActor
+    func restorePurchases() async {
+        guard let subscriptions else { return }
+        do {
+            entitlement = try await subscriptions.restore()
+            if entitlement.isPro {
+                showPaywall = false
+                notice("已恢复 Pro")
+            } else {
+                notice("没有找到可恢复的订阅", isError: true)
+            }
+        } catch {
+            notice("恢复失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    /// 订阅状态（「我的」页展示）。
+    var subscriptionStatusText: String {
+        if effectiveEntitlement.isPro {
+            return effectiveEntitlement.renewalDescription ?? "已开通"
+        }
+        return "免费版（记账永久免费）"
+    }
+
+    /// 当前会不会联网、为什么——把事实摊开，而不是让用户去读政策。
+    var networkUsageSummary: String {
+        if cloudAIEnabled, !cloudAPIKey.isEmpty {
+            return "云端 AI 已开启（提问时会发送口径摘要）"
+        }
+        return "当前不联网（记录外币时才查一次汇率）"
+    }
+
+    /// 清空**全部**本地数据：账本 + 小票图片 + 云端 AI 密钥。
+    ///
+    /// 为什么必须有这个入口：隐私政策要写"你怎么删除数据"，而在此之前 App 里
+    /// **没有任何删除路径**——只能卸载重装。承诺与能力对不上。
+    /// 清空后立刻重建最小可用状态（默认分类 + 一个现金账户），不让用户面对一个坏掉的空壳。
+    @MainActor
+    func wipeAllData() async {
+        guard let store else { return }
+        do {
+            _ = try await store.wipeAllData()
+        } catch {
+            notice("清空失败：\(error.localizedDescription)", isError: true)
+            return
+        }
+        // 小票图片一并删除（否则账目删了、照片还在，等于没删干净）
+        if let directory = Self.receiptsDirectory() {
+            let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+            for file in files { try? FileManager.default.removeItem(at: file) }
+        }
+        // 云端 AI 密钥也清掉（它属于"我的数据"）
+        Self.secrets.delete(Self.legacyCloudKeyDefaultsKey)
+        UserDefaults.standard.removeObject(forKey: Self.legacyCloudKeyDefaultsKey)
+        cloudAPIKey = ""
+
+        // 重建最小可用状态：默认分类 + 一个现金账户（否则首页空得没法用）
+        do {
+            try await store.seedDefaultCategories()
+            if try await store.fetchAccounts().isEmpty {
+                _ = try await store.createAccount(name: "现金", type: .cash, currency: .cny, initialBalanceMinor: 0)
+            }
+        } catch {
+            notice("清空后重建基础数据失败：\(error.localizedDescription)", isError: true)
+        }
+        pendingDrafts = []
+        detailTransaction = nil
+        receiptRawText = nil
+        receiptAmountCandidates = []
+        receiptRows = []
+        receiptScanNote = nil
+        await refresh()
+        await reloadRecurringPlans()
+        notice("已清空全部本地数据")
+    }
+
     /// 小票图片目录：Documents/receipts。
     static func receiptsDirectory() -> URL? {
         guard let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return nil }
@@ -400,6 +532,9 @@ final class AppModel {
                 clock: clock, timeZone: timeZone
             )
             reminders = UserNotificationReminderPort()
+            // 订阅通道：StoreKit（未配置商品时会返回空列表，付费墙如实说明）
+            subscriptions = StoreKitSubscriptionStore()
+            entitlement = await subscriptions?.currentEntitlement() ?? .free
             _ = try? await store.abandonStaleAIRuns()   // 审计收尾：清掉进程被杀留下的孤儿 running
             LaunchMetrics.mark("bootstrap-done")
             await refresh()
@@ -449,6 +584,11 @@ final class AppModel {
             } else {
                 notice("读不到 QA 小票图片：\(path)", isError: true)
             }
+        }
+
+        // QA/截图：yuzhang.debugPaywall=true 直接打开付费墙
+        if defaults.bool(forKey: "yuzhang.debugPaywall") {
+            showPaywall = true
         }
 
         // 打开第一笔交易详情（验证从二级页也能弹出 sheet）
@@ -2023,6 +2163,9 @@ struct RootView: View {
             DraftEditorSheet(entry: entry)
                 .environment(model)
         }
+        .sheet(isPresented: $model.showPaywall) {
+            PaywallScreen().environment(model)
+        }
         .sheet(isPresented: $showWeeklyReview) {
             WeeklyReviewSheet(review: model.weeklyReview())
         }
@@ -2892,7 +3035,10 @@ struct RootView: View {
                 }
             }
 
-            if let forecast = model.forecast {
+            // 门控 2/3：趋势预测需要模型 → Pro（免费用户看到一张说明卡，而不是空白）
+            if !model.allows(.advancedAnalysis) {
+                ProLockedCard(feature: .advancedAnalysis)
+            } else if let forecast = model.forecast {
                 let flow = model.cashflow(for: .month)
                 let projectedNet = flow.incomeMinor - forecast.p50Minor
                 VStack(alignment: .leading, spacing: 6) {

@@ -13,6 +13,9 @@ targets:
     platform: iOS
     sources:
       - path: YuzhangApp
+      # 隐私清单随包分发（App Store 会校验；缺失或与实际行为不符会被拒）
+      - path: YuzhangApp/PrivacyInfo.xcprivacy
+        buildPhase: resources
     dependencies:
       - package: YuzhangPackage
         products:

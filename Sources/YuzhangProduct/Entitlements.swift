@@ -1,0 +1,189 @@
+import Foundation
+import os
+
+// 订阅与权益（v0）。
+//
+// 设计原则（与产品哲学一致：复杂留给自己，简单留给用户）：
+//   1. **核心记账永久免费**——记账、账本、预算、目标、重复记账、本地分析、导出与备份。
+//      把"记一笔账"锁在付费墙后面对一个记账 App 来说是自杀，也不符合"数据是你自己的"。
+//   2. 付费买的是**深度与算力**：AI 解释（要花钱调用模型）、高级分析（归因/异常/预测）。
+//   3. **门控策略只有一处**（`FeatureGate`）：哪些功能需要订阅、付费墙上怎么写，
+//      都由同一张表决定并由测试校验两者一致——避免"墙上一套、代码一套"。
+//   4. 没有服务端校验：订阅状态来自 StoreKit，本地只做缓存；离线时按上次已知状态放行
+//      （宁可让付过费的人多用几天，也不要把人挡在门外）。
+
+/// 需要订阅才能用的功能。
+public enum ProFeature: String, CaseIterable, Sendable {
+    /// 云端 AI 解释与 Agentic 问答（要调用第三方模型，有真实成本）
+    case cloudAI
+    /// 高级分析：支出归因、异常检测、趋势预测
+    case advancedAnalysis
+    /// 小票的 LLM 判读（在 OCR 之上的语义纠错）
+    case receiptAI
+
+    /// 付费墙上的一句话说明（与门控表同源）。
+    public var displayName: String {
+        switch self {
+        case .cloudAI: return "云端 AI 解释"
+        case .advancedAnalysis: return "高级分析"
+        case .receiptAI: return "小票智能判读"
+        }
+    }
+
+    public var detail: String {
+        switch self {
+        case .cloudAI:
+            return "用你自己的 API Key 接入模型，把数字讲成人话；理解开放式问题（「为什么这个月这么紧」）。"
+        case .advancedAnalysis:
+            // 文案必须与**实际门控的位置**一致：代码里锁的是异常检测与预测这两块。
+            // 支出归因属于"看自己的数据"，保持免费——写在付费墙上就是虚假宣传。
+            return "异常日检测（哪一天明显超了）、30/90 天趋势预测。"
+        case .receiptAI:
+            return "OCR 读花的小票，由模型结合上下文纠错——金额仍必须能在票面逐字找到。"
+        }
+    }
+}
+
+/// 权益状态。
+public enum Entitlement: Sendable, Equatable {
+    case free
+    case pro(expiresAt: Date?, isInGracePeriod: Bool)
+
+    public var isPro: Bool {
+        if case .pro = self { return true }
+        return false
+    }
+
+    /// 到期时间的展示文案（永久/试用/续订中）。
+    public var renewalDescription: String? {
+        guard case .pro(let expiresAt, let grace) = self else { return nil }
+        if grace { return "订阅宽限期（系统正在尝试续订）" }
+        guard let expiresAt else { return "已购买" }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "yyyy年M月d日"
+        return "有效期至 \(formatter.string(from: expiresAt))"
+    }
+}
+
+/// 商品（付费墙上展示用）。
+public struct SubscriptionProduct: Sendable, Equatable {
+    public let id: String
+    public let displayName: String
+    public let displayPrice: String        // 由 StoreKit 本地化后给出，禁自己拼价格
+    public let periodDescription: String
+
+    public init(id: String, displayName: String, displayPrice: String, periodDescription: String) {
+        self.id = id
+        self.displayName = displayName
+        self.displayPrice = displayPrice
+        self.periodDescription = periodDescription
+    }
+}
+
+public enum SubscriptionError: Error, Equatable {
+    case unavailable        // 没有可售商品（未配置/未登录/网络不可用）
+    case cancelled          // 用户取消
+    case pending            // 待家长批准等
+    case failed(String)
+}
+
+/// 订阅通道抽象：生产用 StoreKit 2（App 层实现），测试与预览用 Mock。
+public protocol SubscriptionPort: Sendable {
+    func products() async -> [SubscriptionProduct]
+    func currentEntitlement() async -> Entitlement
+    func purchase(productID: String) async throws -> Entitlement
+    func restore() async throws -> Entitlement
+}
+
+/// 门控策略——**唯一一处**决定"什么功能需要订阅"。
+public enum FeatureGate {
+    /// 该功能是否需要订阅。
+    public static func requiresSubscription(_ feature: ProFeature) -> Bool {
+        // 当前策略：三项都属于"深度与算力"，都需要订阅。
+        // 若将来决定把某一项免费（例如为了口碑），**只改这里**。
+        true
+    }
+
+    public static func allows(_ feature: ProFeature, entitlement: Entitlement) -> Bool {
+        !requiresSubscription(feature) || entitlement.isPro
+    }
+
+    /// 付费墙上要列出的功能（与 requiresSubscription 同源，测试会校验一致）。
+    public static var paywallFeatures: [ProFeature] {
+        ProFeature.allCases.filter { requiresSubscription($0) }
+    }
+
+    /// 免费版包含什么（付费墙上的"免费也有"清单，避免用户以为记账要付费）。
+    public static let freeHighlights = [
+        "记账：语音、文字、小票拍照",
+        "账本、分类、账户、预算、目标",
+        "重复记账（订阅 / 房贷 / 房租）",
+        "本地分析（收支、趋势、构成）",
+        "导出 CSV / 完整备份与恢复",
+        "数据只存本机，不联网、不上传",
+    ]
+}
+
+/// 测试与预览用：内存订阅通道。
+public final class MockSubscriptionStore: SubscriptionPort, @unchecked Sendable {
+    private struct State {
+        var entitlement: Entitlement
+        var products: [SubscriptionProduct]
+        var purchaseError: SubscriptionError?
+    }
+
+    // 用 OSAllocatedUnfairLock（作用域锁）而不是 NSLock：
+    // NSLock 的 lock/unlock 在 async 上下文里不可用，而这些都是 async 方法。
+    private let state: OSAllocatedUnfairLock<State>
+
+    public init(
+        entitlement: Entitlement = .free,
+        products: [SubscriptionProduct] = [
+            SubscriptionProduct(id: "com.yuzhang.pro.yearly", displayName: "语账 Pro 年付",
+                                displayPrice: "¥68.00", periodDescription: "每年"),
+            SubscriptionProduct(id: "com.yuzhang.pro.monthly", displayName: "语账 Pro 月付",
+                                displayPrice: "¥8.00", periodDescription: "每月"),
+        ]
+    ) {
+        self.state = OSAllocatedUnfairLock(initialState: State(
+            entitlement: entitlement, products: products, purchaseError: nil
+        ))
+    }
+
+    /// 让测试构造"购买失败"。
+    public func setPurchaseError(_ error: SubscriptionError?) {
+        state.withLock { $0.purchaseError = error }
+    }
+
+    public func setEntitlement(_ value: Entitlement) {
+        state.withLock { $0.entitlement = value }
+    }
+
+    public func products() async -> [SubscriptionProduct] {
+        state.withLock { $0.products }
+    }
+
+    public func currentEntitlement() async -> Entitlement {
+        state.withLock { $0.entitlement }
+    }
+
+    public func purchase(productID: String) async throws -> Entitlement {
+        try state.withLock { current in
+            if let purchaseError = current.purchaseError { throw purchaseError }
+            guard current.products.contains(where: { $0.id == productID }) else {
+                throw SubscriptionError.unavailable
+            }
+            let expires = Calendar.current.date(byAdding: .year, value: 1, to: Date())
+            current.entitlement = .pro(expiresAt: expires, isInGracePeriod: false)
+            return current.entitlement
+        }
+    }
+
+    public func restore() async throws -> Entitlement {
+        try state.withLock { current in
+            if let purchaseError = current.purchaseError { throw purchaseError }
+            return current.entitlement
+        }
+    }
+}
