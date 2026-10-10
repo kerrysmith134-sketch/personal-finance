@@ -35,6 +35,17 @@ public enum CategoryVisuals {
         case "人情": return .init(symbol: "gift.fill", tint: .pink)
         case "宠物": return .init(symbol: "pawprint.fill", tint: .orange)
         case "运动": return .init(symbol: "figure.run", tint: .green)
+        case "其他": return .init(symbol: "ellipsis.circle.fill", tint: .gray)
+
+        // 收入口径（与支出用色区分：收入一律绿系，一眼能分清流入/流出）
+        case "工资": return .init(symbol: "banknote.fill", tint: .green)
+        case "奖金": return .init(symbol: "sparkles", tint: .green)
+        case "报销": return .init(symbol: "doc.text.fill", tint: .mint)
+        case "红包": return .init(symbol: "envelope.fill", tint: .red)
+        case "退款": return .init(symbol: "arrow.uturn.left", tint: .teal)
+        case "理财收益": return .init(symbol: "chart.line.uptrend.xyaxis", tint: .green)
+        case "其他收入": return .init(symbol: "plus.circle.fill", tint: .gray)
+
         default: return .init(symbol: "ellipsis.circle.fill", tint: .gray)
         }
     }

@@ -60,3 +60,25 @@ final class ReceiptOCRTests: XCTestCase {
         XCTAssertNil(ReceiptOCR.likelyTotalLine(in: ["星巴克", "拿铁 32.00"]))
     }
 }
+
+// MARK: 分类图标覆盖（不允许分类落到灰色占位）
+
+extension ReceiptOCRTests {
+    /// 每个预置分类都必须有专属图标——收入类缺映射会全部显示成灰色气泡（真实缺陷）。
+    func testEveryPresetCategoryHasDistinctVisual() {
+        let expense = ["餐饮", "咖啡饮品", "外卖", "交通", "加油", "购物", "日用", "服饰", "数码",
+                       "娱乐", "旅行", "医疗", "教育", "住房", "通讯", "订阅", "人情", "宠物", "运动", "其他"]
+        let income = ["工资", "奖金", "报销", "红包", "退款", "理财收益", "其他收入"]
+        let placeholder = "ellipsis.circle.fill"
+        for name in expense + income {
+            let symbol = CategoryVisuals.visual(for: name).symbol
+            XCTAssertFalse(symbol.isEmpty, "\(name) 缺图标")
+            if name != "其他" {   // 「其他」本身就用省略号，允许
+                XCTAssertNotEqual(symbol, placeholder, "\(name) 落到了灰色占位图标")
+            }
+        }
+        // 收入与支出应能一眼区分色调（抽查代表性分类）
+        XCTAssertEqual(CategoryVisuals.visual(for: "工资").tint, .green)
+        XCTAssertEqual(CategoryVisuals.visual(for: "餐饮").tint, .orange)
+    }
+}

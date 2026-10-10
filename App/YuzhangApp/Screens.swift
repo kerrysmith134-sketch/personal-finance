@@ -143,8 +143,9 @@ struct LedgerScreen: View {
                         }
                     }
                 } else {
-                    Section("全部交易（点击编辑）") {
-                        ForEach(model.transactions.reversed(), id: \.id) { tx in
+                    Section("全部交易") {
+                        // 只内联最近 5 笔（明细下钻）——否则账本页会因为交易变多而无限变长
+                        ForEach(model.transactions.reversed().prefix(5), id: \.id) { tx in
                             Button {
                                 model.detailTransaction = tx
                             } label: {
@@ -159,6 +160,16 @@ struct LedgerScreen: View {
                                     Label("复制金额", systemImage: "doc.on.doc")
                                 }
                             }
+                        }
+                        NavigationLink {
+                            AllTransactionsScreen()
+                        } label: {
+                            HStack {
+                                Label("查看全部 \(model.transactions.count) 笔", systemImage: "list.bullet.rectangle")
+                                Spacer()
+                                Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
+                            }
+                            .frame(minHeight: 44)
                         }
                     }
                 }
@@ -648,8 +659,6 @@ struct MeScreen: View {
     @State private var showExportShare = false
     @State private var showBillImporter = false
     @State private var showBackupImporter = false
-    @State private var renameTarget: CategoryRecord?
-    @State private var renameText = ""
     @State private var showBufferEditor = false
     @State private var bufferInput = ""
 
@@ -755,47 +764,36 @@ struct MeScreen: View {
                     }
                 }
 
-                if !model.learningLog.isEmpty {
-                    Section(header: Label("学习防火墙", systemImage: "shield.checkered")) {
-                        Text("语账只把「证据充足、前后一致、与你显式设定不冲突」的行为记入长期记忆。被拒的也会留档。")
-                            .font(.caption2).foregroundStyle(.tertiary)
-                        ForEach(Array(model.learningLog.enumerated()), id: \.offset) { _, entry in
-                            HStack(alignment: .top, spacing: 8) {
-                                Image(systemName: entry.accepted ? "checkmark.circle.fill" : "xmark.circle.fill")
-                                    .font(.caption2)
-                                    .foregroundStyle(entry.accepted ? .green : .secondary)
-                                    .frame(width: 14)
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(entry.value).font(.caption)
-                                    Text(entry.accepted ? "已记入记忆（\(entry.key)）"
-                                                        : entry.reasons.joined(separator: "；"))
-                                        .font(.system(size: 11)).foregroundStyle(.tertiary)
-                                }
-                            }
+                Section(header: Label("学习防火墙", systemImage: "shield.checkered")) {
+                    NavigationLink {
+                        LearningFirewallScreen()
+                    } label: {
+                        HStack {
+                            itemRow("学习判决记录", icon: "shield.checkered", tint: .indigo)
+                            Spacer()
+                            Text(model.learningLog.isEmpty ? "暂无判决" : "\(model.learningLog.count) 条")
+                                .foregroundStyle(.secondary)
                         }
+                        .frame(minHeight: 44)
                     }
+                    Text("语账只把「证据充足、前后一致、与你显式设定不冲突」的行为记入长期记忆；被拒的也留档。")
+                        .font(.caption2).foregroundStyle(.tertiary)
                 }
 
                 Section(header: Label("语账如何理解我", systemImage: "brain.head.profile")) {
-                    if model.learnedMappings.isEmpty {
-                        Text("还没有学习记录。你每次确认或修改分类，语账都会记住。")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    ForEach(model.learnedMappings, id: \.merchant) { mapping in
-                        HStack(spacing: 12) {
-                            CategoryBadge(name: mapping.category)
-                            Text(mapping.merchant)
+                    // 映射数量随使用增长 → 索引页只给入口，明细下钻（页面不随数据变长）
+                    NavigationLink {
+                        LearnedMappingsScreen()
+                    } label: {
+                        HStack {
+                            itemRow("已记住的商户分类", icon: "brain.head.profile", tint: .teal)
                             Spacer()
-                            Image(systemName: "arrow.right").font(.caption2).foregroundStyle(.tertiary)
-                            Text(mapping.category).font(.subheadline).foregroundStyle(.secondary)
+                            Text(model.learnedMappings.isEmpty ? "还没有" : "\(model.learnedMappings.count) 项")
+                                .foregroundStyle(.secondary)
                         }
-                        .swipeActions(edge: .trailing) {
-                            Button(role: .destructive) {
-                                Task { await model.forgetMapping(mapping.merchant) }
-                            } label: { Label("撤销", systemImage: "arrow.uturn.backward") }
-                        }
+                        .frame(minHeight: 44)
                     }
-                    Text("这些映射来自你的确认。左滑可撤销（AI 学到的东西，你随时能收回）。")
+                    Text("这些映射来自你的确认，随时可撤销（AI 学到的东西你能收回）。")
                         .font(.caption2).foregroundStyle(.tertiary)
                 }
 
@@ -816,24 +814,16 @@ struct MeScreen: View {
                 }
 
                 Section(header: Label("分类", systemImage: "tag")) {
-                    ForEach(model.categories, id: \.id) { category in
-                        HStack(spacing: 12) {
-                            CategoryBadge(name: category.name)
-                            Text(category.name)
+                    // 27 个分类不再内联平铺（太长）——索引页保持一行，明细下钻
+                    NavigationLink {
+                        CategoryManagerScreen()
+                    } label: {
+                        HStack {
+                            itemRow("管理分类", icon: "tag.fill", tint: .teal)
+                            Spacer()
+                            Text("\(model.categories.count) 个").foregroundStyle(.secondary)
                         }
-                            .swipeActions(edge: .leading) {
-                                Button {
-                                    renameTarget = category
-                                    renameText = category.name
-                                } label: { Label("重命名", systemImage: "pencil") }
-                                .tint(.blue)
-                            }
-                            .swipeActions(edge: .trailing) {
-                                // PRD §7.3：删除分类，交易归「其他」；「其他」本身由数据层保护
-                                Button(role: .destructive) {
-                                    Task { await model.deleteCategory(category) }
-                                } label: { Label("删除", systemImage: "trash") }
-                            }
+                        .frame(minHeight: 44)
                     }
                 }
 
@@ -949,19 +939,6 @@ struct MeScreen: View {
                 }
             } message: {
                 Text("这笔钱永远不会被建议花掉")
-            }
-            .alert("重命名分类", isPresented: Binding(
-                get: { renameTarget != nil },
-                set: { if !$0 { renameTarget = nil } }
-            )) {
-                TextField("新名称", text: $renameText)
-                Button("取消", role: .cancel) { renameTarget = nil }
-                Button("保存") {
-                    if let target = renameTarget, !renameText.trimmingCharacters(in: .whitespaces).isEmpty {
-                        Task { await model.renameCategory(target, to: renameText) }
-                    }
-                    renameTarget = nil
-                }
             }
             .sheet(isPresented: $showExportShare) {
                 if let csv = model.csvExport {
@@ -1265,5 +1242,229 @@ struct BudgetEditorSheet: View {
             get: { drafts[id] ?? "" },
             set: { drafts[id] = $0 }
         )
+    }
+}
+
+
+// MARK: - 下钻子页（长列表移出索引页）
+
+/// 分类管理：重命名 / 删除。索引页只保留入口，避免 27 行把「我的」拉得很长。
+struct CategoryManagerScreen: View {
+    @Environment(AppModel.self) private var model
+    @State private var renameTarget: CategoryRecord?
+    @State private var renameText = ""
+
+    private var expenseCategories: [CategoryRecord] { model.categories.filter { $0.kind == .expense } }
+    private var incomeCategories: [CategoryRecord] { model.categories.filter { $0.kind == .income } }
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(expenseCategories, id: \.id) { category in row(category) }
+            } header: {
+                Text("支出分类（\(expenseCategories.count)）")
+            }
+            Section {
+                ForEach(incomeCategories, id: \.id) { category in row(category) }
+            } header: {
+                Text("收入分类（\(incomeCategories.count)）")
+            } footer: {
+                Text("左滑重命名或删除。删除后该分类的交易会归入「其他」，账本不丢数据。")
+            }
+        }
+        .navigationTitle("分类")
+        .alert("重命名分类", isPresented: Binding(
+            get: { renameTarget != nil },
+            set: { if !$0 { renameTarget = nil } }
+        )) {
+            TextField("分类名", text: $renameText)
+            Button("取消", role: .cancel) { renameTarget = nil }
+            Button("保存") {
+                if let target = renameTarget {
+                    Task { await model.renameCategory(target, to: renameText) }
+                }
+                renameTarget = nil
+            }
+        }
+    }
+
+    private func row(_ category: CategoryRecord) -> some View {
+        HStack(spacing: 12) {
+            CategoryBadge(name: category.name)
+            Text(category.name)
+            Spacer()
+            Text(category.kind == .income ? "收入" : "")
+                .font(.caption2).foregroundStyle(.secondary)
+        }
+        .frame(minHeight: 44)
+        .swipeActions(edge: .leading) {
+            Button {
+                renameTarget = category
+                renameText = category.name
+            } label: { Label("重命名", systemImage: "pencil") }
+            .tint(.blue)
+        }
+        .swipeActions(edge: .trailing) {
+            Button(role: .destructive) {
+                Task { await model.deleteCategory(category) }
+            } label: { Label("删除", systemImage: "trash") }
+        }
+    }
+}
+
+/// 全部交易：按日分组，点进详情可编辑分类/备注或更正（删除/冲销）。
+/// 移到子页后，账本页不再随交易数量无限变长。
+struct AllTransactionsScreen: View {
+    @Environment(AppModel.self) private var model
+
+    private var grouped: [(day: Date, transactions: [YuzhangDomain.Transaction])] {
+        let calendar = Calendar.current
+        let buckets = Dictionary(grouping: model.transactions) { calendar.startOfDay(for: $0.occurredAt) }
+        return buckets.keys.sorted(by: >).map { ($0, (buckets[$0] ?? []).sorted { $0.occurredAt > $1.occurredAt }) }
+    }
+
+    var body: some View {
+        List {
+            ForEach(grouped, id: \.day) { group in
+                Section(Self.dayTitle(group.day)) {
+                    ForEach(group.transactions, id: \.id) { tx in
+                        Button {
+                            model.detailTransaction = tx
+                        } label: {
+                            HStack(spacing: 12) {
+                                CategoryBadge(name: Self.label(for: tx, model: model))
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 6) {
+                                        Text(Self.label(for: tx, model: model)).font(.subheadline)
+                                        if tx.financialStatus != .active {
+                                            Text(tx.financialStatus == .deleted ? "已删除" : "已冲销")
+                                                .font(.caption2.weight(.semibold))
+                                                .padding(.horizontal, 6).padding(.vertical, 1)
+                                                .background(Color.secondary.opacity(0.18), in: Capsule())
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
+                                    Text(DateFormatter.short.string(from: tx.occurredAt))
+                                        .font(.caption2).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Text(Self.amountText(tx))
+                                    .monospacedDigit()
+                                    .foregroundStyle(tx.type == .income ? .green : .primary)
+                            }
+                            .opacity(tx.financialStatus == .active ? 1 : 0.45)
+                            .frame(minHeight: 44)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+        .navigationTitle("全部交易")
+        .overlay {
+            if model.transactions.isEmpty {
+                ContentUnavailableView("还没有账目", systemImage: "tray", description: Text("回首页说一句「咖啡 35」"))
+            }
+        }
+    }
+
+    static func label(for tx: YuzhangDomain.Transaction, model: AppModel) -> String {
+        if let categoryID = tx.categoryID,
+           let name = model.categories.first(where: { $0.id == categoryID })?.name {
+            return name
+        }
+        switch tx.type {
+        case .income: return "收入"
+        case .expense: return "支出"
+        case .transfer: return "转账"
+        case .refund: return "退款"
+        }
+    }
+
+    static func amountText(_ tx: YuzhangDomain.Transaction) -> String {
+        let sign = tx.type == .income ? "+" : (tx.type == .transfer ? "" : "−")
+        return String(format: "%@¥%.2f", sign, Double(tx.amount.minorUnits) / 100)
+    }
+
+    static func dayTitle(_ day: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "M月d日 EEEE"
+        return formatter.string(from: day)
+    }
+}
+
+
+/// 已记住的商户→分类映射（可撤销）。数量随使用增长，故独立成页。
+struct LearnedMappingsScreen: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        List {
+            if model.learnedMappings.isEmpty {
+                ContentUnavailableView(
+                    "还没有学习记录", systemImage: "brain.head.profile",
+                    description: Text("你每次确认或修改分类，语账都会记住。")
+                )
+            } else {
+                Section {
+                    ForEach(model.learnedMappings, id: \.merchant) { mapping in
+                        HStack(spacing: 12) {
+                            CategoryBadge(name: mapping.category)
+                            Text(mapping.merchant)
+                            Spacer()
+                            Image(systemName: "arrow.right").font(.caption2).foregroundStyle(.tertiary)
+                            Text(mapping.category).font(.subheadline).foregroundStyle(.secondary)
+                        }
+                        .frame(minHeight: 44)
+                        .swipeActions(edge: .trailing) {
+                            Button(role: .destructive) {
+                                Task { await model.forgetMapping(mapping.merchant) }
+                            } label: { Label("撤销", systemImage: "arrow.uturn.backward") }
+                        }
+                    }
+                } footer: {
+                    Text("左滑撤销：AI 学到的东西，你随时能收回。撤销只影响以后的自动分类，不改动已有账目。")
+                }
+            }
+        }
+        .navigationTitle("语账如何理解我")
+    }
+}
+
+/// 学习防火墙判决记录（哪些被记入、哪些被拒、为什么）。
+struct LearningFirewallScreen: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        List {
+            if model.learningLog.isEmpty {
+                ContentUnavailableView(
+                    "还没有判决记录", systemImage: "shield.checkered",
+                    description: Text("语账会在账本积累出足够证据后开始评估行为模式。")
+                )
+            } else {
+                Section {
+                    ForEach(Array(model.learningLog.enumerated()), id: \.offset) { _, entry in
+                        HStack(alignment: .top, spacing: 10) {
+                            Image(systemName: entry.accepted ? "checkmark.circle.fill" : "xmark.circle.fill")
+                                .font(.callout)
+                                .foregroundStyle(entry.accepted ? .green : .secondary)
+                                .frame(width: 18)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(entry.value).font(.subheadline)
+                                Text(entry.accepted ? "已记入长期记忆（\(entry.key)）"
+                                                    : entry.reasons.joined(separator: "；"))
+                                    .font(.caption2).foregroundStyle(.secondary)
+                            }
+                        }
+                        .frame(minHeight: 44)
+                    }
+                } footer: {
+                    Text("被拒的记录也保留：你可以看到语账「没学」什么、以及为什么。")
+                }
+            }
+        }
+        .navigationTitle("学习防火墙")
     }
 }
