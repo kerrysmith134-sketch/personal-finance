@@ -47,6 +47,23 @@ public protocol BudgetSettingPort: Sendable {
     func monthlyBudget() async throws -> Int64?
 }
 
+/// 分类预算（每月上限）。注意：预算不是事实——实际支出永远由账本现算。
+public struct CategoryBudget: Hashable, Codable, Sendable {
+    public let categoryID: CategoryID
+    public let monthlyMinor: Int64
+
+    public init(categoryID: CategoryID, monthlyMinor: Int64) {
+        self.categoryID = categoryID
+        self.monthlyMinor = monthlyMinor
+    }
+}
+
+public protocol BudgetDirectory: Sendable {
+    func fetchCategoryBudgets() async throws -> [CategoryBudget]
+    /// 设置/清除某分类的月预算（nil = 清除）。
+    func setCategoryBudget(categoryID: CategoryID, monthlyMinor: Int64?) async throws
+}
+
 /// 记忆写入端口（updateMemory 动作的承载；写入仍须过 Learning Firewall）。
 public protocol MemoryWritingPort: Sendable {
     func writeMemory(_ item: MemoryItem) async throws

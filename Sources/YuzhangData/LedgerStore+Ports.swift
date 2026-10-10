@@ -769,3 +769,31 @@ extension LedgerStore {
         }
     }
 }
+
+// MARK: - 分类预算（迁移 008）
+
+extension LedgerStore: BudgetDirectory {
+    public func fetchCategoryBudgets() async throws -> [CategoryBudget] {
+        try db.rows("SELECT category_id, monthly_minor FROM category_budgets").compactMap { row in
+            guard let idText = row["category_id"]?.text, let id = UUID(uuidString: idText),
+                  let amount = row["monthly_minor"]?.int, amount > 0 else { return nil }
+            return CategoryBudget(categoryID: CategoryID(id), monthlyMinor: amount)
+        }
+    }
+
+    public func setCategoryBudget(categoryID: CategoryID, monthlyMinor: Int64?) async throws {
+        if let monthlyMinor {
+            guard monthlyMinor > 0 else { throw LedgerError.invalidAmount }
+            try db.run(
+                """
+                INSERT INTO category_budgets (category_id, monthly_minor, updated_at) VALUES (?,?,?)
+                ON CONFLICT(category_id) DO UPDATE SET monthly_minor = excluded.monthly_minor,
+                                                       updated_at = excluded.updated_at
+                """,
+                [.text(categoryID.rawValue.uuidString), .int(monthlyMinor), .text(ISO8601.string(from: Date()))]
+            )
+        } else {
+            try db.run("DELETE FROM category_budgets WHERE category_id = ?", [.text(categoryID.rawValue.uuidString)])
+        }
+    }
+}

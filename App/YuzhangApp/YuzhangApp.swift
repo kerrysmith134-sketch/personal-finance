@@ -387,8 +387,18 @@ final class AppModel {
             }
         }
 
+        // 分类预算状态（账本页进度 + 控制塔候选 + Ask 的 get_budgets 工具共用）
+        let budgetRecords = (try? await store.fetchCategoryBudgets()) ?? []
+        budgetStatuses = BudgetEngine.statuses(
+            transactions: transactions, categories: categories, budgets: budgetRecords,
+            reference: Date(), currency: .cny, calendar: calendar
+        )
+        categoryBudgets = budgetRecords
+
         // 待关注队列：Control Tower 仲裁（优先级 + 注意力预算 + 通知门槛），Silent 也留档
         var candidates: [IntelligenceCandidate] = []
+        // 预算偏快/超支 → P2 候选（刻意不是 P0/P1：不碰硬约束，不该喊成紧急事故）
+        candidates.append(contentsOf: BudgetEngine.candidates(from: budgetStatuses))
         for (goal, _) in goalProgress {
             if let plan = goalPlans[goal.id], plan.driftLevel == .severe || plan.driftLevel == .constraintBreach {
                 let isBreach = plan.driftLevel == .constraintBreach
@@ -847,6 +857,17 @@ final class AppModel {
     private(set) var personalModel: PersonalModel?
     /// 商户名查表（账本页「消费去向」排行用）
     private(set) var merchantNames: [MerchantID: String] = [:]
+    /// 分类预算（记录 + 执行状态）
+    private(set) var categoryBudgets: [CategoryBudget] = []
+    private(set) var budgetStatuses: [CategoryBudgetStatus] = []
+
+    /// 设置/清除某分类的月预算（账本页交互入口）。
+    @MainActor
+    func setCategoryBudget(_ categoryID: CategoryID, monthlyYuan: Int64?) async {
+        guard let store else { return }
+        try? await store.setCategoryBudget(categoryID: categoryID, monthlyMinor: monthlyYuan.map { $0 * 100 })
+        await refresh()
+    }
 
     /// 长期记忆条目（含历史版本；UI 只看 isActive）
     private(set) var memories: [MemoryItem] = []
@@ -1260,7 +1281,7 @@ final class AppModel {
                     goals: goalProgress, recurring: recurring,
                     incomeModel: incomeModel, forecast: forecast, profile: profile,
                     sheet: sheet, timeline: cashTimeline, bufferMinor: bufferMinorValue(),
-                    merchantNames: merchantNames,
+                    budgetStatuses: budgetStatuses, merchantNames: merchantNames,
                     reference: Date(), timeZone: timeZone
                 )
                 let turn = await AgentLoop.run(
@@ -1884,6 +1905,7 @@ struct RootView: View {
         case "get_profile": return "画像"
         case "calculate_scenario": return "情景推演"
         case "calculate_debt": return "贷款计算"
+        case "get_budgets": return "预算"
         default: return name
         }
     }

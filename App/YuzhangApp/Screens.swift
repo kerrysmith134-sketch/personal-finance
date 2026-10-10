@@ -14,6 +14,7 @@ import YuzhangProduct
 // MARK: - Ledger Tab
 
 struct LedgerScreen: View {
+    @State private var showBudgetEditor = false
     @Environment(AppModel.self) private var model
     @State private var period: ReportPeriod = .month
 
@@ -105,6 +106,8 @@ struct LedgerScreen: View {
                     }
                 }
 
+                budgetSection
+
                 subscriptionSection
 
                 spendingRhythmSection
@@ -169,6 +172,9 @@ struct LedgerScreen: View {
             )) { box in
                 TransactionDetailSheet(transaction: box.value)
             }
+            .sheet(isPresented: $showBudgetEditor) {
+                BudgetEditorSheet()
+            }
         }
     }
 
@@ -179,6 +185,80 @@ struct LedgerScreen: View {
         if ratio >= 0.67 { return AnyShapeStyle(Color.orange.gradient) }
         if ratio >= 0.34 { return AnyShapeStyle(Color.teal.gradient) }
         return AnyShapeStyle(Color.teal.opacity(0.45).gradient)
+    }
+
+    /// 分类预算（进度条 + 一句话结论 + 设置入口）。
+    /// 判断"超没超"结合月内进度——月中花 60% 不等于超支，避免误报制造焦虑。
+    @ViewBuilder
+    private var budgetSection: some View {
+        Section {
+            if model.budgetStatuses.isEmpty {
+                Text("还没有设置预算。给常超的分类设一个月度上限，语账会在花得偏快时提醒你。")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                ForEach(model.budgetStatuses, id: \.categoryID) { status in
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 10) {
+                            CategoryBadge(name: status.categoryName)
+                            Text(status.categoryName)
+                            Spacer()
+                            Text("¥\(status.spentMinor / 100) / ¥\(status.budgetMinor / 100)")
+                                .font(.subheadline).monospacedDigit()
+                                .foregroundStyle(status.pace == .over ? .red : .primary)
+                        }
+                        GeometryReader { geometry in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(.quaternary)
+                                Capsule()
+                                    .fill(budgetTint(status.pace).gradient)
+                                    .frame(width: max(3, geometry.size.width * min(1, status.usagePercent)))
+                                // 月内进度刻度：超过它才叫"偏快"
+                                Rectangle()
+                                    .fill(.primary.opacity(0.35))
+                                    .frame(width: 1.5)
+                                    .offset(x: geometry.size.width * min(1, status.monthProgressPercent / 100))
+                            }
+                        }
+                        .frame(height: 6)
+                        Text(budgetConclusion(status))
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 3)
+                }
+            }
+            Text("预算只是你设的上限；实际支出永远按账本现算。")
+                .font(.caption2).foregroundStyle(.tertiary)
+        } header: {
+            HStack {
+                Text("分类预算")
+                Spacer()
+                Button("设置") { showBudgetEditor = true }
+                    .font(.caption)
+                    .frame(minHeight: 44)
+            }
+        }
+    }
+
+    private func budgetTint(_ pace: CategoryBudgetStatus.Pace) -> Color {
+        switch pace {
+        case .onTrack: return .teal
+        case .watch: return .orange
+        case .over: return .red
+        case .noBudget: return .gray
+        }
+    }
+
+    private func budgetConclusion(_ status: CategoryBudgetStatus) -> String {
+        switch status.pace {
+        case .over:
+            return "已超预算 ¥\(status.overMinor / 100)（按当前节奏月末约 ¥\(status.projectedMonthEndMinor / 100)）"
+        case .watch:
+            return "花得比计划快（月内进度 \(Int(status.monthProgressPercent))%）· 余下每天约 ¥\(status.suggestedDailyRemainingMinor / 100)"
+        case .onTrack:
+            return "节奏正常 · 余下每天约 ¥\(status.suggestedDailyRemainingMinor / 100)"
+        case .noBudget:
+            return ""
+        }
     }
 
     /// 订阅与周期义务（订阅发现：月度成本 + 下次扣费，按时间升序）。
@@ -1054,5 +1134,79 @@ struct WeeklyReviewSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
         }
+    }
+}
+
+
+/// 分类预算编辑：只列支出分类，输入"每月上限"（元）。留空即清除。
+/// 设计取舍：不做多级预算/结转/模板——那会背离"复杂留给我们、简单留给用户"。
+struct BudgetEditorSheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @State private var drafts: [CategoryID: String] = [:]
+    @FocusState private var focused: CategoryID?
+
+    private var expenseCategories: [CategoryRecord] {
+        model.categories.filter { $0.kind == .expense }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(expenseCategories, id: \.id) { category in
+                        HStack(spacing: 12) {
+                            CategoryBadge(name: category.name)
+                            Text(category.name)
+                            Spacer()
+                            TextField("未设置", text: binding(for: category.id))
+                                .keyboardType(.numberPad)
+                                .multilineTextAlignment(.trailing)
+                                .monospacedDigit()
+                                .frame(maxWidth: 120)
+                                .focused($focused, equals: category.id)
+                            Text("元/月").font(.caption).foregroundStyle(.secondary)
+                        }
+                        .frame(minHeight: 44)
+                    }
+                } footer: {
+                    Text("只填你在意的几个分类即可；留空表示不设上限（语账不会替你假设）。")
+                }
+            }
+            .navigationTitle("每月预算")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") {
+                        Task {
+                            for category in expenseCategories {
+                                let text = drafts[category.id] ?? ""
+                                let yuan = Int64(text.trimmingCharacters(in: .whitespaces))
+                                let existing = model.categoryBudgets.first { $0.categoryID == category.id }
+                                if let yuan, yuan > 0 {
+                                    if existing?.monthlyMinor != yuan * 100 {
+                                        await model.setCategoryBudget(category.id, monthlyYuan: yuan)
+                                    }
+                                } else if existing != nil {
+                                    await model.setCategoryBudget(category.id, monthlyYuan: nil)
+                                }
+                            }
+                            dismiss()
+                        }
+                    }
+                }
+            }
+            .onAppear {
+                for budget in model.categoryBudgets {
+                    drafts[budget.categoryID] = String(budget.monthlyMinor / 100)
+                }
+            }
+        }
+    }
+
+    private func binding(for id: CategoryID) -> Binding<String> {
+        Binding(
+            get: { drafts[id] ?? "" },
+            set: { drafts[id] = $0 }
+        )
     }
 }

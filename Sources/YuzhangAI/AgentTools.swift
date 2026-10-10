@@ -19,6 +19,8 @@ public struct AgentSnapshot: Sendable {
     public var sheet: BalanceSheet?
     public var timeline: CashFlowTimeline?
     public var bufferMinor: Int64?
+    /// 分类预算状态（已算好；工具只读）
+    public var budgetStatuses: [CategoryBudgetStatus] = []
     public var merchantNames: [MerchantID: String]
     public var reference: Date
     public var timeZone: TimeZone
@@ -28,6 +30,7 @@ public struct AgentSnapshot: Sendable {
         goals: [(goal: GoalDefinition, progress: GoalProgress)], recurring: [RecurringSeries],
         incomeModel: IncomeModel?, forecast: ExpenseForecast?, profile: PersonalProfile?,
         sheet: BalanceSheet?, timeline: CashFlowTimeline?, bufferMinor: Int64?,
+        budgetStatuses: [CategoryBudgetStatus] = [],
         merchantNames: [MerchantID: String] = [:],
         reference: Date, timeZone: TimeZone
     ) {
@@ -42,6 +45,7 @@ public struct AgentSnapshot: Sendable {
         self.sheet = sheet
         self.timeline = timeline
         self.bufferMinor = bufferMinor
+        self.budgetStatuses = budgetStatuses
         self.merchantNames = merchantNames
         self.reference = reference
         self.timeZone = timeZone
@@ -184,6 +188,22 @@ public enum AgentTools {
                 "weekend_intensity":\(profile.weekendIntensity.map { String(format: "%.1f", $0) } ?? "null"),\
                 "sufficiency":"\(profile.sufficiency)"}
                 """
+            },
+
+            AgentTool(
+                name: "get_budgets",
+                description: "各分类预算执行情况：预算、已花、剩余、是否超支/花得偏快",
+                arguments: []
+            ) { _ in
+                guard !snapshot.budgetStatuses.isEmpty else {
+                    return "{\"available\":false,\"reason\":\"还没有设置分类预算\"}"
+                }
+                let json = snapshot.budgetStatuses.map { status in
+                    "{\"category\":\"\(status.categoryName)\",\"budget_minor\":\(status.budgetMinor),"
+                        + "\"spent_minor\":\(status.spentMinor),\"remaining_minor\":\(status.remainingMinor),"
+                        + "\"pace\":\"\(status.pace.rawValue)\"}"
+                }.joined(separator: ",")
+                return "{\"budgets\":[\\(json)]}"
             },
 
             AgentTool(

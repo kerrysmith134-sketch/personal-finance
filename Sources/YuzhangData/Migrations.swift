@@ -4,7 +4,7 @@ import Foundation
 // 001 基线对应 Migrations/001_initial.sql；两处必须同步维护（测试校验一致性）。
 
 enum Migrations {
-    static let latestVersion: Int64 = 7
+    static let latestVersion: Int64 = 8
 
     static let migration001 = """
     -- 语账 Ledger 基线（Truth 表族 + 版本表）
@@ -137,6 +137,9 @@ enum Migrations {
         if current < 7 {
             try applyStep(db, migration007AppSettings, toVersion: 7)
         }
+        if current < 8 {
+            try applyStep(db, migration008CategoryBudgets, toVersion: 8)
+        }
     }
 
     /// 单步迁移：独立事务 + 版本戳；失败整体回滚（docs/03 §4）。
@@ -192,6 +195,16 @@ enum Migrations {
         created_at TEXT NOT NULL
     );
     CREATE INDEX idx_learning_log_created ON learning_log(created_at);
+    """
+
+    /// 008：分类预算（对标 YNAB Category Templates 的日常闭环；每月口径）。
+    /// 只存"每类每月上限"，实际支出始终由账本现算（预算不是真值，账本才是）。
+    static let migration008CategoryBudgets = """
+    CREATE TABLE category_budgets (
+        category_id TEXT PRIMARY KEY,
+        monthly_minor INTEGER NOT NULL CHECK (monthly_minor > 0),
+        updated_at TEXT NOT NULL
+    );
     """
 
     /// 007：应用设置 KV（月度预算等 updateBudget 类动作的持久化位置）。
