@@ -237,3 +237,71 @@ public enum LedgerAnalytics {
         }
     }
 }
+
+// MARK: - 支出趋势（随所选周期变化的时间序列）
+
+/// 支出趋势点：按日或按月分桶。
+/// 为什么需要它：原先「近 7 天支出」是写死的 7 天，与页面顶部的周期选择器矛盾——
+/// 用户选了「今年」却看到 7 天图，这是最刺眼的逻辑错乱。趋势必须跟随周期。
+public struct SpendingTrendPoint: Hashable, Sendable {
+    public let date: Date
+    public let amountMinor: Int64
+}
+
+public enum TrendGranularity: String, Sendable {
+    case day
+    case month
+}
+
+public extension LedgerAnalytics {
+    /// 按周期生成支出趋势：短期按日、长期按月（避免今年画出 365 根柱子）。
+    /// 空桶也会返回（图表需要连续的时间轴，否则会误导为"那天没数据"= 没有柱子）。
+    static func spendingTrend(
+        transactions: [Transaction],
+        period: DateInterval,
+        granularity: TrendGranularity,
+        currency: CurrencyCode,
+        reference: Date,
+        calendar: Calendar
+    ) -> [SpendingTrendPoint] {
+        let expenseByDay: [Date: Int64] = {
+            var buckets: [Date: Int64] = [:]
+            for t in transactions where t.financialStatus == .active && t.workflowStatus == .confirmed {
+                guard t.type == .expense, t.amount.currency == currency,
+                      containsHalfOpen(t.occurredAt, period) else { continue }
+                buckets[calendar.startOfDay(for: t.occurredAt), default: 0] += t.amount.minorUnits
+            }
+            return buckets
+        }()
+
+        switch granularity {
+        case .day:
+            var points: [SpendingTrendPoint] = []
+            var day = calendar.startOfDay(for: period.start)
+            let end = min(calendar.startOfDay(for: period.end), calendar.startOfDay(for: reference))
+            while day <= end {
+                points.append(SpendingTrendPoint(date: day, amountMinor: expenseByDay[day] ?? 0))
+                guard let next = calendar.date(byAdding: .day, value: 1, to: day) else { break }
+                day = next
+            }
+            return points
+
+        case .month:
+            // 按月聚合：以月首为桶
+            var byMonth: [Date: Int64] = [:]
+            for (day, amount) in expenseByDay {
+                guard let monthStart = calendar.date(from: calendar.dateComponents([.year, .month], from: day)) else { continue }
+                byMonth[monthStart, default: 0] += amount
+            }
+            var points: [SpendingTrendPoint] = []
+            guard let firstMonth = calendar.date(from: calendar.dateComponents([.year, .month], from: period.start)) else { return [] }
+            var month = firstMonth
+            while month <= period.end {
+                points.append(SpendingTrendPoint(date: month, amountMinor: byMonth[month] ?? 0))
+                guard let next = calendar.date(byAdding: .month, value: 1, to: month) else { break }
+                month = next
+            }
+            return points
+        }
+    }
+}

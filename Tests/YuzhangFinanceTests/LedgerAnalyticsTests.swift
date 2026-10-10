@@ -156,3 +156,45 @@ final class LedgerAnalyticsTests: XCTestCase {
         XCTAssertEqual(curve.last?.cumulativeMinor, 50_000, "1000 − 200 − 300 = 500")
     }
 }
+
+// MARK: 支出趋势（随周期变化；修掉"选了今年却看 7 天图"的矛盾）
+
+extension LedgerAnalyticsTests {
+    func testTrendBucketsDailyForShortPeriod() {
+        let txs = [tx(.expense, 100, daysAgo: 1), tx(.expense, 200, daysAgo: 5), tx(.expense, 50, daysAgo: 40)]
+        let period = DateInterval(start: reference.addingTimeInterval(-10 * 86_400), end: reference)
+        let points = LedgerAnalytics.spendingTrend(
+            transactions: txs, period: period, granularity: .day,
+            currency: cny, reference: reference, calendar: calendar
+        )
+        XCTAssertEqual(points.count, 11, "含首尾 11 天（空桶也返回，保证时间轴连续）")
+        // 最后一点是"今天"（今天还没消费 → 0），昨天是倒数第二点
+        XCTAssertEqual(points.last?.amountMinor, 0, "今天尚无支出")
+        XCTAssertEqual(points[points.count - 2].amountMinor, 10_000, "昨天 ¥100")
+        XCTAssertEqual(points.first?.amountMinor, 0, "最早一天无支出 → 0 而不是缺行")
+        // 40 天前那笔不在窗口内
+        XCTAssertEqual(points.reduce(Int64(0)) { $0 + $1.amountMinor }, 30_000, "窗口内合计 ¥300")
+    }
+
+    func testTrendBucketsMonthlyForYear() {
+        let txs = [tx(.expense, 100, daysAgo: 5), tx(.expense, 200, daysAgo: 40), tx(.expense, 300, daysAgo: 200)]
+        let period = DateInterval(start: reference.addingTimeInterval(-365 * 86_400), end: reference)
+        let points = LedgerAnalytics.spendingTrend(
+            transactions: txs, period: period, granularity: .month,
+            currency: cny, reference: reference, calendar: calendar
+        )
+        XCTAssertGreaterThanOrEqual(points.count, 12, "按年应聚合到月，而不是 365 根柱子")
+        XCTAssertEqual(points.reduce(Int64(0)) { $0 + $1.amountMinor }, 60_000, "一年内合计 ¥600")
+        XCTAssertTrue(points.allSatisfy { calendar.component(.day, from: $0.date) == 1 }, "月桶以月首为键")
+    }
+
+    func testTrendIsTransferNeutralAndRefundAware() {
+        let txs = [tx(.expense, 500, daysAgo: 1), tx(.transfer, 9_999, daysAgo: 1)]
+        let period = DateInterval(start: reference.addingTimeInterval(-7 * 86_400), end: reference)
+        let points = LedgerAnalytics.spendingTrend(
+            transactions: txs, period: period, granularity: .day,
+            currency: cny, reference: reference, calendar: calendar
+        )
+        XCTAssertEqual(points.reduce(Int64(0)) { $0 + $1.amountMinor }, 50_000, "转账不计入支出趋势")
+    }
+}

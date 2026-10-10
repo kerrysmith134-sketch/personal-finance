@@ -17,17 +17,34 @@ struct LedgerScreen: View {
     @State private var showBudgetEditor = false
     @Environment(AppModel.self) private var model
     @State private var period: ReportPeriod = .month
+    /// 同一份账本的三种看法（苹果在 Health/Stocks 里的模式）：
+    /// 概览＝现在怎么样 · 分析＝为什么这样 · 明细＝具体是什么。
+    /// 取代此前"折叠/展开"——切换一键完成，且每组内容都短、互不遮挡。
+    @State private var scope: LedgerScope = {
+        // QA/截图：yuzhang.debugLedgerScope = overview|analysis|details
+        switch UserDefaults.standard.string(forKey: "yuzhang.debugLedgerScope") {
+        case "analysis": return .analysis
+        case "details": return .details
+        default: return .overview
+        }
+    }()
+
+    enum LedgerScope: String, CaseIterable, Identifiable {
+        case overview = "概览"
+        case analysis = "分析"
+        case details = "明细"
+        var id: String { rawValue }
+    }
 
     var body: some View {
         NavigationStack {
             List {
                 Section {
-                    Picker("周期", selection: $period) {
-                        ForEach(ReportPeriod.allCases, id: \.self) { p in
-                            Text(p.rawValue).tag(p)
-                        }
+                    Picker("视角", selection: $scope) {
+                        ForEach(LedgerScope.allCases) { s in Text(s.rawValue).tag(s) }
                     }
                     .pickerStyle(.segmented)
+                    .listRowSeparator(.hidden)
 
                     let flow = model.cashflow(for: period)
                     HStack {
@@ -40,15 +57,15 @@ struct LedgerScreen: View {
                     .frame(maxWidth: .infinity)
                 }
 
-                if !model.transactions.isEmpty {
-                    let week = model.last7DayExpenses()
-                    let peak = week.map(\.yuan).max() ?? 0
-                    Section("近 7 天支出") {
-                        Chart(week, id: \.day) { point in
+                if scope == .overview, !model.transactions.isEmpty {
+                    let trend = model.spendingTrend(for: period)
+                    let peak = trend.map(\.yuan).max() ?? 0
+                    Section(period == .year ? "逐月支出" : "逐日支出") {
+                        Chart(trend, id: \.date) { point in
                             BarMark(
-                                x: .value("日", point.day, unit: .day),
+                                x: .value("时间", point.date, unit: period == .year ? .month : .day),
                                 y: .value("支出", point.yuan),
-                                width: .fixed(18)
+                                width: .fixed(period == .year ? 24 : 18)
                             )
                             .foregroundStyle(barStyle(point.yuan, peak: peak))
                             .cornerRadius(5)
@@ -61,13 +78,18 @@ struct LedgerScreen: View {
                             }
                         }
                         .chartXAxis {
-                            AxisMarks(values: .stride(by: .day, count: 2)) { value in
+                            AxisMarks(values: period == .year
+                                      ? .stride(by: .month)
+                                      : .stride(by: .day, count: period == .month ? 5 : 5)) { value in
                                 AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [3, 3]))
                                     .foregroundStyle(.quaternary)
                                 AxisValueLabel {
                                     if let date = value.as(Date.self) {
-                                        // 中文数字日期，避免英文月份（10/5）
-                                        Text("\(Calendar.current.component(.month, from: date))/\(Calendar.current.component(.day, from: date))")
+                                        let c = Calendar.current
+                                        // 中文数字日期/月份，避免英文 "Oct"
+                                        Text(period == .year
+                                             ? "\(c.component(.month, from: date))月"
+                                             : "\(c.component(.month, from: date))/\(c.component(.day, from: date))")
                                     }
                                 }
                             }
@@ -83,11 +105,12 @@ struct LedgerScreen: View {
                     }
                 }
 
-                budgetSection
+                if scope == .overview {
+                    budgetSection
+                }
 
-                // 分析类区块收进默认收起的可展开组：首屏只留"每天要看的"，
-                // 想深看再展开（页面不随功能增加而变长）
-                DisclosureGroup {
+                // 分析视角：为什么这样（趋势/结构/节奏/异常/去向/累计）
+                if scope == .analysis {
                 monthlyTrendSection
 
                 categoryTrendSection
@@ -100,12 +123,10 @@ struct LedgerScreen: View {
                 merchantRankSection
 
                 savingsCurveSection
-                } label: {
-                    Label("更多分析（趋势 · 环比 · 节奏 · 异常 · 去向 · 累计结余）", systemImage: "chart.bar.xaxis")
                 }
 
-                // 明细类区块同样收进可展开组
-                DisclosureGroup {
+                // 明细视角：具体是什么（分类/订阅/账户/交易）
+                if scope == .details {
                 Section("分类明细（点击看证据）") {
                     ForEach(model.distribution(for: period), id: \.name) { slice in
                         Button {
@@ -179,11 +200,23 @@ struct LedgerScreen: View {
                         }
                     }
                 }
-                } label: {
-                    Label("明细（分类 · 账户 · 订阅 · 全部交易）", systemImage: "list.bullet")
                 }
             }
             .navigationTitle("账本")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    // 周期是"数据窗口"而不是导航层级，放工具栏更贴切；
+                    // 且现在它确实作用于这一页的汇总/趋势/明细（此前图表写死 7 天，与它矛盾）
+                    Menu {
+                        Picker("周期", selection: $period) {
+                            ForEach(ReportPeriod.allCases, id: \.self) { p in Text(p.rawValue).tag(p) }
+                        }
+                    } label: {
+                        Label(period.rawValue, systemImage: "calendar")
+                            .font(.subheadline)
+                    }
+                }
+            }
             .refreshable { await model.refresh() }
             .task { await model.loadEventsIfNeeded() }
             .sheet(item: Binding(

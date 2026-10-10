@@ -712,6 +712,17 @@ final class AppModel {
         ).prefix(8).map { ($0.categoryName, Double($0.totalMinor) / 100) }
     }
 
+    /// 随周期变化的支出趋势（短期按日、长期按月）——图表必须跟随周期，
+    /// 否则会出现"选了今年却只看到 7 天"的逻辑矛盾。
+    @MainActor
+    func spendingTrend(for period: ReportPeriod) -> [(date: Date, yuan: Double)] {
+        LedgerAnalytics.spendingTrend(
+            transactions: transactions, period: period.interval,
+            granularity: period == .year ? .month : .day,
+            currency: .cny, reference: Date(), calendar: calendar
+        ).map { ($0.date, Double($0.amountMinor) / 100) }
+    }
+
     /// 近 7 天每日支出（趋势图）。
     @MainActor
     func last7DayExpenses() -> [(day: Date, yuan: Double)] {
