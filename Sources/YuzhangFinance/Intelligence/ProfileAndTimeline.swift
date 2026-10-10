@@ -145,7 +145,11 @@ public enum PersonalProfileEngine {
         }
         let expenses = confirmed.filter { $0.type == .expense }
         let expenseDates = expenses.map(\.occurredAt).sorted()
-        let observedDays = expenseDates.first.map { reference.timeIntervalSince($0) / 86_400 } ?? 0
+        // 观察窗口（天）。**至少按 1 天算**：首笔账可能是几分钟前才记的，
+        // 拿一个不足一天的窗口当分母会把日均消费放大成天文数字——
+        // 实测本月共花 ¥169.10，界面上却写「日均消费 ¥25,987.20」（放大了 154 倍）。
+        // 下面"月均支出"那条本来就写着"最少 7 天"，日均这里漏了同样的下限。
+        let observedDays = expenseDates.first.map { max(1.0, reference.timeIntervalSince($0) / 86_400) } ?? 0
         let sufficiency = observedDays >= 90 ? "D4" : observedDays >= 60 ? "D3" : observedDays >= 14 ? "D2" : "D1"
 
         // 固定支出（周期序列中位额）

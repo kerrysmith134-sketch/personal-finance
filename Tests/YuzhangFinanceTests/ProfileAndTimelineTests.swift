@@ -123,4 +123,60 @@ final class ProfileAndTimelineTests: XCTestCase {
         XCTAssertTrue(profile.insights.contains { $0.contains("周末") })
         XCTAssertTrue(profile.insights.contains { $0.contains("储蓄率") })
     }
+
+    // MARK: 财务画像：日均消费的下限
+
+    /// 首笔账就在几分钟前时，日均消费**不能**被放大成天文数字。
+    ///
+    /// 真实缺陷：新装当天记完 8 笔（合计 ¥169.10，全部发生在几分钟内），
+    /// 「我的」页上写的是「日均消费 ¥25,987.20」——分母是"距今 0.0065 天"。
+    /// 观察窗口不足一天时按一天算，日均就是当天实际花掉的数。
+    func testDailyPaceIsNotInflatedWhenHistoryIsMinutesOld() {
+        let minutesAgo = reference.addingTimeInterval(-9 * 60)      // 首笔账 9 分钟前
+        let txs = (0..<8).map { index in
+            Transaction(accountID: AccountID(), type: .expense,
+                        amount: Money(unchecked: 2_000 + Int64(index) * 100, currency: cny),
+                        occurredAt: minutesAgo, source: .manual)
+        }
+        let total = txs.reduce(Int64(0)) { $0 + $1.amount.minorUnits }   // ¥169.10
+
+        let profile = PersonalProfileEngine.build(
+            transactions: txs, merchantNames: [:], recurring: [], incomeModel: nil,
+            reference: reference, currency: cny, timeZone: calendar.timeZone
+        )
+
+        XCTAssertEqual(profile.dailyPaceMinor, total,
+                       "不足一天的观察窗口应按一天算：日均 = 当天实际支出（此前会放大到 ¥259,8720 级别）")
+    }
+
+    /// 不变量：日均消费永远不超过窗口内总支出（分母至少是 1 天）。
+    func testDailyPaceNeverExceedsTotalExpense() {
+        for daysAgo in [0.0, 0.001, 0.5, 1.0, 3.0, 30.0] {
+            let txs = (0..<5).map { index in
+                Transaction(accountID: AccountID(), type: .expense,
+                            amount: Money(unchecked: 1_000 * Int64(index + 1), currency: cny),
+                            occurredAt: reference.addingTimeInterval(-daysAgo * 86_400), source: .manual)
+            }
+            let total = txs.reduce(Int64(0)) { $0 + $1.amount.minorUnits }
+            let profile = PersonalProfileEngine.build(
+                transactions: txs, merchantNames: [:], recurring: [], incomeModel: nil,
+                reference: reference, currency: cny, timeZone: calendar.timeZone
+            )
+            XCTAssertLessThanOrEqual(profile.dailyPaceMinor, total,
+                                     "daysAgo=\(daysAgo)：日均不该超过总支出 \(total)")
+        }
+    }
+
+    /// 有足够历史时，日均仍按真实窗口算（不要因为下限而被"抬"成总支出）。
+    func testDailyPaceStillAveragesOverTheRealWindow() {
+        // 10 天前花 ¥1,000，最近 9 天没花 → 观察窗口 10 天，日均 ¥100
+        let tx = Transaction(accountID: AccountID(), type: .expense,
+                             amount: Money(unchecked: 100_000, currency: cny),
+                             occurredAt: reference.addingTimeInterval(-10 * 86_400), source: .manual)
+        let profile = PersonalProfileEngine.build(
+            transactions: [tx], merchantNames: [:], recurring: [], incomeModel: nil,
+            reference: reference, currency: cny, timeZone: calendar.timeZone
+        )
+        XCTAssertEqual(profile.dailyPaceMinor, 10_000)
+    }
 }
