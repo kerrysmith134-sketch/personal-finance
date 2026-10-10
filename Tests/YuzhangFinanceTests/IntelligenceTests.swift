@@ -298,7 +298,7 @@ extension IntelligenceTests {
             recurring: [], incomeModel: nil, goals: [goal],
             bufferMinor: 500_000, reference: Date(), currency: cny
         )
-        XCTAssertGreaterThan(input.availableCashMinor, Int64(0), "可用现金（现金类账户 + 本月净流）")
+        XCTAssertGreaterThan(input.availableCashMinor ?? 0, Int64(0), "可用现金（现金类账户 + 本月净流）")
         XCTAssertEqual(input.minimumCashBufferMinor ?? 0, Int64(500_000), "现金缓冲来自宪法")
         XCTAssertNotNil(input.requiredGoalContributionMinor, "目标月供")
         XCTAssertNotNil(input.riskAdjustmentMinor, "风险调整（本月剩余天的日常消费）")

@@ -200,7 +200,8 @@ public actor LedgerStore {
                 transactionID: TransactionID(txID),
                 type: EconomicEventType(rawValue: typeText) ?? .adjustment,
                 effects: effectsByEvent[eventIDText] ?? [],
-                occurredAt: occurred
+                occurredAt: occurred,
+                isVoided: (row["voided"]?.int ?? 0) == 1
             ))
         }
         return events

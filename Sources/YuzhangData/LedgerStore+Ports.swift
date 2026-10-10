@@ -1,5 +1,6 @@
 import Foundation
 import YuzhangDomain
+import YuzhangShared
 
 // LedgerStore 对 Domain 端口协议的实现（依赖倒置，docs/01 §2）：
 // Finance 层只看 LedgerPort / MerchantDirectory / CategoryDirectory，不知道 SQLite。
@@ -794,6 +795,122 @@ extension LedgerStore: BudgetDirectory {
             )
         } else {
             try db.run("DELETE FROM category_budgets WHERE category_id = ?", [.text(categoryID.rawValue.uuidString)])
+        }
+    }
+}
+
+// MARK: - 更正（Delete ≠ Reverse，迁移 009）
+
+extension LedgerStore {
+    public struct CorrectionOutcome: Hashable, Sendable {
+        public let mode: CorrectionMode
+        public let transactionID: TransactionID
+        public let relation: TransactionRelation?
+        public let newLedgerVersion: Int64
+    }
+
+    /// 更正一笔记录。语义（不可混用）：
+    /// - `.delete`：误记 → 状态 deleted
+    /// - `.reverse`：记错了 → 状态 reversed + 写冲销关系（用户随后重新记正确的）
+    /// 两者都会作废该记录的经济事件（派生状态不再包含它），但**事件行与关系都保留**。
+    @discardableResult
+    public func correct(
+        transactionID: TransactionID,
+        mode: CorrectionMode,
+        reason: String?,
+        clock: YuzhangClock = SystemClock()
+    ) async throws -> CorrectionOutcome {
+        let existing = try await fetchTransactions().first { $0.id == transactionID }
+        guard let transaction = existing else { throw LedgerError.unknownTransaction(transactionID.rawValue) }
+        // 已是终态的不能重复更正（幂等语义：第二次调用明确拒绝，而不是静默成功）
+        guard transaction.financialStatus == .active else {
+            throw LedgerError.correctionNotAllowed(status: transaction.financialStatus.rawValue)
+        }
+        let now = clock.now()
+
+        try db.execute("BEGIN IMMEDIATE")
+        do {
+            try db.run(
+                "UPDATE transactions SET financial_status = ?, updated_at = ? WHERE id = ?",
+                [
+                    .text(mode == .delete ? FinancialStatus.deleted.rawValue : FinancialStatus.reversed.rawValue),
+                    .text(ISO8601.string(from: now)),
+                    .text(transactionID.rawValue.uuidString),
+                ]
+            )
+            // 作废经济事件：派生状态排除，但行保留（历史不重写）
+            try db.run(
+                "UPDATE economic_events SET voided = 1 WHERE transaction_id = ?",
+                [.text(transactionID.rawValue.uuidString)]
+            )
+            // 审计链（谁在什么时候因为什么改了哪笔）
+            try db.run(
+                "INSERT INTO audit_events (id,actor_type,actor_id,action_type,target_type,target_id,result,created_at) VALUES (?,?,?,?,?,?,?,?)",
+                [
+                    .text(UUID().uuidString), .text("user"), .null,
+                    .text(mode == .delete ? "transaction_deleted" : "transaction_reversed"),
+                    .text("transaction"), .text(transactionID.rawValue.uuidString),
+                    .text(reason ?? ""), .text(ISO8601.string(from: now)),
+                ]
+            )
+            try db.execute("UPDATE ledger_metadata SET current_version = current_version + 1 WHERE id = 1")
+            try db.execute("COMMIT")
+        } catch {
+            try? db.execute("ROLLBACK")
+            throw error
+        }
+
+        // 冲销额外留关系链（delete 代表"从未发生"，不留业务关系）
+        var relation: TransactionRelation?
+        if mode == .reverse {
+            let record = TransactionRelation(
+                fromTransactionID: transactionID,
+                toTransactionID: transactionID,   // 自关联：本条被冲销，等待用户重记
+                type: .reversal,
+                reason: reason,
+                createdAt: now
+            )
+            try db.run(
+                "INSERT INTO transaction_relations (id,from_transaction_id,to_transaction_id,relation_type,reason,created_at) VALUES (?,?,?,?,?,?)",
+                [
+                    .text(record.id.uuidString), .text(transactionID.rawValue.uuidString),
+                    .text(transactionID.rawValue.uuidString), .text(TransactionRelationType.reversal.rawValue),
+                    reason.map { .text($0) } ?? .null, .text(ISO8601.string(from: now)),
+                ]
+            )
+            relation = record
+        }
+
+        let version = try await currentLedgerVersion()
+        return CorrectionOutcome(mode: mode, transactionID: transactionID, relation: relation, newLedgerVersion: version)
+    }
+
+    /// 审计事件（诊断与测试用；正式审计界面后续接入）。
+    public func debugAuditRows() async throws -> [String] {
+        try db.rows("SELECT action_type, result FROM audit_events ORDER BY created_at")
+            .compactMap { row in
+                guard let action = row["action_type"]?.text else { return nil }
+                return action + "|" + (row["result"]?.text ?? "")
+            }
+    }
+
+    /// 某笔记录的冲销关系（UI 展示"为什么它被冲销了"）。
+    public func fetchRelations(for transactionID: TransactionID) async throws -> [TransactionRelation] {
+        try db.rows(
+            "SELECT * FROM transaction_relations WHERE from_transaction_id = ? OR to_transaction_id = ? ORDER BY created_at",
+            [.text(transactionID.rawValue.uuidString), .text(transactionID.rawValue.uuidString)]
+        ).compactMap { row in
+            guard let idText = row["id"]?.text, let id = UUID(uuidString: idText),
+                  let fromText = row["from_transaction_id"]?.text, let from = UUID(uuidString: fromText),
+                  let toText = row["to_transaction_id"]?.text, let to = UUID(uuidString: toText),
+                  let typeText = row["relation_type"]?.text,
+                  let type = TransactionRelationType(rawValue: typeText),
+                  let createdText = row["created_at"]?.text,
+                  let created = ISO8601.date(from: createdText) else { return nil }
+            return TransactionRelation(
+                id: id, fromTransactionID: TransactionID(from), toTransactionID: TransactionID(to),
+                type: type, reason: row["reason"]?.text, createdAt: created
+            )
         }
     }
 }

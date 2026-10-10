@@ -4,7 +4,7 @@ import Foundation
 // 001 基线对应 Migrations/001_initial.sql；两处必须同步维护（测试校验一致性）。
 
 enum Migrations {
-    static let latestVersion: Int64 = 8
+    static let latestVersion: Int64 = 9
 
     static let migration001 = """
     -- 语账 Ledger 基线（Truth 表族 + 版本表）
@@ -140,6 +140,9 @@ enum Migrations {
         if current < 8 {
             try applyStep(db, migration008CategoryBudgets, toVersion: 8)
         }
+        if current < 9 {
+            try applyStep(db, migration009Corrections, toVersion: 9)
+        }
     }
 
     /// 单步迁移：独立事务 + 版本戳；失败整体回滚（docs/03 §4）。
@@ -195,6 +198,23 @@ enum Migrations {
         created_at TEXT NOT NULL
     );
     CREATE INDEX idx_learning_log_created ON learning_log(created_at);
+    """
+
+    /// 009：更正与关系链（Delete ≠ Reverse）。
+    /// 关键设计：更正不改写历史——`transactions.financial_status` 标记状态、
+    /// `economic_events.voided` 让派生状态排除它，事件行与关系链都保留（审计可回溯）。
+    static let migration009Corrections = """
+    ALTER TABLE economic_events ADD COLUMN voided INTEGER NOT NULL DEFAULT 0;
+
+    CREATE TABLE transaction_relations (
+        id TEXT PRIMARY KEY,
+        from_transaction_id TEXT NOT NULL,
+        to_transaction_id TEXT NOT NULL,
+        relation_type TEXT NOT NULL CHECK (relation_type IN ('reversal','transferLink')),
+        reason TEXT,
+        created_at TEXT NOT NULL
+    );
+    CREATE INDEX idx_relations_from ON transaction_relations(from_transaction_id);
     """
 
     /// 008：分类预算（对标 YNAB Category Templates 的日常闭环；每月口径）。

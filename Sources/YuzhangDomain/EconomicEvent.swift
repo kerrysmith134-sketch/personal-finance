@@ -42,19 +42,24 @@ public struct EconomicEvent: Hashable, Codable, Sendable {
     public let type: EconomicEventType
     public let effects: [EconomicEffect]
     public let occurredAt: Date
+    /// 作废标记：记录被删除或冲销后，其经济事件不再参与派生状态计算。
+    /// **事件行仍然保留**（审计痕迹不可抹除）——派生状态排除它，历史不重写。
+    public let isVoided: Bool
 
     public init(
         id: EconomicEventID = EconomicEventID(),
         transactionID: TransactionID,
         type: EconomicEventType,
         effects: [EconomicEffect],
-        occurredAt: Date
+        occurredAt: Date,
+        isVoided: Bool = false
     ) {
         self.id = id
         self.transactionID = transactionID
         self.type = type
         self.effects = effects
         self.occurredAt = occurredAt
+        self.isVoided = isVoided
     }
 }
 

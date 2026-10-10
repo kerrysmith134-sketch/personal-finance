@@ -18,6 +18,9 @@ public struct PrincipalID: Hashable, Codable, Sendable, CustomStringConvertible 
 
 public enum LedgerError: Error, Equatable, Sendable {
     case accountNotFound(AccountID)
+    case unknownTransaction(UUID)
+    /// 已处于终态（deleted/reversed）的记录不可重复更正——明确拒绝而非静默成功
+    case correctionNotAllowed(status: String)
     case categoryNameTaken(String)
     case accountArchived(AccountID)
     case invalidAmount

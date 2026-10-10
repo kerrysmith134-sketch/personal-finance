@@ -1083,6 +1083,9 @@ struct TransactionDetailSheet: View {
     let transaction: YuzhangDomain.Transaction
     @State private var note: String = ""
     @State private var categoryID: CategoryID?
+    @State private var showCorrection = false
+    @State private var correctionMode: CorrectionMode = .delete
+    @State private var correctionReason = ""
 
     var body: some View {
         NavigationStack {
@@ -1103,10 +1106,40 @@ struct TransactionDetailSheet: View {
                     }
                     TextField("备注", text: $note, axis: .vertical)
                 }
-                Text("金额和方向不可修改：请删除后重记（保持账本不变量）。")
-                    .font(.caption).foregroundStyle(.secondary)
+                Section {
+                    Button(role: .destructive) {
+                        correctionReason = ""
+                        correctionMode = .delete
+                        showCorrection = true
+                    } label: {
+                        Label("删除（这笔没发生）", systemImage: "trash")
+                            .frame(minHeight: 44)
+                    }
+                    Button {
+                        correctionReason = ""
+                        correctionMode = .reverse
+                        showCorrection = true
+                    } label: {
+                        Label("冲销（记错了，重新记）", systemImage: "arrow.uturn.backward")
+                            .frame(minHeight: 44)
+                    }
+                } footer: {
+                    Text("金额和方向不可直接修改（保持账本不变量）：误记用删除，记错用冲销。两者都不会计入统计，记录仍可回溯。")
+                }
             }
             .navigationTitle("交易详情")
+            .alert(correctionMode == .delete ? "删除这笔？" : "冲销这笔？", isPresented: $showCorrection) {
+                TextField("原因（可选）", text: $correctionReason)
+                Button("取消", role: .cancel) {}
+                Button(correctionMode == .delete ? "删除" : "冲销", role: .destructive) {
+                    Task {
+                        await model.correct(transactionID: transaction.id, mode: correctionMode, reason: correctionReason)
+                        dismiss()
+                    }
+                }
+            } message: {
+                Text(correctionMode.explanation)
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {

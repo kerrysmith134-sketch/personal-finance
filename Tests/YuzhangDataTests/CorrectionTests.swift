@@ -1,0 +1,146 @@
+import XCTest
+import YuzhangFinance
+import YuzhangShared
+@testable import YuzhangDomain
+@testable import YuzhangData
+
+/// 更正：Delete ≠ Reverse（规格 Phase 1 缺口）。
+/// 关键不变量：不物理删除、不重写历史；派生状态排除被更正的记录；
+/// 重复更正明确拒绝；冲销留下关系链与审计。
+final class CorrectionTests: XCTestCase {
+    private var store: LedgerStore!
+    private var account: Account!
+    private let ref = Date(timeIntervalSince1970: 1_760_000_000)
+
+    override func setUp() async throws {
+        store = try LedgerStore(inMemory: true)
+        try await store.seedDefaultCategories()
+        account = try await store.createAccount(name: "现金", type: .cash, currency: .cny, initialBalanceMinor: 1_000_000)
+    }
+
+    private func record(_ type: TransactionType, _ yuan: Int64, note: String = "") async throws -> YuzhangDomain.Transaction {
+        try await store.record(LedgerRecordCommand(
+            idempotencyKey: IdempotencyKey("corr-\(UUID().uuidString)"),
+            type: type,
+            amount: Money(unchecked: yuan * 100, currency: .cny),
+            accountID: account.id,
+            occurredAt: ref,
+            note: note.isEmpty ? nil : note,
+            source: .manual
+        ))
+    }
+
+    private func balance() async throws -> Int64 {
+        let accounts = try await store.fetchAccounts()
+        let events = try await store.fetchEvents()
+        let state = try FinancialStateEngine.replay(
+            accounts: accounts, events: events, ledgerVersion: try await store.currentLedgerVersion()
+        )
+        return state.balance(of: account.id)?.minorUnits ?? 0
+    }
+
+    // MARK: Delete（误记）
+
+    func testDeleteExcludesFromDerivedStateButKeepsHistory() async throws {
+        let expense = try await record(.expense, 200)
+        let balanceAfter1 = try await balance()
+        XCTAssertEqual(balanceAfter1, 980_000, "期初 1,000 元(1,000,000 分) − 200 元(20,000 分) = 980,000 分")
+
+        let outcome = try await store.correct(transactionID: expense.id, mode: .delete, reason: "重复记了", clock: FixedClock(ref))
+        XCTAssertEqual(outcome.mode, .delete)
+        XCTAssertNil(outcome.relation, "删除代表「从未发生」，不留业务关系")
+
+        let balanceAfter2 = try await balance()
+        XCTAssertEqual(balanceAfter2, 1_000_000, "删除后派生状态回到 1,000")
+        let all = try await store.fetchTransactions()
+        XCTAssertEqual(all.count, 1, "记录行保留（不物理删除，审计可回溯）")
+        XCTAssertEqual(all.first?.financialStatus, .deleted)
+        let events = try await store.fetchEvents()
+        XCTAssertTrue(events.allSatisfy { $0.isVoided }, "经济事件被作废但行仍在")
+    }
+
+    func testDeleteExcludesFromAnalytics() async throws {
+        let expense = try await record(.expense, 300)
+        _ = try await record(.expense, 100)
+        let period = DateInterval(start: ref.addingTimeInterval(-30 * 86_400), end: ref.addingTimeInterval(30 * 86_400))
+        let before = CashflowEngine.cashflow(transactions: try await store.fetchTransactions(), period: period, currency: .cny)
+        XCTAssertEqual(before.expenseMinor, 40_000, "400 元支出")
+
+        _ = try await store.correct(transactionID: expense.id, mode: .delete, reason: nil, clock: FixedClock(ref))
+        let after = CashflowEngine.cashflow(transactions: try await store.fetchTransactions(), period: period, currency: .cny)
+        XCTAssertEqual(after.expenseMinor, 10_000, "删除的 300 不再计入统计")
+    }
+
+    // MARK: Reverse（记错了）
+
+    func testReverseKeepsRelationChainAndVoidsEvents() async throws {
+        let expense = try await record(.expense, 500, note: "写错金额")
+        let outcome = try await store.correct(transactionID: expense.id, mode: .reverse, reason: "金额应为 50", clock: FixedClock(ref))
+
+        XCTAssertEqual(outcome.mode, .reverse)
+        XCTAssertNotNil(outcome.relation, "冲销必须留下关系链")
+        XCTAssertEqual(outcome.relation?.reason, "金额应为 50")
+        XCTAssertEqual(outcome.relation?.type, .reversal)
+
+        let balanceAfter3 = try await balance()
+        XCTAssertEqual(balanceAfter3, 1_000_000, "冲销后派生状态排除该笔")
+
+        let relations = try await store.fetchRelations(for: expense.id)
+        XCTAssertEqual(relations.count, 1)
+        XCTAssertEqual(relations.first?.fromTransactionID, expense.id)
+
+        let all = try await store.fetchTransactions()
+        XCTAssertEqual(all.first?.financialStatus, .reversed)
+    }
+
+    /// 更正不重写历史：事件行与审计事件都在。
+    func testCorrectionLeavesAuditTrail() async throws {
+        let expense = try await record(.expense, 100)
+        _ = try await store.correct(transactionID: expense.id, mode: .reverse, reason: "科目记错", clock: FixedClock(ref))
+        let rows = try await store.debugAuditRows()
+        XCTAssertTrue(rows.contains { $0.contains("transaction_reversed") }, "审计记录了更正动作：\(rows)")
+        XCTAssertTrue(rows.contains { $0.contains("科目记错") }, "审计记录了原因")
+    }
+
+    /// 重复更正明确拒绝（而不是静默成功）——终态不可再改。
+    func testSecondCorrectionIsRejected() async throws {
+        let expense = try await record(.expense, 100)
+        _ = try await store.correct(transactionID: expense.id, mode: .delete, reason: nil, clock: FixedClock(ref))
+        do {
+            _ = try await store.correct(transactionID: expense.id, mode: .reverse, reason: nil, clock: FixedClock(ref))
+            XCTFail("已删除的记录不应允许再次冲销")
+        } catch let error as LedgerError {
+            guard case .correctionNotAllowed(let status) = error else {
+                return XCTFail("应为 correctionNotAllowed，实际 \(error)")
+            }
+            XCTAssertEqual(status, "deleted")
+        }
+    }
+
+    func testCorrectingUnknownTransactionThrows() async throws {
+        do {
+            _ = try await store.correct(transactionID: TransactionID(), mode: .delete, reason: nil, clock: FixedClock(ref))
+            XCTFail("不存在的记录应抛错")
+        } catch let error as LedgerError {
+            guard case .unknownTransaction = error else { return XCTFail("应为 unknownTransaction") }
+        }
+    }
+
+    /// 更正会推进 LedgerVersion（派生状态变了，依赖它的缓存必须失效）。
+    func testCorrectionBumpsLedgerVersion() async throws {
+        _ = try await record(.expense, 100)
+        let before = try await store.currentLedgerVersion()
+        let expense = try await record(.expense, 50)
+        let outcome = try await store.correct(transactionID: expense.id, mode: .delete, reason: nil, clock: FixedClock(ref))
+        XCTAssertGreaterThan(outcome.newLedgerVersion, before)
+    }
+
+    /// 更正后再记一笔正确的：账本回到正确状态（这是真实工作流）。
+    func testCorrectThenRecordProperTransaction() async throws {
+        let wrong = try await record(.expense, 500, note: "记错成 500")
+        _ = try await store.correct(transactionID: wrong.id, mode: .reverse, reason: "实际 50", clock: FixedClock(ref))
+        _ = try await record(.expense, 50)
+        let balanceAfter4 = try await balance()
+        XCTAssertEqual(balanceAfter4, 995_000, "1,000 − 50（被冲销的 500 不计入）= 995 元 = 99,500 分")
+    }
+}

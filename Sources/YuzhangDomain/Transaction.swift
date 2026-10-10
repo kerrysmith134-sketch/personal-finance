@@ -129,3 +129,64 @@ public struct Account: Hashable, Codable, Sendable {
         self.updatedAt = updatedAt
     }
 }
+
+// MARK: - 更正（Delete ≠ Reverse）
+
+/// 用户发现记错时的两种更正方式，语义完全不同（**不可混用**）：
+/// - `delete`：这笔记录是误记（这笔钱从未发生）→ 标记删除，账本不再统计
+/// - `reverse`：这笔钱确实动过，但记错了（金额/方向/科目/账户）→ 标记冲销，
+///   并要求用户重新记一笔正确的；冲销留下关系链，便于回溯"当时错在哪"
+///
+/// 两者都**不物理删除**记录，也不重写历史：派生状态排除它，审计痕迹保留（INV-05/INV-16）。
+public enum CorrectionMode: String, Codable, Sendable, CaseIterable {
+    case delete
+    case reverse
+
+    public var title: String {
+        switch self {
+        case .delete: return "删除（误记）"
+        case .reverse: return "冲销（记错了）"
+        }
+    }
+
+    /// 给用户看的区别说明——这是最容易混淆的一步，必须讲清楚。
+    public var explanation: String {
+        switch self {
+        case .delete:
+            return "这笔其实没发生（例如重复记了、试手时录的）。删除后不计入任何统计，记录仍留在账本里可回溯。"
+        case .reverse:
+            return "这笔钱确实动过，但记错了金额/分类/账户。冲销后不计入统计，请再记一笔正确的；账本会保留两者的关联。"
+        }
+    }
+}
+
+/// 交易关系（冲销链、转账关联）。审计与解释的载体。
+public enum TransactionRelationType: String, Codable, Sendable {
+    case reversal
+    case transferLink
+}
+
+public struct TransactionRelation: Hashable, Codable, Sendable {
+    public let id: UUID
+    public let fromTransactionID: TransactionID
+    public let toTransactionID: TransactionID
+    public let type: TransactionRelationType
+    public let reason: String?
+    public let createdAt: Date
+
+    public init(
+        id: UUID = UUID(),
+        fromTransactionID: TransactionID,
+        toTransactionID: TransactionID,
+        type: TransactionRelationType,
+        reason: String? = nil,
+        createdAt: Date
+    ) {
+        self.id = id
+        self.fromTransactionID = fromTransactionID
+        self.toTransactionID = toTransactionID
+        self.type = type
+        self.reason = reason
+        self.createdAt = createdAt
+    }
+}

@@ -869,6 +869,26 @@ final class AppModel {
         }
     }
 
+    /// 更正一笔记录（删除/冲销）。更正会推进 LedgerVersion → 触发全量刷新
+    /// （统计、曲线、预算、控制塔全部随之更新）。
+    @MainActor
+    func correct(transactionID: TransactionID, mode: CorrectionMode, reason: String) async {
+        guard let store else { return }
+        do {
+            _ = try await store.correct(
+                transactionID: transactionID, mode: mode,
+                reason: reason.trimmingCharacters(in: .whitespaces).isEmpty ? nil : reason
+            )
+            detailTransaction = nil
+            cachedEvents = []          // 事件表变化（作废标记），强制重新加载
+            eventsLoaded = false
+            await refresh()
+            await ensureFinancialStateLoaded()
+        } catch {
+            session.fail("更正失败：\(error)")
+        }
+    }
+
     /// 退到后台时落盘：合并并截断 WAL。既缩短下次冷启动（免去重放整个 WAL），
     /// 也把强杀/崩溃后的恢复成本控制在小范围内。
     @MainActor

@@ -93,6 +93,9 @@ public enum FinancialStateEngine {
         let accountsByID = Dictionary(uniqueKeysWithValues: accounts.map { ($0.id, $0) })
         var state = initialState(accounts: accounts, ledgerVersion: 0)
         for event in events.sorted(by: { $0.occurredAt < $1.occurredAt }) {
+            // 作废事件（被删除/冲销的记录）不参与派生状态：这是"更正"能生效的关键，
+            // 同时事件行本身仍在库里（历史不被重写）
+            guard !event.isVoided else { continue }
             state = try apply(state, event: event, accountsByID: accountsByID)
         }
         return FinancialState(ledgerVersion: ledgerVersion, balances: state.balances)
