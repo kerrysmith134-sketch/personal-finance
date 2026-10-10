@@ -105,6 +105,8 @@ struct LedgerScreen: View {
                     }
                 }
 
+                subscriptionSection
+
                 spendingRhythmSection
 
                 anomalySection
@@ -177,6 +179,37 @@ struct LedgerScreen: View {
         if ratio >= 0.67 { return AnyShapeStyle(Color.orange.gradient) }
         if ratio >= 0.34 { return AnyShapeStyle(Color.teal.gradient) }
         return AnyShapeStyle(Color.teal.opacity(0.45).gradient)
+    }
+
+    /// 订阅与周期义务（订阅发现：月度成本 + 下次扣费，按时间升序）。
+    @ViewBuilder
+    private var subscriptionSection: some View {
+        let subscriptions = model.subscriptionSummary
+        if !subscriptions.isEmpty {
+            let total = subscriptions.reduce(Int64(0)) { $0 + $1.monthlyMinor }
+            Section("订阅与周期（每月固定 ¥\(String(format: "%.0f", Double(total) / 100))）") {
+                ForEach(subscriptions, id: \.name) { subscription in
+                    HStack(spacing: 12) {
+                        Image(systemName: "repeat.circle.fill")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 30, height: 30)
+                            .background(Color.indigo.gradient, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(subscription.name).font(.subheadline)
+                            let days = Int(subscription.nextCharge.timeIntervalSinceNow / 86_400)
+                            Text(days >= 0 ? "下次扣费 \(days == 0 ? "今天" : "\(days) 天后")" : "待确认")
+                                .font(.caption2).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Text("¥\(String(format: "%.0f", Double(subscription.monthlyMinor) / 100))/月")
+                            .monospacedDigit().foregroundStyle(.secondary)
+                    }
+                }
+                Text("由确定性引擎从你的账本节奏识别（多次同额扣费才会判定为订阅）。")
+                    .font(.caption2).foregroundStyle(.tertiary)
+            }
+        }
     }
 
     // MARK: - 统计与洞察（账本页核心价值区）

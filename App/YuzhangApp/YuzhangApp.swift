@@ -882,11 +882,29 @@ final class AppModel {
 
     /// 资产负债表就绪后计算（首页/我的页共用；事件表是重活，只在需要时加载）。
     private(set) var sheet: BalanceSheet?
+    /// 近 12 周净值历史（随事件表一起，只在需要时计算）。
+    private(set) var netWorthHistory: [NetWorthPoint] = []
 
     @MainActor
     func ensureFinancialStateLoaded() async {
         await loadEventsIfNeeded()
         sheet = balanceSheet()
+        netWorthHistory = NetWorthHistoryEngine.history(
+            accounts: accounts, events: cachedEvents, weeks: 12,
+            reference: Date(), currency: .cny
+        )
+    }
+
+    /// 订阅与周期义务（订阅发现：月度成本 + 下次扣费）。
+    @MainActor
+    var subscriptionSummary: [(name: String, monthlyMinor: Int64, nextCharge: Date)] {
+        recurring.filter { $0.kind == .subscription }.map { series in
+            let monthly = Double(series.medianAmountMinor) * 30.0 / Double(max(1, series.intervalDays))
+            return (name: merchantNames[series.merchantID] ?? "订阅",
+                    monthlyMinor: Int64(monthly.rounded()),
+                    nextCharge: series.nextExpectedAt)
+        }
+        .sorted { $0.nextCharge < $1.nextCharge }
     }
 
     /// 撤销一条学习（Trust：用户可收回 AI 学到的东西）。
@@ -2128,6 +2146,51 @@ struct RootView: View {
                     Text(reason).font(.caption2).foregroundStyle(.secondary)
                 }
                 cashFlowChart
+                if model.netWorthHistory.count > 1 {
+                    Divider()
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label("净值走势（近 12 周）", systemImage: "chart.line.uptrend.xyaxis")
+                            .font(YZTypography.caption.weight(.semibold))
+                            .foregroundStyle(.teal)
+                        Chart(model.netWorthHistory, id: \.date) { point in
+                            LineMark(
+                                x: .value("周", point.date),
+                                y: .value("净值", Double(point.netWorthMinor) / 100)
+                            )
+                            .foregroundStyle(.teal)
+                            .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round))
+                            AreaMark(
+                                x: .value("周", point.date),
+                                y: .value("净值", Double(point.netWorthMinor) / 100)
+                            )
+                            .foregroundStyle(
+                                LinearGradient(colors: [.teal.opacity(0.2), .teal.opacity(0.02)],
+                                               startPoint: .top, endPoint: .bottom)
+                            )
+                        }
+                        .chartYAxis {
+                            AxisMarks(position: .leading) { value in
+                                AxisGridLine().foregroundStyle(.secondary.opacity(0.12))
+                                AxisValueLabel {
+                                    if let yuan = value.as(Double.self) {
+                                        Text(YZMoney.compactYuan(yuan)).font(.system(size: 9))
+                                    }
+                                }
+                            }
+                        }
+                        .chartXAxis {
+                            AxisMarks(values: .automatic(desiredCount: 3)) { value in
+                                AxisValueLabel {
+                                    if let date = value.as(Date.self) {
+                                        Text("\(Calendar.current.component(.month, from: date))月")
+                                            .font(.system(size: 9))
+                                    }
+                                }
+                            }
+                        }
+                        .frame(height: 96)
+                    }
+                }
             }
             .padding(YZSpacing.large)
             .frame(maxWidth: .infinity, alignment: .leading)
