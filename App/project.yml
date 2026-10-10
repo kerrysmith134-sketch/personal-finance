@@ -44,6 +44,9 @@ targets:
           - UIInterfaceOrientationPortrait
     settings:
       base:
+        # 由 scripts/run-device.sh 自动写入（真机安装用；免费 Personal Team 亦可）
+        DEVELOPMENT_TEAM: XC9LAN9MW9
+        CODE_SIGN_STYLE: Automatic
         SWIFT_VERSION: "6.0"
         SWIFT_STRICT_CONCURRENCY: complete
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

@@ -7,6 +7,16 @@ import AVFoundation
 // 语音输入（PRD §9.2 最高频场景）：Speech Framework 设备端转写，音频不上传（PRD §13.1）。
 // 点按开始/结束；识别失败回落文本输入（风险表：嘈杂环境）。整体 MainActor 隔离。iOS 专属实现。
 
+/// 音频线程 → 识别请求的安全转发盒。
+/// 为什么需要：`SFSpeechAudioBufferRecognitionRequest` 非 Sendable，而 tap 回调必须
+/// 是非隔离的 @Sendable 闭包（否则在音频线程触发 Swift 6 隔离断言并崩溃）。
+/// append 由 AVFoundation 在音频线程调用，是该 API 的既定用法。
+private final class AudioTapBox: @unchecked Sendable {
+    private let request: SFSpeechAudioBufferRecognitionRequest
+    init(_ request: SFSpeechAudioBufferRecognitionRequest) { self.request = request }
+    func append(_ buffer: AVAudioPCMBuffer) { request.append(buffer) }
+}
+
 @MainActor @Observable
 public final class SpeechInputService {
     public enum State: Equatable {
@@ -39,7 +49,9 @@ public final class SpeechInputService {
         var speechAuthorized = SFSpeechRecognizer.authorizationStatus() == .authorized
         if !speechAuthorized {
             speechAuthorized = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
-                SFSpeechRecognizer.requestAuthorization { status in continuation.resume(returning: status == .authorized) }
+                SFSpeechRecognizer.requestAuthorization { @Sendable status in
+                    continuation.resume(returning: status == .authorized)
+                }
             }
         }
         guard speechAuthorized else { state = .denied; return }
@@ -48,7 +60,9 @@ public final class SpeechInputService {
         var micAuthorized = mic.recordPermission == .granted
         if !micAuthorized {
             micAuthorized = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
-                mic.requestRecordPermission { continuation.resume(returning: $0) }
+                mic.requestRecordPermission { @Sendable granted in
+                    continuation.resume(returning: granted)
+                }
             }
         }
         guard micAuthorized else { state = .denied; return }
@@ -68,9 +82,14 @@ public final class SpeechInputService {
 
         let inputNode = audioEngine.inputNode
         let format = inputNode.outputFormat(forBus: 0)
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
-            bufferRequest.append(buffer)
+        // 真机闪退根因（崩溃日志确认）：本类 @MainActor，闭包被隐式推断为 MainActor 隔离，
+        // 而 AVFoundation 在**实时音频线程**调用它 → Swift 6 隔离断言失败 → EXC_BREAKPOINT。
+        // 修法：用显式 @Sendable 的非隔离闭包，并只捕获一个 @unchecked Sendable 的转发盒子。
+        let tapBox = AudioTapBox(bufferRequest)
+        let tapHandler: @Sendable (AVAudioPCMBuffer, AVAudioTime) -> Void = { buffer, _ in
+            tapBox.append(buffer)
         }
+        inputNode.installTap(onBus: 0, bufferSize: 1024, format: format, block: tapHandler)
         audioEngine.prepare()
         do {
             try audioEngine.start()
@@ -80,16 +99,20 @@ public final class SpeechInputService {
         }
 
         state = .listening(transcript: "")
-        recognitionTask = recognizer.recognitionTask(with: bufferRequest) { [weak self] result, error in
+        recognitionTask = recognizer.recognitionTask(with: bufferRequest) { @Sendable [weak self] result, error in
+            // 只把可跨隔离传递的值（String）带进 MainActor：
+            // SFSpeechRecognitionResult 非 Sendable，直接送进 Task 会触发
+            // Swift 6 的 region isolation 报错（设备构建 strict=complete 时暴露）
+            let transcript = result?.bestTranscription.formattedString
+            let failure = error.map { String(describing: $0) }
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                if let result {
-                    let transcript = result.bestTranscription.formattedString
+                if let transcript {
                     if case .listening = self.state {
                         self.state = .listening(transcript: transcript)
                     }
-                } else if let error {
-                    self.state = .failed(String(describing: error))
+                } else if let failure {
+                    self.state = .failed(failure)
                 }
             }
         }

@@ -53,10 +53,11 @@ final class ReceiptOCRTests: XCTestCase {
         }
     }
 
-    /// 合计行定位：优先"含关键词且含数字"的行（避免命中无金额的标题行）。
+    /// 金额依据行的定位：**支付行优先于合计**（实付才是真正花掉的钱），
+    /// 且不会命中"合计"这种无金额的标题行。
     func testLikelyTotalLinePreference() {
         let lines = ["星巴克咖啡", "合计", "合计 45.00", "微信支付 45.00"]
-        XCTAssertEqual(ReceiptOCR.likelyTotalLine(in: lines), "合计 45.00")
+        XCTAssertEqual(ReceiptOCR.likelyTotalLine(in: lines), "微信支付 45.00")
         XCTAssertNil(ReceiptOCR.likelyTotalLine(in: ["星巴克", "拿铁 32.00"]))
     }
 }
@@ -80,5 +81,68 @@ extension ReceiptOCRTests {
         // 收入与支出应能一眼区分色调（抽查代表性分类）
         XCTAssertEqual(CategoryVisuals.visual(for: "工资").tint, .green)
         XCTAssertEqual(CategoryVisuals.visual(for: "餐饮").tint, .orange)
+    }
+}
+
+// MARK: 金额抽取（分层：实付 > 合计 > 小计）+ 防误取
+
+extension ReceiptOCRTests {
+    func testPrefersPaidLineOverSum() {
+        let total = ReceiptOCR.extractTotal(in: ["星巴克咖啡", "小计 32.00", "合计 32.00", "微信支付 32.00"])
+        XCTAssertEqual(total?.amountMinor, 3_200)
+        XCTAssertEqual(total?.keyword, "微信支付")
+        XCTAssertEqual(total?.confidence, .high)
+    }
+
+    /// 真实小票常见：原价 / 优惠 / 实付三者并存，取错层级就会把原价当消费额。
+    func testHandlesOriginalPriceAndDiscount() {
+        let total = ReceiptOCR.extractTotal(in: ["原价 50.00", "优惠 -5.00", "实付 45.00"])
+        XCTAssertEqual(total?.amountMinor, 4_500, "应取实付 45，而不是原价 50")
+        XCTAssertEqual(total?.confidence, .high)
+    }
+
+    /// 合并到同一行（OCR 行重建后可能）→ 取关键词之后的数字。
+    func testMergedRowWithSeveralNumbers() {
+        let total = ReceiptOCR.extractTotal(in: ["合计 50.00 优惠 5.00 实付 45.00"])
+        XCTAssertEqual(total?.amountMinor, 4_500)
+    }
+
+    func testSumBeatsSubtotal() {
+        let total = ReceiptOCR.extractTotal(in: ["小计 50.00", "合计 45.00"])
+        XCTAssertEqual(total?.amountMinor, 4_500)
+        XCTAssertEqual(total?.keyword, "合计")
+    }
+
+    /// 实付与合计不一致 → 按实付取值，但标注中等置信并提示核对。
+    func testMismatchIsFlagged() {
+        let total = ReceiptOCR.extractTotal(in: ["合计 50.00", "实付 45.00"])
+        XCTAssertEqual(total?.amountMinor, 4_500)
+        XCTAssertTrue(total?.mismatch == true)
+        XCTAssertEqual(total?.confidence, .medium)
+    }
+
+    func testSubtotalOnlyIsLowConfidence() {
+        let total = ReceiptOCR.extractTotal(in: ["小计 32.00"])
+        XCTAssertEqual(total?.amountMinor, 3_200)
+        XCTAssertEqual(total?.confidence, .low)
+    }
+
+    /// 日期/时间与长数字串（订单号）不是金额。
+    func testIgnoresDatesAndOrderNumbers() {
+        let total = ReceiptOCR.extractTotal(in: ["订单号 20261010123456", "2026-10-10 09:12", "合计 45.00"])
+        XCTAssertEqual(total?.amountMinor, 4_500, "只认合计行的 45.00")
+    }
+
+    func testReturnsNilWhenNoKeywordLine() {
+        XCTAssertNil(ReceiptOCR.extractTotal(in: ["拿铁 32.00", "燕麦曲奇 18.00"]))
+    }
+
+    /// 真机回归用的整张小票：应取到 45.00（此前会取错）。
+    func testRealisticReceiptText() {
+        let lines = ["星巴克咖啡 建国路店", "拿铁 大杯 32.00", "燕麦曲奇 18.00", "优惠券 -5.00",
+                     "合计 45.00", "微信支付 45.00", "2026-10-10 09:12"]
+        let total = ReceiptOCR.extractTotal(in: lines)
+        XCTAssertEqual(total?.amountMinor, 4_500)
+        XCTAssertFalse(total?.mismatch == true)
     }
 }

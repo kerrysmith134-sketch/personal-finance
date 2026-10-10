@@ -168,3 +168,110 @@ extension CorrectionTests {
         XCTAssertTrue(runs.first { $0.status == .failed }?.error?.contains("进程中断") == true)
     }
 }
+
+// MARK: 编辑已录入交易（原子：冲销 + 按新值重记）
+
+extension CorrectionTests {
+    private func amend(_ tx: YuzhangDomain.Transaction, to amendment: TransactionAmendment) async throws -> YuzhangDomain.Transaction {
+        try await store.amend(transactionID: tx.id, to: amendment, reason: "改金额", clock: FixedClock(ref))
+    }
+
+    func testAmendChangesAmountAndKeepsHistory() async throws {
+        let expense = try await record(.expense, 500, note: "记错了")
+        let replacement = try await amend(expense, to: TransactionAmendment(
+            type: .expense, amountMinor: 5_000, currency: .cny,   // ¥50
+            accountID: account.id, occurredAt: ref, note: "改正为 50"
+        ))
+
+        // 净效果 = 新值
+        let balanceNow = try await balance()
+        XCTAssertEqual(balanceNow, 995_000, "1,000 − 50")
+        // 原记录保留为冲销，且事件作废
+        let all = try await store.fetchTransactions()
+        XCTAssertEqual(all.count, 2, "原记录 + 新记录都在（历史不重写）")
+        XCTAssertEqual(all.first { $0.id == expense.id }?.financialStatus, .reversed)
+        let events = try await store.fetchEvents()
+        XCTAssertTrue(events.filter { $0.transactionID == expense.id }.allSatisfy { $0.isVoided })
+        // 关系链可追溯"改成了哪一笔"
+        let relation = try await store.replacement(for: expense.id)
+        XCTAssertEqual(relation, replacement.id)
+        XCTAssertEqual(all.first { $0.id == replacement.id }?.amount.minorUnits, 5_000)
+    }
+
+    /// 方向也能改（支出 ↔ 收入）——这是"金额/方向不可修改"旧设计的最大痛点。
+    func testAmendCanFlipDirection() async throws {
+        let expense = try await record(.expense, 300)
+        _ = try await amend(expense, to: TransactionAmendment(
+            type: .income, amountMinor: 30_000, currency: .cny,
+            accountID: account.id, occurredAt: ref
+        ))
+        let balanceNow = try await balance()
+        XCTAssertEqual(balanceNow, 1_030_000, "1,000 + 300（支出改成收入）")
+    }
+
+    func testAmendChangesCategoryAndAccount() async throws {
+        let other = try await store.createAccount(name: "招行", type: .bank, currency: .cny, initialBalanceMinor: 0)
+        let category = try await store.ensureCategory(named: "餐饮")
+        let expense = try await record(.expense, 100)
+        let replacement = try await amend(expense, to: TransactionAmendment(
+            type: .expense, amountMinor: 10_000, currency: .cny, accountID: other.id,
+            categoryID: category.id, occurredAt: ref
+        ))
+        XCTAssertEqual(replacement.accountID, other.id)
+        XCTAssertEqual(replacement.categoryID, category.id)
+        // 现金账户不再受影响；招行扣 100
+        let accounts = try await store.fetchAccounts()
+        let events = try await store.fetchEvents()
+        let state = try FinancialStateEngine.replay(accounts: accounts, events: events, ledgerVersion: try await store.currentLedgerVersion())
+        XCTAssertEqual(state.balance(of: account.id)?.minorUnits, 1_000_000, "原账户恢复")
+        XCTAssertEqual(state.balance(of: other.id)?.minorUnits, -10_000, "新账户承担支出")
+    }
+
+    func testAmendRejectsNonPositiveAmount() async throws {
+        let expense = try await record(.expense, 100)
+        do {
+            _ = try await amend(expense, to: TransactionAmendment(
+                type: .expense, amountMinor: 0, currency: .cny, accountID: account.id, occurredAt: ref
+            ))
+            XCTFail("金额必须为正")
+        } catch let error as LedgerError {
+            guard case .invalidAmount = error else { return XCTFail("应为 invalidAmount") }
+        }
+    }
+
+    func testCannotAmendAlreadyCorrectedTransaction() async throws {
+        let expense = try await record(.expense, 100)
+        _ = try await store.correct(transactionID: expense.id, mode: .delete, reason: nil, clock: FixedClock(ref))
+        do {
+            _ = try await amend(expense, to: TransactionAmendment(
+                type: .expense, amountMinor: 200, currency: .cny, accountID: account.id, occurredAt: ref
+            ))
+            XCTFail("已更正的记录不应再编辑")
+        } catch let error as LedgerError {
+            guard case .correctionNotAllowed = error else { return XCTFail("应为 correctionNotAllowed，实际 \(error)") }
+        }
+    }
+
+    func testAmendmentDiffDetection() async throws {
+        let expense = try await record(.expense, 100, note: "x")
+        XCTAssertFalse(TransactionAmendment(
+            type: .expense, amountMinor: 10_000, currency: .cny, accountID: account.id,
+            occurredAt: expense.occurredAt, note: "x"
+        ).differs(from: expense), "无变化时不应触发保存")
+        XCTAssertTrue(TransactionAmendment(
+            type: .expense, amountMinor: 20_000, currency: .cny, accountID: account.id,
+            occurredAt: expense.occurredAt, note: "x"
+        ).differs(from: expense), "金额变化应被识别")
+    }
+
+    /// 统计口径跟着新值走（编辑后旧值不再计入）。
+    func testAmendmentReflectedInAnalytics() async throws {
+        let expense = try await record(.expense, 500)   // ¥500
+        _ = try await amend(expense, to: TransactionAmendment(
+            type: .expense, amountMinor: 5_000, currency: .cny, accountID: account.id, occurredAt: ref
+        ))
+        let period = DateInterval(start: ref.addingTimeInterval(-86_400), end: ref.addingTimeInterval(86_400))
+        let flow = CashflowEngine.cashflow(transactions: try await store.fetchTransactions(), period: period, currency: .cny)
+        XCTAssertEqual(flow.expenseMinor, 5_000, "统计只认新值 ¥50")
+    }
+}

@@ -1124,16 +1124,72 @@ struct TransactionDetailSheet: View {
     @State private var showCorrection = false
     @State private var correctionMode: CorrectionMode = .delete
     @State private var correctionReason = ""
+    // 可编辑字段（初始化为现值）
+    @State private var editType: TransactionType = .expense
+    @State private var editAmountText: String = ""
+    @State private var editDate: Date = Date()
+    @State private var loaded = false
+
+    static func typeLabel(_ type: TransactionType) -> String {
+        switch type {
+        case .expense: return "支出"
+        case .income: return "收入"
+        case .transfer: return "转账"
+        case .refund: return "退款"
+        }
+    }
+
+    /// 当前是否有实际改动（无改动则"保存"不可点）。
+    private var hasChanges: Bool {
+        amendment?.differs(from: transaction) ?? false
+    }
+
+    private var amendment: TransactionAmendment? {
+        let trimmed = editAmountText.replacingOccurrences(of: ",", with: "")
+        guard let yuan = Double(trimmed) else { return nil }
+        let minor = Int64((yuan * 100).rounded())
+        return TransactionAmendment(
+            type: editType, amountMinor: minor, currency: transaction.amount.currency,
+            accountID: transaction.accountID,
+            destinationAccountID: editType == .transfer ? transaction.destinationAccountID : nil,
+            categoryID: categoryID, merchantID: transaction.merchantID,
+            occurredAt: editDate,
+            note: note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : note
+        )
+    }
+
+    private func save() async {
+        guard let amendment, amendment.amountMinor > 0 else {
+            model.session.fail("金额要大于 0")
+            return
+        }
+        await model.amendTransaction(transaction.id, to: amendment)
+        dismiss()
+    }
 
     var body: some View {
         NavigationStack {
             Form {
-                Section("交易") {
-                    LabeledContent("类型", value: transaction.type.rawValue)
-                    LabeledContent("金额", value: String(format: "¥%.2f", Double(transaction.amount.minorUnits) / 100))
-                    LabeledContent("币种", value: transaction.amount.currency.rawValue)
-                    LabeledContent("时间", value: DateFormatter.short.string(from: transaction.occurredAt))
-                    LabeledContent("来源", value: transaction.source.rawValue)
+                Section {
+                    Picker("类型", selection: $editType) {
+                        ForEach([TransactionType.expense, .income, .transfer], id: \.self) { type in
+                            Text(Self.typeLabel(type)).tag(type)
+                        }
+                    }
+                    HStack {
+                        Text("金额")
+                        Spacer()
+                        TextField("0.00", text: $editAmountText)
+                            .keyboardType(.decimalPad)
+                            .multilineTextAlignment(.trailing)
+                            .monospacedDigit()
+                    }
+                    DatePicker("时间", selection: $editDate, displayedComponents: [.date, .hourAndMinute])
+                } header: {
+                    Text("可修改")
+                } footer: {
+                    // 讲清"能改"与"怎么改"——账本历史不重写，但用户不必自己删了重记
+                    Text("修改会保留原记录（冲销 + 按新值重记一笔），账本历史仍可追溯。")
                 }
                 Section("分类与备注") {
                     Picker("分类", selection: $categoryID) {
@@ -1143,6 +1199,11 @@ struct TransactionDetailSheet: View {
                         }
                     }
                     TextField("备注", text: $note, axis: .vertical)
+                }
+                Section {
+                    Button("保存修改") { Task { await save() } }
+                        .disabled(!hasChanges)
+                        .frame(minHeight: 44)
                 }
                 Section {
                     Button(role: .destructive) {
@@ -1162,10 +1223,19 @@ struct TransactionDetailSheet: View {
                             .frame(minHeight: 44)
                     }
                 } footer: {
-                    Text("金额和方向不可直接修改（保持账本不变量）：误记用删除，记错用冲销。两者都不会计入统计，记录仍可回溯。")
+                    Text("整笔记错了就删除，只有部分不对就直接在上面改。两者都不会计入统计，原记录仍可回溯。")
                 }
             }
             .navigationTitle("交易详情")
+            .onAppear {
+                guard !loaded else { return }
+                loaded = true
+                editType = transaction.type
+                editAmountText = String(format: "%.2f", Double(transaction.amount.minorUnits) / 100)
+                editDate = transaction.occurredAt
+                note = transaction.note ?? ""
+                categoryID = transaction.categoryID
+            }
             .alert(correctionMode == .delete ? "删除这笔？" : "冲销这笔？", isPresented: $showCorrection) {
                 TextField("原因（可选）", text: $correctionReason)
                 Button("取消", role: .cancel) {}

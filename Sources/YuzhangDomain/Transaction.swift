@@ -190,3 +190,49 @@ public struct TransactionRelation: Hashable, Codable, Sendable {
         self.createdAt = createdAt
     }
 }
+
+
+/// 编辑一笔已录入交易的"新值"。
+/// 语义（保持账本不变量）：编辑 = **冲销原记录 + 按新值重记一笔**（原子执行、带关联），
+/// 而不是原地改写历史——历史可追溯，用户拿到的是正常的"编辑"体验。
+public struct TransactionAmendment: Sendable, Hashable {
+    public var type: TransactionType
+    public var amountMinor: Int64
+    public var currency: CurrencyCode
+    public var accountID: AccountID
+    public var destinationAccountID: AccountID?
+    public var categoryID: CategoryID?
+    public var merchantID: MerchantID?
+    public var occurredAt: Date
+    public var note: String?
+
+    public init(
+        type: TransactionType, amountMinor: Int64, currency: CurrencyCode,
+        accountID: AccountID, destinationAccountID: AccountID? = nil,
+        categoryID: CategoryID? = nil, merchantID: MerchantID? = nil,
+        occurredAt: Date, note: String? = nil
+    ) {
+        self.type = type
+        self.amountMinor = amountMinor
+        self.currency = currency
+        self.accountID = accountID
+        self.destinationAccountID = destinationAccountID
+        self.categoryID = categoryID
+        self.merchantID = merchantID
+        self.occurredAt = occurredAt
+        self.note = note
+    }
+
+    /// 与现有交易是否有实际差异（UI 用于判断"保存"是否需要执行）。
+    public func differs(from transaction: Transaction) -> Bool {
+        type != transaction.type
+            || amountMinor != transaction.amount.minorUnits
+            || currency != transaction.amount.currency
+            || accountID != transaction.accountID
+            || destinationAccountID != transaction.destinationAccountID
+            || categoryID != transaction.categoryID
+            || merchantID != transaction.merchantID
+            || Int(occurredAt.timeIntervalSince1970 / 60) != Int(transaction.occurredAt.timeIntervalSince1970 / 60)
+            || (note ?? "") != (transaction.note ?? "")
+    }
+}

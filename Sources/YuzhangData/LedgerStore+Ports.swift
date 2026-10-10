@@ -936,3 +936,126 @@ extension LedgerStore {
         }
     }
 }
+
+// MARK: - 编辑已录入的交易（原子：冲销原记录 + 按新值重记）
+
+extension LedgerStore {
+    /// 编辑一笔交易。**一个事务内**完成：原记录标记冲销 + 作废其经济事件 +
+    /// 插入按新值的新交易与其事件 + 写冲销关系 + 审计 + 账本版本推进。
+    ///
+    /// 为什么不是"原地改写"：账本历史不可重写（INV-05/INV-16），
+    /// 但用户需要的只是"能改"——把冲销+重记合成一次原子操作，
+    /// 两边都满足：用户看到一次编辑，审计看到冲销链。
+    @discardableResult
+    public func amend(
+        transactionID: TransactionID,
+        to amendment: TransactionAmendment,
+        reason: String?,
+        clock: YuzhangClock = SystemClock()
+    ) async throws -> Transaction {
+        guard amendment.amountMinor > 0 else { throw LedgerError.invalidAmount }
+        guard let original = try await fetchTransaction(transactionID) else {
+            throw LedgerError.unknownTransaction(transactionID.rawValue)
+        }
+        guard original.financialStatus == .active else {
+            throw LedgerError.correctionNotAllowed(status: original.financialStatus.rawValue)
+        }
+        let now = clock.now()
+
+        try db.execute("BEGIN IMMEDIATE")
+        do {
+            // 校验（与 record 同口径；用公开读取接口，账户数量级很小）
+            let allAccounts = try await fetchAccounts()
+            guard let account = allAccounts.first(where: { $0.id == amendment.accountID }) else {
+                throw LedgerError.accountNotFound(amendment.accountID)
+            }
+            guard account.status == .active else { throw LedgerError.accountArchived(account.id) }
+            var destination: Account?
+            if let destID = amendment.destinationAccountID {
+                guard let dest = allAccounts.first(where: { $0.id == destID }) else {
+                    throw LedgerError.accountNotFound(destID)
+                }
+                destination = dest
+            }
+
+            // 新交易（新 ID；金额按账户币种同币种处理，差额由用户重新录入承担）
+            let newID = TransactionID()
+            let command = LedgerRecordCommand(
+                id: newID,
+                idempotencyKey: IdempotencyKey("amend-\(transactionID.rawValue.uuidString)-\(Int(now.timeIntervalSince1970))"),
+                type: amendment.type,
+                amount: Money(unchecked: amendment.amountMinor, currency: amendment.currency),
+                accountID: amendment.accountID,
+                destinationAccountID: amendment.destinationAccountID,
+                occurredAt: amendment.occurredAt,
+                merchantID: amendment.merchantID,
+                categoryID: amendment.categoryID,
+                note: amendment.note,
+                source: .manual
+            )
+            let event = try EconomicEventFactory.makeEvent(for: command, account: account, destination: destination)
+            let replacement = Transaction(
+                id: newID, accountID: amendment.accountID,
+                destinationAccountID: amendment.destinationAccountID, type: amendment.type,
+                amount: command.amount, occurredAt: amendment.occurredAt,
+                merchantID: amendment.merchantID, categoryID: amendment.categoryID,
+                note: amendment.note, source: .manual, createdAt: now, updatedAt: now
+            )
+
+            // 原记录 → 冲销 + 作废事件（历史保留）
+            try db.run(
+                "UPDATE transactions SET financial_status = ?, updated_at = ? WHERE id = ?",
+                [.text(FinancialStatus.reversed.rawValue), .text(ISO8601.string(from: now)),
+                 .text(transactionID.rawValue.uuidString)]
+            )
+            try db.run("UPDATE economic_events SET voided = 1 WHERE transaction_id = ?",
+                       [.text(transactionID.rawValue.uuidString)])
+
+            // 新记录 + 事件 + 关系链 + 版本 + 审计
+            try Self.insertTransactionRow(db, replacement)
+            try Self.insertEventRow(db, event, createdAt: now)
+            try db.run(
+                "INSERT INTO transaction_relations (id,from_transaction_id,to_transaction_id,relation_type,reason,created_at) VALUES (?,?,?,?,?,?)",
+                [
+                    .text(UUID().uuidString), .text(transactionID.rawValue.uuidString),
+                    .text(newID.rawValue.uuidString), .text(TransactionRelationType.reversal.rawValue),
+                    .text(reason ?? "编辑更正"), .text(ISO8601.string(from: now)),
+                ]
+            )
+            try db.execute("UPDATE ledger_metadata SET current_version = current_version + 1 WHERE id = 1")
+            try Self.insertAuditRow(db, AuditEvent(
+                actorType: .user, actorID: nil, actionType: .amendTransaction,
+                targetType: "transaction", targetID: newID.rawValue.uuidString,
+                result: reason ?? "编辑更正", createdAt: now
+            ))
+            try db.execute("COMMIT")
+            return replacement
+        } catch {
+            try? db.execute("ROLLBACK")
+            throw error
+        }
+    }
+
+    /// 某笔交易被编辑后的替代者（UI 展示"已改为 …"）。
+    public func replacement(for transactionID: TransactionID) async throws -> TransactionID? {
+        try db.rows(
+            "SELECT to_transaction_id FROM transaction_relations WHERE from_transaction_id = ? AND relation_type = 'reversal'",
+            [.text(transactionID.rawValue.uuidString)]
+        ).first?["to_transaction_id"]?.text.flatMap(UUID.init(uuidString:)).map(TransactionID.init)
+    }
+}
+
+extension LedgerStore {
+    /// 审计写入（供本文件的编辑/更正路径复用；与其他写入同一事务）。
+    static func insertAuditRow(_ db: SQLiteDatabase, _ audit: AuditEvent) throws {
+        try db.run(
+            "INSERT INTO audit_events (id,actor_type,actor_id,action_type,target_type,target_id,result,created_at) VALUES (?,?,?,?,?,?,?,?)",
+            [
+                .text(audit.id.uuidString), .text(audit.actorType.rawValue),
+                audit.actorID.map { .text($0) } ?? .null, .text(audit.actionType.rawValue),
+                .text(audit.targetType), audit.targetID.map { .text($0) } ?? .null,
+                .text(audit.result), .text(ISO8601.string(from: audit.createdAt)),
+            ]
+        )
+    }
+}

@@ -39,10 +39,35 @@ ok "设备 $DEVICE_UDID"
 # ---------- 2. 找团队 ----------
 step "探测签名团队"
 TEAM_ID="${YZ_TEAM_ID:-}"
+# 来源 2：Xcode 里选过 Team 后，会写进工程文件（最可靠的可读来源）
+if [[ -z "$TEAM_ID" && -f App/yuzhang.xcodeproj/project.pbxproj ]]; then
+  TEAM_ID=$(grep -oE 'DEVELOPMENT_TEAM = [A-Z0-9]{10}' App/yuzhang.xcodeproj/project.pbxproj \
+    | head -1 | awk '{print $3}' || true)
+  [[ -n "$TEAM_ID" ]] && ok "团队 $TEAM_ID（读自工程文件；已记入 project.yml，后续生成不会丢）"
+fi
+# 来源 3：Xcode 偏好（部分版本写在这里）
 if [[ -z "$TEAM_ID" ]]; then
-  # Xcode 登录过 Apple ID 后，团队信息会写在这里
-  TEAM_ID=$(defaults read com.apple.dt.Xcode IDEProvisioningTeams 2>/dev/null \
-    | grep -oE '"teamID" = "[A-Z0-9]{10}"' | head -1 | sed 's/.*= "//; s/"//' || true)
+  TEAM_ID=$(defaults read com.apple.dt.Xcode 2>/dev/null \
+    | grep -oE '[A-Z0-9]{10}" *= *\{' | head -1 | tr -d '" ={' || true)
+fi
+# 读到的团队写回 project.yml，避免每次 xcodegen 生成后丢失
+if [[ -n "${TEAM_ID:-}" && -f App/project.yml ]]; then
+  if ! grep -q "DEVELOPMENT_TEAM" App/project.yml; then
+    python3 - "$TEAM_ID" <<'PY'
+import sys
+team = sys.argv[1]
+path = "App/project.yml"
+s = open(path).read()
+if "DEVELOPMENT_TEAM" not in s:
+    s = s.replace("""    settings:
+      base:""", f"""    settings:
+      base:
+        # 由 scripts/run-device.sh 自动写入（真机安装用；免费 Personal Team 亦可）
+        DEVELOPMENT_TEAM: {team}
+        CODE_SIGN_STYLE: Automatic""", 1)
+    open(path, "w").write(s)
+PY
+  fi
 fi
 if [[ -z "$TEAM_ID" ]]; then
   warn "在 Xcode 里还没登录 Apple ID（或未选择团队），这一步无法用命令行代替。"

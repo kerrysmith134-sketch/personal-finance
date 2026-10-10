@@ -105,15 +105,94 @@ public enum ReceiptOCR {
         return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
     }
 
-    /// 从小票文本里挑出「最可能是消费金额」的那一行（给用户看识别依据 + 优先解析）。
-    /// 小票常见的合计行形态：「合计 128.00」「总计：¥128」「应付 45.00」「TOTAL 45.00」。
-    public static func likelyTotalLine(in lines: [String]) -> String? {
-        let totalKeywords = ["合计", "总计", "应付", "实付", "收款", "total"]
-        // 优先含关键词且含数字的行（避免命中"合计"标题而无金额）
-        let candidates = lines.filter { line in
-            let lower = line.lowercased()
-            return totalKeywords.contains { lower.contains($0) }
+    /// 小票金额的抽取结果（含"依据行"，供 UI 展示与用户核对）。
+    public struct ReceiptTotal: Sendable, Equatable {
+        public enum Confidence: String, Sendable {
+            case high      // 实付/支付行明确
+            case medium    // 合计/总计，或实付与合计不一致
+            case low       // 仅兜底命中
         }
-        return candidates.first { $0.contains(where: \.isNumber) } ?? candidates.first
+        public let amountMinor: Int64
+        public let line: String
+        public let keyword: String
+        public let confidence: Confidence
+        /// 实付与合计不一致（真实小票常见：有优惠/抹零），已按实付取值。
+        public let mismatch: Bool
+    }
+
+    /// 关键词层级：**实际支付的金额**优先于"合计"，"小计"只能兜底。
+    /// 真实小票里三者经常并存且不等（原价 50 / 优惠 -5 / 实付 45），
+    /// 取错层级就会把原价或小计当成消费额——这正是用户遇到的金额错误。
+    static let paidKeywords = ["实付", "应付", "收款", "已付", "微信支付", "支付宝", "云闪付", "现金", "刷卡", "银行卡", "total"]
+    static let sumKeywords = ["合计", "总计", "消费金额", "金额"]
+    static let subtotalKeywords = ["小计", "小計"]
+
+    /// 抽取消费金额：按层级选行 → 取关键词**之后**的数字 → 支付行与合计行交叉校验。
+    public static func extractTotal(in lines: [String]) -> ReceiptTotal? {
+        func matches(_ line: String, _ keywords: [String]) -> String? {
+            let lower = line.lowercased()
+            return keywords.first { lower.contains($0.lowercased()) }
+        }
+        func numbers(after keyword: String, in line: String) -> [Int64] {
+            // 取关键词之后的文本片段里的数字，避免把"3 件 45.00"的 3 当成金额
+            let lower = line.lowercased()
+            guard let range = lower.range(of: keyword.lowercased()) else {
+                return parseAmounts(line)
+            }
+            return parseAmounts(String(line[range.upperBound...]))
+        }
+
+        var paid: (amount: Int64, line: String, keyword: String)?
+        var sum: (amount: Int64, line: String, keyword: String)?
+        var subtotal: (amount: Int64, line: String, keyword: String)?
+
+        for line in lines {
+            if let keyword = matches(line, paidKeywords) {
+                if let amount = numbers(after: keyword, in: line).max() { paid = (amount, line, keyword) }
+            } else if let keyword = matches(line, sumKeywords) {
+                if let amount = numbers(after: keyword, in: line).max() { sum = (amount, line, keyword) }
+            } else if let keyword = matches(line, subtotalKeywords) {
+                if let amount = numbers(after: keyword, in: line).max() { subtotal = (amount, line, keyword) }
+            }
+        }
+
+        // 支付行优先；与合计不一致时按实付取值并如实标注（多为优惠/抹零）
+        if let paid {
+            let mismatch = sum.map { $0.amount != paid.amount } ?? false
+            return ReceiptTotal(amountMinor: paid.amount, line: paid.line, keyword: paid.keyword,
+                                confidence: mismatch ? .medium : .high, mismatch: mismatch)
+        }
+        if let sum {
+            return ReceiptTotal(amountMinor: sum.amount, line: sum.line, keyword: sum.keyword,
+                                confidence: .medium, mismatch: false)
+        }
+        if let subtotal {
+            return ReceiptTotal(amountMinor: subtotal.amount, line: subtotal.line, keyword: subtotal.keyword,
+                                confidence: .low, mismatch: false)
+        }
+        return nil
+    }
+
+    /// 行内金额解析（元 → 分）：排除日期时间（2026-10-10 / 09:12）与长数字串（订单号/手机号）。
+    static func parseAmounts(_ text: String) -> [Int64] {
+        var results: [Int64] = []
+        let cleaned = text.replacingOccurrences(of: ",", with: "")
+        guard let regex = try? NSRegularExpression(pattern: "\\d+(?:\\.\\d{1,2})?") else { return [] }
+        for match in regex.matches(in: cleaned, range: NSRange(cleaned.startIndex..., in: cleaned)) {
+            guard let range = Range(match.range, in: cleaned) else { continue }
+            let raw = String(cleaned[range])
+            let hasDecimal = raw.contains(".")
+            // 无小数点且 ≥5 位：订单号/手机号/流水号，不是金额
+            if !hasDecimal && raw.count >= 5 { continue }
+            guard let value = Double(raw) else { continue }
+            let minor = Int64((value * 100).rounded())
+            if minor > 0 { results.append(minor) }
+        }
+        return results
+    }
+
+    /// 兼容旧调用：返回金额依据行（优先实付/合计，其次小计）。
+    public static func likelyTotalLine(in lines: [String]) -> String? {
+        extractTotal(in: lines)?.line
     }
 }

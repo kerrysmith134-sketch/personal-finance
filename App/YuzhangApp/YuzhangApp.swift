@@ -648,6 +648,17 @@ final class AppModel {
         )
     }
 
+    /// 票据识别用：向管线要草稿（商户/分类/日期来自文本），金额随后由 OCR 结果覆盖。
+    @MainActor
+    private func apiDraft(from text: String) async throws -> TransactionDraft {
+        guard let api else { throw RecordPipelineError.missingAmount }
+        return try await api.draft(from: text)
+    }
+
+    private func yuan(_ minorUnits: Int64) -> String {
+        String(format: "%.2f", Double(minorUnits) / 100)
+    }
+
     /// 票据识别记账：图片 → 设备端 OCR → 解析 → 草稿（等用户确认）。
     /// 用户只做「选一张图」，OCR/解析/容错全部在设备端完成。
     @MainActor
@@ -660,15 +671,27 @@ final class AppModel {
             session.fail("没读到文字。可以换一张更清晰的照片，或者直接说一句「咖啡 35」。")
             return
         }
-        // 优先用「合计行」做解析输入：小票里金额最多的一行往往是它
-        let totalLine = ReceiptOCR.likelyTotalLine(in: ocr.lines)
-        receiptScanNote = totalLine.map { "识别依据：\($0)" }
-        await submitRecord(totalLine ?? ocr.text)
-        // 规则解析失败（没抽出金额）→ 对整个文本再试一次，仍失败则给出可操作提示
-        if session.draft == nil {
-            await submitRecord(ocr.text)
+        // 金额用「分层抽取」的结果（实付 > 合计 > 小计），而不是让解析器在文本里瞎撞：
+        // 小票常同时有原价/优惠/小计/合计，取错层级就会把原价当消费额。
+        let extracted = ReceiptOCR.extractTotal(in: ocr.lines)
+        // 文本解析负责商户/分类/日期；金额则用 OCR 抽取结果覆盖（数字以票据为准）
+        guard var draft = try? await apiDraft(from: ocr.text) else {
+            session.fail("这张小票没解析出金额。可以说一句「小票 128」补上，或换更清楚的照片。")
+            return
         }
-        if session.draft == nil {
+        if let extracted {
+            draft.resolvedAmount = Money(unchecked: extracted.amountMinor, currency: draft.resolvedAmount?.currency ?? .cny)
+            let basis = extracted.mismatch
+                ? "识别依据：\(extracted.keyword) \(yuan(extracted.amountMinor))（与合计不一致，按实付取值，请核对）"
+                : "识别依据：\(extracted.keyword) \(yuan(extracted.amountMinor))"
+            receiptScanNote = basis
+        } else {
+            receiptScanNote = "没找到明确的合计算行，金额来自文本解析，请核对"
+        }
+        session.showDraft(draft)
+        pendingDrafts.append((draft, ocr.text))
+        // 极端情况：连金额都没有 → 明确告诉用户怎么办
+        if draft.resolvedAmount == nil {
             session.fail("这张小票没解析出金额。可以说一句「小票 128」补上，或换更清楚的照片。")
         }
     }
@@ -902,6 +925,24 @@ final class AppModel {
             return message
         } catch {
             return "恢复失败：\(error)"
+        }
+    }
+
+    /// 编辑一笔交易（金额/类型/分类/账户/日期/备注）。
+    /// 语义：原子地「冲销原记录 + 按新值重记一笔」——用户看到一次编辑，
+    /// 账本历史保持可追溯（不是原地改写）。
+    @MainActor
+    func amendTransaction(_ transactionID: TransactionID, to amendment: TransactionAmendment) async {
+        guard let store else { return }
+        do {
+            _ = try await store.amend(transactionID: transactionID, to: amendment, reason: "编辑更正")
+            detailTransaction = nil
+            cachedEvents = []
+            eventsLoaded = false
+            await refresh()
+            await ensureFinancialStateLoaded()
+        } catch {
+            session.fail("保存失败：\(error)")
         }
     }
 
