@@ -10,11 +10,16 @@ public enum LedgerExporter {
     public static func csv(
         transactions: [Transaction],
         merchantNames: [MerchantID: String] = [:],
-        categoryNames: [CategoryID: String] = [:]
+        categoryNames: [CategoryID: String] = [:],
+        accountNames: [AccountID: String] = [:]
     ) -> String {
+        // 列要与"用户能把数据带走"的预期对齐：**转账的对方账户**（否则转账导出后不知道转给谁）、
+        // **原始输入**（否则无法追溯这句账是怎么来的）、小票图片文件名。
+        // 新字段只在 CSV 里有意义（JSON 备份是完整对象，天然带着）。
         var rows: [[String]] = [[
             "id", "type", "amount", "currency", "occurred_at",
             "merchant", "category", "note", "source", "financial_status", "workflow_status",
+            "account", "destination_account", "raw_input", "receipt_path",
         ]]
         for t in transactions.sorted(by: { $0.occurredAt < $1.occurredAt }) {
             rows.append([
@@ -29,6 +34,10 @@ public enum LedgerExporter {
                 t.source.rawValue,
                 t.financialStatus.rawValue,
                 t.workflowStatus.rawValue,
+                accountNames[t.accountID] ?? "",
+                t.destinationAccountID.flatMap { accountNames[$0] } ?? "",
+                t.rawInput ?? "",
+                t.receiptPath ?? "",
             ])
         }
         return rows.map(csvLine).joined(separator: "\n") + "\n"

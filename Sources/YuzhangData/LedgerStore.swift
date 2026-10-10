@@ -232,28 +232,8 @@ public actor LedgerStore {
     }
 
     private func insertTransaction(_ t: Transaction, idempotencyKey: IdempotencyKey) throws {
-        try db.run(
-            """
-            INSERT INTO transactions
-            (id,account_id,destination_account_id,type,amount_minor,currency_code,occurred_at,
-             merchant_id,category_id,note,raw_input,receipt_path,source,financial_status,workflow_status,created_at,updated_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-            """,
-            [
-                .text(t.id.rawValue.uuidString), .text(t.accountID.rawValue.uuidString),
-                t.destinationAccountID.map { .text($0.rawValue.uuidString) } ?? .null,
-                .text(t.type.rawValue), .int(t.amount.minorUnits), .text(t.amount.currency.rawValue),
-                .text(ISO8601.string(from: t.occurredAt)),
-                t.merchantID.map { .text($0.rawValue.uuidString) } ?? .null,
-                t.categoryID.map { .text($0.rawValue.uuidString) } ?? .null,
-                t.note.map { .text($0) } ?? .null,
-                t.rawInput.map { .text($0) } ?? .null,
-                t.receiptPath.map { .text($0) } ?? .null,
-                .text(t.source.rawValue), .text(t.financialStatus.rawValue),
-                .text(t.workflowStatus.rawValue),
-                .text(ISO8601.string(from: t.createdAt)), .text(ISO8601.string(from: t.updatedAt)),
-            ]
-        )
+        // 复用"唯一实现"：记账与恢复必须写同一组列（曾因两份拷贝而漂移）
+        try Self.insertTransactionRow(db, t)
         try db.run(
             "INSERT INTO transaction_operations (id,idempotency_key,operation_type,transaction_id,created_at) VALUES (?,?,?,?,?)",
             [

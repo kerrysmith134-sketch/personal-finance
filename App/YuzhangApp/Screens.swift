@@ -770,7 +770,8 @@ struct MeScreen: View {
                                 Text("\(model.recurringPlans.filter(\.isActive).count) 个进行中")
                                     .font(YZTypography.meta).foregroundStyle(.secondary)
                             }
-                            Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
+                            // 不加自定义箭头：NavigationLink 自带 disclosure indicator，
+                            // 自己再加一个就出现两个箭头（截图里看到的「未设置 › ›」）。
                         }
                         .frame(minHeight: 44)
                     }

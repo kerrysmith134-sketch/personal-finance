@@ -2197,6 +2197,9 @@ struct RootView: View {
                                 .multilineTextAlignment(.center)
                             VStack(spacing: 10) {
                                 askSuggestion("这个月为什么花这么多？", icon: "chart.line.uptrend.xyaxis")
+                                // 「还能花多少」是问得最多的一句，要放在建议里——
+                                // 光有意图、用户不知道能这么问，等于没做。
+                                askSuggestion("这个月还能花多少？", icon: "hand.raised")
                                 askSuggestion("这个月花了多少？", icon: "yensign.circle")
                                 askSuggestion("结余多少？", icon: "banknote")
                                 askSuggestion("能不能买 ¥3,000 的电脑？", icon: "questionmark.circle")

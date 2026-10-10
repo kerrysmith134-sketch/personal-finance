@@ -726,13 +726,19 @@ extension LedgerStore {
     }
 
     /// 交易行插入（与 record() 的列一致，供恢复复用）。
+    /// 交易行插入（**唯一实现**）。
+    ///
+    /// 记账与"备份恢复"都走这里。此前是两份拷贝——加字段时只改了记账那份，
+    /// 结果**恢复备份会静默丢掉新字段**（原始输入、小票图），换机后追溯能力就没了。
+    /// 同一件事有两份实现，迟早会漂移；合成一份是根治。
     static func insertTransactionRow(_ db: SQLiteDatabase, _ t: Transaction) throws {
         try db.run(
             """
             INSERT INTO transactions
             (id,account_id,destination_account_id,type,amount_minor,currency_code,occurred_at,
-             merchant_id,category_id,note,source,financial_status,workflow_status,created_at,updated_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+             merchant_id,category_id,note,raw_input,receipt_path,
+             source,financial_status,workflow_status,created_at,updated_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """,
             [
                 .text(t.id.rawValue.uuidString), .text(t.accountID.rawValue.uuidString),
@@ -742,6 +748,8 @@ extension LedgerStore {
                 t.merchantID.map { .text($0.rawValue.uuidString) } ?? .null,
                 t.categoryID.map { .text($0.rawValue.uuidString) } ?? .null,
                 t.note.map { .text($0) } ?? .null,
+                t.rawInput.map { .text($0) } ?? .null,
+                t.receiptPath.map { .text($0) } ?? .null,
                 .text(t.source.rawValue), .text(t.financialStatus.rawValue), .text(t.workflowStatus.rawValue),
                 .text(ISO8601.string(from: t.createdAt)), .text(ISO8601.string(from: t.updatedAt)),
             ]

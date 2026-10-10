@@ -409,9 +409,17 @@ public struct SafeToSpendCard: View {
                 let top = explanation.deductions.prefix(2)
                     .map { "\($0.label) \(YZMoney.format(minor: $0.minor, approximate: true))" }
                     .joined(separator: " · ")
-                Text("已优先留出：\(top)")
-                    .font(YZTypography.meta)
-                    .foregroundStyle(.secondary)
+                if !top.isEmpty {
+                    Text("已优先留出：\(top)")
+                        .font(YZTypography.meta)
+                        .foregroundStyle(.secondary)
+                } else {
+                    // 被截断到 0，但没有可列的扣减项（新用户常见：没有目标也没有现金底线）。
+                    // 这时**不能留一个空的"已优先留出："**——那是半句话，看着像坏了。
+                    Text("可用现金不足，先按 0 计")
+                        .font(YZTypography.meta)
+                        .foregroundStyle(.secondary)
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

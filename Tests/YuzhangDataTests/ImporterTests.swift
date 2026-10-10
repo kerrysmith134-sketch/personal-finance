@@ -1,5 +1,5 @@
 import XCTest
-import YuzhangFinance
+@testable import YuzhangFinance
 import YuzhangShared
 @testable import YuzhangDomain
 @testable import YuzhangData
@@ -104,10 +104,24 @@ final class ImporterTests: XCTestCase {
         XCTAssertEqual(txs.first?.merchantID != nil, true)
     }
 
-    /// 表头不符 → 直接拒绝（Parse 失败）。
+    /// 表头缺必需列 → 直接拒绝，并**说清缺哪一列**（只说"表头不符"用户无从下手）。
     func testWrongHeaderRejected() {
         let preview = CSVImporter.preview("a,b,c\n1,2,3")
-        XCTAssertEqual(preview.errors.first?.reason, "表头不符")
+        let reason = preview.errors.first?.reason ?? ""
+        XCTAssertTrue(reason.contains("缺少必需的列"), "实际：\(reason)")
+        XCTAssertTrue(reason.contains("amount"), "要指出缺了哪些列：\(reason)")
         XCTAssertFalse(preview.isValid)
+    }
+
+    /// 列顺序变化、或多出未知列，都应该照常导入（按列名解析的意义就在这）。
+    func testHeaderTolerettatesReorderingAndExtraColumns() {
+        let header = "note,id,type,amount,currency,occurred_at,financial_status,source,未知列"
+        let id = UUID().uuidString
+        let row = "午饭,\(id),expense,25.00,CNY,2026-10-20T04:00:00Z,active,text,x"
+        let preview = CSVImporter.preview("\(header)\n\(row)")
+        XCTAssertTrue(preview.isValid, "错误：\(preview.errors)")
+        XCTAssertEqual(preview.valid.count, 1)
+        XCTAssertEqual(preview.valid.first?.amountMinor, 2_500)
+        XCTAssertEqual(preview.valid.first?.note, "午饭")
     }
 }

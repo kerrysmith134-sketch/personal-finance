@@ -43,6 +43,19 @@ public enum CSVImportError: Error, Equatable, Sendable {
 public enum CSVImporter {
     public static let header = "id,type,amount,currency,occurred_at,merchant,category,note,source,financial_status,workflow_status"
 
+    /// 解析时**必须存在**的列（其余列可选：缺了按空值处理，多了忽略）。
+    static let requiredColumns = ["id", "type", "amount", "currency", "occurred_at", "financial_status"]
+
+    /// 表头 → 列名到下标的映射（列名大小写/空格不敏感）。
+    static func columnMap(_ headerFields: [String]) -> [String: Int]? {
+        var map: [String: Int] = [:]
+        for (index, raw) in headerFields.enumerated() {
+            map[raw.trimmingCharacters(in: .whitespaces).lowercased()] = index
+        }
+        guard requiredColumns.allSatisfy({ map[$0] != nil }) else { return nil }
+        return map
+    }
+
     // MARK: - Parse + Validate + Preview
 
     /// 调试用：暴露内部行解析（Phase 4b 验证后可移除）。
@@ -57,31 +70,45 @@ public enum CSVImporter {
         var skippedInactive = 0
 
         let lines = splitLines(text)
-        guard let first = lines.first, first.joined(separator: ",") == header else {
-            return ImportPreview(valid: [], errors: [ImportError(line: 1, reason: "表头不符")], skippedInactive: 0)
+        // **按列名解析，不按下标**。
+        // 原先要求"表头逐字等于常量 + 每行正好 11 列"，于是给导出加了两列（转出账户/原始输入）
+        // 之后，自己导出的文件**自己都导入不了**（报"表头不符"）——导出/导入闭环直接断掉。
+        // 按列名解析之后：列的顺序可以变、多出的列会被忽略，以后加列也不会再断。
+        let headerFields = lines.first ?? []
+        guard let columns = Self.columnMap(headerFields) else {
+            let missing = Self.requiredColumns.filter { name in
+                !headerFields.contains { $0.trimmingCharacters(in: .whitespaces).lowercased() == name }
+            }
+            return ImportPreview(valid: [], errors: [ImportError(line: 1, reason: "表头缺少必需的列：\(missing.joined(separator: ", "))")], skippedInactive: 0)
+        }
+
+        func value(_ fields: [String], _ column: String) -> String? {
+            guard let index = columns[column], index < fields.count else { return nil }
+            let text = fields[index]
+            return text.isEmpty ? nil : text
         }
 
         for (index, fields) in lines.enumerated().dropFirst() {
             let lineNo = index + 1
-            guard fields.count == 11 else {
-                errors.append(ImportError(line: lineNo, reason: "列数 \(fields.count) ≠ 11")); continue
+            guard fields.count == headerFields.count else {
+                errors.append(ImportError(line: lineNo, reason: "列数 \(fields.count) 与表头 \(headerFields.count) 不一致")); continue
             }
-            guard let txID = UUID(uuidString: fields[0]) else {
+            guard let idText = value(fields, "id"), let txID = UUID(uuidString: idText) else {
                 errors.append(ImportError(line: lineNo, reason: "id 非法")); continue
             }
-            guard let type = TransactionType(rawValue: fields[1]) else {
-                errors.append(ImportError(line: lineNo, reason: "type 非法: \(fields[1])")); continue
+            guard let typeText = value(fields, "type"), let type = TransactionType(rawValue: typeText) else {
+                errors.append(ImportError(line: lineNo, reason: "type 非法: \(value(fields, "type") ?? "")")); continue
             }
-            guard let amount = Decimal(string: fields[2]), amount > 0 else {
-                errors.append(ImportError(line: lineNo, reason: "amount 非法: \(fields[2])")); continue
+            guard let amountText = value(fields, "amount"), let amount = Decimal(string: amountText), amount > 0 else {
+                errors.append(ImportError(line: lineNo, reason: "amount 非法: \(value(fields, "amount") ?? "")")); continue
             }
-            guard let currency = CurrencyCode(rawValue: fields[3]) else {
-                errors.append(ImportError(line: lineNo, reason: "currency 非法: \(fields[3])")); continue
+            guard let currencyText = value(fields, "currency"), let currency = CurrencyCode(rawValue: currencyText) else {
+                errors.append(ImportError(line: lineNo, reason: "currency 非法: \(value(fields, "currency") ?? "")")); continue
             }
-            guard let occurred = ISO8601Format.date(from: fields[4]) else {
+            guard let occurredText = value(fields, "occurred_at"), let occurred = ISO8601Format.date(from: occurredText) else {
                 errors.append(ImportError(line: lineNo, reason: "occurred_at 非法")); continue
             }
-            guard fields[9] == "active" else {
+            guard value(fields, "financial_status") == "active" else {
                 skippedInactive += 1; continue
             }
             // Normalize：金额 → minor units（恒正）；超 Int64 的巨额行报错而非 trap（R10 发现）
@@ -96,9 +123,9 @@ public enum CSVImporter {
                 amountMinor: minor,
                 currency: currency,
                 occurredAt: occurred,
-                merchantName: fields[5].isEmpty ? nil : fields[5],
-                categoryName: fields[6].isEmpty ? nil : fields[6],
-                note: fields[7].isEmpty ? nil : fields[7],
+                merchantName: value(fields, "merchant"),
+                categoryName: value(fields, "category"),
+                note: value(fields, "note"),
                 idempotencyKey: IdempotencyKey("import:" + txID.uuidString)
             ))
         }

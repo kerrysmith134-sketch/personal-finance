@@ -224,7 +224,8 @@ extension TDDRounds {
     }
 
     func testR6_EmptyAndHeaderOnly() {
-        XCTAssertTrue(CSVImporter.preview("").errors.first?.reason == "表头不符")
+        // 空输入 → 拒绝；错误文案要指出缺哪些列（原为"表头不符"，信息量太低）
+        XCTAssertTrue(CSVImporter.preview("").errors.first?.reason.contains("缺少必需的列") == true)
         XCTAssertTrue(CSVImporter.preview(CSVImporter.header).valid.isEmpty)
         // BOM 剥离直查
         let bomPreview = CSVImporter.preview("\u{FEFF}" + CSVImporter.header)
