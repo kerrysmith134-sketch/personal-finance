@@ -4,7 +4,7 @@ import Foundation
 // 001 基线对应 Migrations/001_initial.sql；两处必须同步维护（测试校验一致性）。
 
 enum Migrations {
-    static let latestVersion: Int64 = 9
+    static let latestVersion: Int64 = 10
 
     static let migration001 = """
     -- 语账 Ledger 基线（Truth 表族 + 版本表）
@@ -143,6 +143,9 @@ enum Migrations {
         if current < 9 {
             try applyStep(db, migration009Corrections, toVersion: 9)
         }
+        if current < 10 {
+            try applyStep(db, migration010RecurringPlans, toVersion: 10)
+        }
     }
 
     /// 单步迁移：独立事务 + 版本戳；失败整体回滚（docs/03 §4）。
@@ -157,6 +160,42 @@ enum Migrations {
             throw error
         }
     }
+
+    /// 010：用户**声明**的重复记账计划（订阅/房贷/房租这类）。
+    ///
+    /// 计划不是账本事实：它只描述"什么时候该记一笔什么"。到期时生成的是**待确认草稿**，
+    /// 用户确认后才落进 ledger（Draft ≠ Transaction）。
+    /// `recurring_occurrences` 记已生成的期次（period_key 唯一）——重复记账的防线就在这里：
+    /// 进程被杀、重复启动、用户多次打开 App，都不会把同一期记两遍。
+    static let migration010RecurringPlans = """
+    CREATE TABLE recurring_plans (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        amount_minor INTEGER NOT NULL,
+        currency_code TEXT NOT NULL,
+        category_id TEXT,
+        account_id TEXT,
+        cadence_kind TEXT NOT NULL,
+        cadence_day INTEGER,
+        cadence_month INTEGER,
+        cadence_weekday INTEGER,
+        cadence_every INTEGER,
+        next_due_at TEXT NOT NULL,
+        is_paused INTEGER NOT NULL DEFAULT 0,
+        note TEXT,
+        created_at TEXT NOT NULL,
+        generated_count INTEGER NOT NULL DEFAULT 0
+    );
+
+    CREATE TABLE recurring_occurrences (
+        period_key TEXT PRIMARY KEY,
+        plan_id TEXT NOT NULL,
+        due_date TEXT NOT NULL,
+        generated_at TEXT NOT NULL,
+        transaction_id TEXT
+    );
+    CREATE INDEX idx_recurring_occurrences_plan ON recurring_occurrences(plan_id);
+    """
 
     /// 004：Personal Financial Model 的长期记忆（docs/13 §1.04）。
     /// 记忆带来源/置信度/证据数/作用域，可被取代但不可删除（审计）；

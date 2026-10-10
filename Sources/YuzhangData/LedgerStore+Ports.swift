@@ -1059,3 +1059,137 @@ extension LedgerStore {
         )
     }
 }
+
+// MARK: - 重复记账计划（用户声明）
+
+public protocol RecurringPlanPort: Sendable {
+    func upsertRecurringPlan(_ plan: RecurringPlan) async throws
+    func fetchRecurringPlans() async throws -> [RecurringPlan]
+    func deleteRecurringPlan(id: RecurringPlanID) async throws
+    func setRecurringPlanPaused(id: RecurringPlanID, paused: Bool) async throws
+    /// 已生成过的期次键（幂等去重）。
+    func generatedPeriodKeys() async throws -> Set<String>
+    /// 记录一期已生成；同时把计划推进到 nextDueAt。
+    /// **必须在同一个事务里**：否则"生成草稿成功、推进失败"会导致下次重复记账。
+    func recordRecurringOccurrence(_ occurrence: RecurringOccurrence, planNextDueAt: Date, generatedCount: Int) async throws
+}
+
+extension LedgerStore: RecurringPlanPort {
+    public func upsertRecurringPlan(_ plan: RecurringPlan) async throws {
+        let cadence = plan.cadence
+        var kind = "monthly", day: Int64?, month: Int64?, weekday: Int64?, every: Int64?
+        switch cadence {
+        case .daily(let e): kind = "daily"; every = Int64(e)
+        case .weekly(let w): kind = "weekly"; weekday = w.map(Int64.init)
+        case .monthly(let d): kind = "monthly"; day = Int64(d)
+        case .quarterly(let d): kind = "quarterly"; day = Int64(d)
+        case .yearly(let m, let d): kind = "yearly"; month = Int64(m); day = Int64(d)
+        }
+        try db.run(
+            """
+            INSERT OR REPLACE INTO recurring_plans
+            (id,name,amount_minor,currency_code,category_id,account_id,cadence_kind,cadence_day,
+             cadence_month,cadence_weekday,cadence_every,next_due_at,is_paused,note,created_at,generated_count)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """,
+            [
+                .text(plan.id.rawValue), .text(plan.name), .int(plan.amountMinor),
+                .text(plan.currency.rawValue),
+                plan.categoryID.map { .text($0.rawValue.uuidString) } ?? .null,
+                plan.accountID.map { .text($0.rawValue.uuidString) } ?? .null,
+                .text(kind),
+                day.map { .int($0) } ?? .null,
+                month.map { .int($0) } ?? .null,
+                weekday.map { .int($0) } ?? .null,
+                every.map { .int($0) } ?? .null,
+                .text(ISO8601.string(from: plan.nextDueAt)),
+                .int(plan.isPaused ? 1 : 0),
+                plan.note.map { .text($0) } ?? .null,
+                .text(ISO8601.string(from: plan.createdAt)),
+                .int(Int64(plan.generatedCount)),
+            ]
+        )
+    }
+
+    public func fetchRecurringPlans() async throws -> [RecurringPlan] {
+        try db.rows("SELECT * FROM recurring_plans ORDER BY created_at").compactMap(Self.recurringPlan(from:))
+    }
+
+    public func deleteRecurringPlan(id: RecurringPlanID) async throws {
+        try db.run("DELETE FROM recurring_plans WHERE id = ?", [.text(id.rawValue)])
+    }
+
+    public func setRecurringPlanPaused(id: RecurringPlanID, paused: Bool) async throws {
+        try db.run("UPDATE recurring_plans SET is_paused = ? WHERE id = ?", [.int(paused ? 1 : 0), .text(id.rawValue)])
+    }
+
+    public func generatedPeriodKeys() async throws -> Set<String> {
+        Set(try db.rows("SELECT period_key FROM recurring_occurrences").compactMap { $0["period_key"]?.text })
+    }
+
+    public func recordRecurringOccurrence(
+        _ occurrence: RecurringOccurrence, planNextDueAt: Date, generatedCount: Int
+    ) async throws {
+        // 单事务：插期次 + 推进计划，避免"草稿生成了但计划没推进"造成重复记账
+        try db.execute("BEGIN IMMEDIATE")
+        do {
+            try db.run(
+                "INSERT OR IGNORE INTO recurring_occurrences (period_key,plan_id,due_date,generated_at) VALUES (?,?,?,?)",
+                [
+                    .text(occurrence.periodKey), .text(occurrence.planID.rawValue),
+                    .text(ISO8601.string(from: occurrence.dueDate)),
+                    .text(ISO8601.string(from: Date())),
+                ]
+            )
+            try db.run(
+                "UPDATE recurring_plans SET next_due_at = ?, generated_count = ? WHERE id = ?",
+                [.text(ISO8601.string(from: planNextDueAt)), .int(Int64(generatedCount)), .text(occurrence.planID.rawValue)]
+            )
+            try db.execute("COMMIT")
+        } catch {
+            try? db.execute("ROLLBACK")
+            throw error
+        }
+    }
+
+    static func recurringPlan(from row: [String: SQLiteValue]) -> RecurringPlan? {
+        guard let idText = row["id"]?.text,
+              let name = row["name"]?.text,
+              let amount = row["amount_minor"]?.int,
+              let currencyText = row["currency_code"]?.text,
+              let kind = row["cadence_kind"]?.text,
+              let nextText = row["next_due_at"]?.text,
+              let nextDue = ISO8601.date(from: nextText),
+              let createdText = row["created_at"]?.text,
+              let createdAt = ISO8601.date(from: createdText) else { return nil }
+
+        let cadence: RecurrenceCadence?
+        switch kind {
+        case "daily": cadence = .daily(every: Int(row["cadence_every"]?.int ?? 1))
+        case "weekly": cadence = .weekly(weekday: row["cadence_weekday"]?.int.map(Int.init))
+        case "monthly": cadence = row["cadence_day"]?.int.map { .monthly(day: Int($0)) }
+        case "quarterly": cadence = row["cadence_day"]?.int.map { .quarterly(day: Int($0)) }
+        case "yearly":
+            cadence = (row["cadence_month"]?.int).flatMap { month in
+                row["cadence_day"]?.int.map { .yearly(month: Int(month), day: Int($0)) }
+            }
+        default: cadence = nil
+        }
+        guard let cadence else { return nil }
+
+        return RecurringPlan(
+            id: RecurringPlanID(rawValue: idText),
+            name: name,
+            amountMinor: amount,
+            currency: CurrencyCode(unchecked: currencyText),
+            categoryID: row["category_id"]?.text.flatMap(UUID.init(uuidString:)).map { CategoryID($0) },
+            accountID: row["account_id"]?.text.flatMap(UUID.init(uuidString:)).map { AccountID($0) },
+            cadence: cadence,
+            nextDueAt: nextDue,
+            isPaused: (row["is_paused"]?.int ?? 0) != 0,
+            note: row["note"]?.text,
+            createdAt: createdAt,
+            generatedCount: Int(row["generated_count"]?.int ?? 0)
+        )
+    }
+}

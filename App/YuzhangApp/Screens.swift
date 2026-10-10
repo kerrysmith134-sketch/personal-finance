@@ -757,7 +757,26 @@ struct MeScreen: View {
                 }
 
                 if let profile = model.profile {
-                    Section(header: Label("我的财务画像", systemImage: "person.text.rectangle")) {
+                    Section(header: Label("重复记账", systemImage: "arrow.triangle.2.circlepath")) {
+                    NavigationLink {
+                        RecurringPlansScreen()
+                    } label: {
+                        HStack(spacing: 10) {
+                            Label("订阅 / 房贷 / 房租…", systemImage: "repeat")
+                            Spacer()
+                            if model.recurringPlans.isEmpty {
+                                Text("未设置").font(YZTypography.meta).foregroundStyle(.tertiary)
+                            } else {
+                                Text("\(model.recurringPlans.filter(\.isActive).count) 个进行中")
+                                    .font(YZTypography.meta).foregroundStyle(.secondary)
+                            }
+                            Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
+                        }
+                        .frame(minHeight: 44)
+                    }
+                }
+
+                Section(header: Label("我的财务画像", systemImage: "person.text.rectangle")) {
                         let columns = [GridItem(.flexible(), alignment: .leading),
                                        GridItem(.flexible(), alignment: .leading)]
                         LazyVGrid(columns: columns, spacing: 12) {
@@ -1179,6 +1198,34 @@ struct DraftEditorSheet: View {
                             Text(account.name).tag(AccountID?.some(account.id))
                         }
                     }
+                }
+                // 重复记账：用户说过"每个月15号都还"这类话时，明确告诉他"以后会自动记"，
+                // 并允许当场关掉——自动记账必须建立在用户知情之上。
+                Section {
+                    if entry.isFromPlan {
+                        Label("这一笔是按重复计划自动生成的，确认后才进账本。", systemImage: "arrow.triangle.2.circlepath")
+                            .font(YZTypography.meta).foregroundStyle(.secondary)
+                    } else if let detected = model.detectedRecurrence(for: entry.draft, raw: entry.raw) {
+                        Toggle(isOn: Binding(
+                            get: { !model.recurrenceOptOut.contains(entry.id) && detected.isExplicit },
+                            set: { on in
+                                if on { model.recurrenceOptOut.remove(entry.id) } else { model.recurrenceOptOut.insert(entry.id) }
+                            }
+                        )) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("以后\(detected.cadence.summary)自动记一笔")
+                                Text(detected.isExplicit
+                                     ? "来自你的原话「\(detected.evidence)」"
+                                     : "看起来像固定支出（命中「\(detected.evidence)」），默认不开启，需要就打开")
+                                    .font(YZTypography.micro).foregroundStyle(.secondary)
+                            }
+                        }
+                    } else {
+                        Text("这次没有识别到重复。想让它每月自动记，在输入里说明「每月X号」，或记完后到「我的 · 重复记账」里添加。")
+                            .font(YZTypography.meta).foregroundStyle(.secondary)
+                    }
+                } header: {
+                    Text("重复")
                 }
                 Section {
                     Button {
@@ -1696,6 +1743,79 @@ struct AllTransactionsScreen: View {
     }
 }
 
+
+/// 重复记账管理页：看清"哪些会自动记、下次什么时候、多少钱"，可暂停/删除。
+struct RecurringPlansScreen: View {
+    @Environment(AppModel.self) private var model
+
+    private var activePlans: [RecurringPlan] { model.recurringPlans.filter(\.isActive) }
+    private var pausedPlans: [RecurringPlan] { model.recurringPlans.filter { !$0.isActive } }
+
+    var body: some View {
+        List {
+            if model.recurringPlans.isEmpty {
+                ContentUnavailableView(
+                    "还没有重复记账",
+                    systemImage: "arrow.triangle.2.circlepath",
+                    description: Text("记账时说一句「房贷还款 4823 每个月15号都还」，语账就会每月自动生成待确认的一笔。")
+                )
+            } else {
+                if !activePlans.isEmpty {
+                    Section("进行中") {
+                        ForEach(activePlans, id: \.id) { plan in
+                            row(plan)
+                        }
+                    }
+                }
+                if !pausedPlans.isEmpty {
+                    Section("已暂停") {
+                        ForEach(pausedPlans, id: \.id) { plan in
+                            row(plan)
+                        }
+                    }
+                }
+                Section {
+                    Text("到期的每一笔都会先进「待确认」，你确认后才写进账本——不会悄悄扣账。")
+                        .font(YZTypography.meta).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .navigationTitle("重复记账")
+        .task { await model.reloadRecurringPlans() }
+    }
+
+    @ViewBuilder
+    private func row(_ plan: RecurringPlan) -> some View {
+        HStack(spacing: 12) {
+            CategoryBadge(name: plan.name)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(plan.name).font(YZTypography.primary)
+                Text("\(plan.cadence.summary) · 下次 \(DateFormatter.short.string(from: plan.nextDueAt))")
+                    .font(YZTypography.meta).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Text(YZMoney.format(minor: plan.amountMinor))
+                .font(.body.weight(.semibold)).monospacedDigit()
+        }
+        .frame(minHeight: 44)
+        .opacity(plan.isActive ? 1 : 0.5)
+        .swipeActions(edge: .trailing) {
+            Button(role: .destructive) {
+                Task { await model.deleteRecurringPlan(plan) }
+            } label: { Label("删除", systemImage: "trash") }
+        }
+        .swipeActions(edge: .leading) {
+            Button {
+                Task { await model.setRecurringPlanPaused(plan, paused: plan.isActive) }
+            } label: {
+                plan.isActive
+                    ? Label("暂停", systemImage: "pause.circle")
+                    : Label("恢复", systemImage: "play.circle")
+            }
+            .tint(plan.isActive ? .orange : .green)
+        }
+    }
+}
 
 /// 已记住的商户→分类映射（可撤销）。数量随使用增长，故独立成页。
 struct LearnedMappingsScreen: View {

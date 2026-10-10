@@ -368,6 +368,8 @@ final class AppModel {
             _ = try? await store.abandonStaleAIRuns()   // 审计收尾：清掉进程被杀留下的孤儿 running
             LaunchMetrics.mark("bootstrap-done")
             await refresh()
+            // 重复计划到期 → 生成待确认草稿（只生成草稿，不动账本；幂等靠 period_key 唯一约束）
+            await materializeRecurringPlans()
             // QA/演示直通：预设问题自动执行（验证 Ask 三路结果用）
             if let debugAsk = UserDefaults.standard.string(forKey: "yuzhang.debugAsk"), !debugAsk.isEmpty {
                 UserDefaults.standard.removeObject(forKey: "yuzhang.debugAsk")
@@ -388,15 +390,21 @@ final class AppModel {
     private func runDebugHooks() async {
         let defaults = UserDefaults.standard
 
+        // QA/截图：yuzhang.debugRecord="房贷还款 4823 每个月15号都还" 直接走一次记账
+        if let text = defaults.string(forKey: "yuzhang.debugRecord"), !text.isEmpty {
+            await submitRecord(text)
+        }
+
         if let count = defaults.object(forKey: "yuzhang.debugDrafts") as? Int, count > 0 {
             injectDebugDrafts(count)
             if defaults.bool(forKey: "yuzhang.debugDraftEdit") {
                 editingDraftID = pendingDrafts.first?.id
             }
-            // 走真实入账路径全确认（顺带回归确认链路，而不是另写假数据）
-            if defaults.bool(forKey: "yuzhang.debugConfirmDrafts") {
-                await confirmAll()
-            }
+        }
+
+        // QA/截图：走真实入账路径全确认（顺带回归确认链路与重复计划建立）
+        if defaults.bool(forKey: "yuzhang.debugConfirmDrafts") {
+            await confirmAll()
         }
 
         // 直接跑完整小票流程（识别 → 抽取 → 确认队列），用于回归金额是否取对
@@ -1430,6 +1438,9 @@ final class AppModel {
         do {
             _ = try await api.confirm(entry.draft, rawInput: entry.raw, source: .text)
             pendingDrafts.removeAll { $0.id == id }
+            // 用户说过"每个月15号都还"→ 确认这一笔的同时把重复计划建起来，
+            // 下个月就不用再打一遍。**只有用户显式表达过**才自动建（猜测的要手动开）。
+            await establishRecurringPlanIfNeeded(for: entry)
             if pendingDrafts.isEmpty {
                 session.markRecorded()
                 receiptRawText = nil
@@ -1451,6 +1462,8 @@ final class AppModel {
         for entry in pendingDrafts {
             do {
                 _ = try await api.confirm(entry.draft, rawInput: entry.raw, source: .voice)
+                // 与逐笔确认走同一条逻辑：否则"全部确认"会漏掉重复计划的建立
+                await establishRecurringPlanIfNeeded(for: entry)
             } catch {
                 failed.append(entry)
                 reasons.append(String(describing: error))
@@ -1465,18 +1478,162 @@ final class AppModel {
         }
         await refresh()
     }
+    /// 确认入账成功后：用户若显式说过"每月X号"这类话，就把重复计划建起来。
+    ///
+    /// 只在**显式**表达时才自动建（"订阅"这种推测不建，避免凭空多出计划）。
+    /// 逐笔确认与"全部确认"都调用它——两条路径漏一条就会出现"确认了但下个月不提醒"。
+    @MainActor
+    func establishRecurringPlanIfNeeded(for entry: PendingDraft) async {
+        guard !recurrenceOptOut.contains(entry.id), !entry.isFromPlan,
+              let detected = detectedRecurrence(for: entry.draft, raw: entry.raw),
+              detected.isExplicit else { return }
+        await createRecurringPlan(
+            from: entry.draft,
+            name: entry.draft.extraction.merchant ?? entry.draft.extraction.category ?? "固定支出",
+            cadence: detected.cadence
+        )
+    }
+
     /// 待确认草稿（带稳定 id：TransactionDraft 本身没有 id，队列的增删需要身份）。
     struct PendingDraft: Identifiable {
         let id = UUID()
         var draft: TransactionDraft
         /// 原始输入（文本或 OCR 全文）：确认时作为幂等键与学习信号。
         var raw: String
+        /// 来自重复计划的那一期（用户手输时为 nil）。带着它才知道确认后要把
+        /// `recurring_occurrences.transaction_id` 补上，以及界面上标注「按计划生成」。
+        var recurringPlanID: RecurringPlanID?
+        var periodKey: String?
+
+        var isFromPlan: Bool { recurringPlanID != nil }
     }
     private(set) var pendingDrafts: [PendingDraft] = []
     /// 票据识别的原文（可展开自查，识别不准时用户能立刻看到读到了什么）
     private(set) var receiptRawText: String?
     /// 正在编辑的草稿（点队列任一笔打开）
     var editingDraftID: UUID?
+    /// 用户声明的重复计划（订阅/房贷/房租…）。
+    private(set) var recurringPlans: [RecurringPlan] = []
+    /// 用户在这次输入里关掉了"以后自动重复"的草稿 id（显式识别出来的默认开启）。
+    var recurrenceOptOut: Set<UUID> = []
+
+    /// 草稿对应的重复识别结果（显式识别 or 猜测），供确认卡与编辑器展示。
+    func detectedRecurrence(for draft: TransactionDraft, raw: String) -> DetectedRecurrence? {
+        RecurringPlanEngine.detectRecurrence(in: raw, reference: draft.resolvedDate ?? clock.now(), calendar: appCalendar)
+    }
+
+    var appCalendar: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        return calendar
+    }
+
+    /// 从草稿建立/更新重复计划。`nextDueAt` 从**这笔交易之后**开始算——
+    /// 刚记的这笔就是本期，下一期才是未来的。
+    @MainActor
+    @discardableResult
+    func createRecurringPlan(from draft: TransactionDraft, name: String, cadence: RecurrenceCadence) async -> Bool {
+        guard let store, let amount = draft.resolvedAmount, amount.minorUnits > 0 else { return false }
+        let anchor = draft.resolvedDate ?? clock.now()
+        let plan = RecurringPlan(
+            name: name,
+            amountMinor: amount.minorUnits,
+            currency: amount.currency,
+            categoryID: draft.resolvedCategoryID,
+            accountID: draft.resolvedAccountID ?? accounts.first?.id,
+            cadence: cadence,
+            nextDueAt: RecurringPlanEngine.nextDue(after: anchor, cadence: cadence, calendar: appCalendar),
+            note: nil,
+            createdAt: clock.now()
+        )
+        do {
+            try await store.upsertRecurringPlan(plan)
+        } catch {
+            notice("保存重复计划失败：\(error.localizedDescription)", isError: true)
+            return false
+        }
+        await reloadRecurringPlans()
+        notice("已设为\(cadence.summary)自动记账")
+        return true
+    }
+
+    @MainActor
+    func setRecurringPlanPaused(_ plan: RecurringPlan, paused: Bool) async {
+        guard let store else { return }
+        do { try await store.setRecurringPlanPaused(id: plan.id, paused: paused) }
+        catch { notice("操作失败：\(error.localizedDescription)", isError: true); return }
+        await reloadRecurringPlans()
+        notice(paused ? "已暂停「\(plan.name)」" : "已恢复「\(plan.name)」")
+    }
+
+    @MainActor
+    func deleteRecurringPlan(_ plan: RecurringPlan) async {
+        guard let store else { return }
+        do { try await store.deleteRecurringPlan(id: plan.id) }
+        catch { notice("删除失败：\(error.localizedDescription)", isError: true); return }
+        await reloadRecurringPlans()
+        notice("已删除「\(plan.name)」")
+    }
+
+    @MainActor
+    func reloadRecurringPlans() async {
+        guard let store else { return }
+        recurringPlans = (try? await store.fetchRecurringPlans()) ?? []
+    }
+
+    /// 到期生成待确认草稿。**只生成草稿，不动账本**（Draft ≠ Transaction）。
+    /// 幂等靠 `recurring_occurrences.period_key` 唯一约束，不靠"记得别重复跑"。
+    @MainActor
+    func materializeRecurringPlans() async {
+        guard let store else { return }
+        let plans = (try? await store.fetchRecurringPlans()) ?? []
+        recurringPlans = plans
+        guard !plans.isEmpty else { return }
+        let existing = (try? await store.generatedPeriodKeys()) ?? []
+        let materialization = RecurringPlanEngine.materialize(
+            plans: plans, now: clock.now(), existingPeriodKeys: existing, calendar: appCalendar,
+            periodKeyFor: { RecurringPlanEngine.periodKey(planID: $0, dueDate: $1, calendar: self.appCalendar) }
+        )
+
+        for occurrence in materialization.occurrences {
+            // 已经在这个队列里（同一期）就跳过，避免界面重复
+            if pendingDrafts.contains(where: { $0.periodKey == occurrence.periodKey }) { continue }
+            var extraction = TransactionExtraction()
+            extraction.merchant = occurrence.name
+            extraction.amount = MoneyCandidate(minorUnits: occurrence.amountMinor,
+                                              currency: occurrence.currency, confidence: FieldConfidence(1))
+            var draft = TransactionDraft(
+                extraction: extraction,
+                resolvedAmount: Money(unchecked: occurrence.amountMinor, currency: occurrence.currency),
+                resolvedDate: occurrence.dueDate,
+                resolvedAccountID: occurrence.accountID,
+                resolvedCategoryID: occurrence.categoryID,
+                type: .expense
+            )
+            draft.resolvedDestinationAccountID = nil
+            pendingDrafts.append(PendingDraft(
+                draft: draft,
+                raw: "\(occurrence.name) \(Double(occurrence.amountMinor) / 100)（按\(plans.first { $0.id == occurrence.planID }?.cadence.summary ?? "计划")自动生成）",
+                recurringPlanID: occurrence.planID,
+                periodKey: occurrence.periodKey
+            ))
+        }
+        // **逐期**落库并推进（每期一个事务）。即使草稿被用户丢弃，这一期也算"已生成"，
+        // 不会在下次启动时又冒出来——丢弃是用户的明确决定。
+        for occurrence in materialization.occurrences {
+            let final = materialization.updatedPlans.first { $0.id == occurrence.planID }
+            try? await store.recordRecurringOccurrence(
+                occurrence,
+                planNextDueAt: occurrence.nextDueAfter,
+                generatedCount: final?.generatedCount ?? 1
+            )
+        }
+        await reloadRecurringPlans()
+        let generated = materialization.occurrences.count
+        if generated > 0 {
+            notice("按计划生成了 \(generated) 笔待确认")
+        }
+    }
 
     @MainActor
     func confirmDraft() async {
@@ -2396,8 +2553,22 @@ struct RootView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(entry.draft.extraction.merchant ?? Self.typeLabel(entry.draft.type))
                                     .font(YZTypography.primary)
-                                Text(Self.draftSubtitle(entry.draft))
-                                    .font(YZTypography.meta).foregroundStyle(.secondary)
+                                HStack(spacing: 4) {
+                                    if entry.isFromPlan {
+                                        Text("计划生成").font(YZTypography.micro.weight(.semibold))
+                                            .padding(.horizontal, 5).padding(.vertical, 1)
+                                            .background(Color.orange.opacity(0.16), in: Capsule())
+                                            .foregroundStyle(.orange)
+                                    } else if let detected = model.detectedRecurrence(for: entry.draft, raw: entry.raw) {
+                                        Text(detected.isExplicit ? detected.cadence.summary : "可能重复")
+                                            .font(YZTypography.micro.weight(.semibold))
+                                            .padding(.horizontal, 5).padding(.vertical, 1)
+                                            .background(Color.accentColor.opacity(0.14), in: Capsule())
+                                            .foregroundStyle(Color.accentColor)
+                                    }
+                                    Text(Self.draftSubtitle(entry.draft))
+                                        .font(YZTypography.meta).foregroundStyle(.secondary)
+                                }
                             }
                             Spacer()
                             Text(YZMoney.format(minor: entry.draft.resolvedAmount?.minorUnits ?? 0))
