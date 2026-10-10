@@ -85,12 +85,27 @@ struct LedgerScreen: View {
 
                 budgetSection
 
-                // MARK: 统计与洞察（账本页核心价值区）—— 先趋势与结构，再看逐条明细
-
+                // 分析类区块收进默认收起的可展开组：首屏只留"每天要看的"，
+                // 想深看再展开（页面不随功能增加而变长）
+                DisclosureGroup {
                 monthlyTrendSection
 
                 categoryTrendSection
 
+
+                spendingRhythmSection
+
+                anomalySection
+
+                merchantRankSection
+
+                savingsCurveSection
+                } label: {
+                    Label("更多分析（趋势 · 环比 · 节奏 · 异常 · 去向 · 累计结余）", systemImage: "chart.bar.xaxis")
+                }
+
+                // 明细类区块同样收进可展开组
+                DisclosureGroup {
                 Section("分类明细（点击看证据）") {
                     ForEach(model.distribution(for: period), id: \.name) { slice in
                         Button {
@@ -109,15 +124,6 @@ struct LedgerScreen: View {
                 }
 
                 subscriptionSection
-
-                spendingRhythmSection
-
-                anomalySection
-
-                merchantRankSection
-
-                savingsCurveSection
-
                 Section("账户余额") {
                     ForEach(model.accountBalances(), id: \.name) { account in
                         HStack(spacing: 12) {
@@ -172,6 +178,9 @@ struct LedgerScreen: View {
                             .frame(minHeight: 44)
                         }
                     }
+                }
+                } label: {
+                    Label("明细（分类 · 账户 · 订阅 · 全部交易）", systemImage: "list.bullet")
                 }
             }
             .navigationTitle("账本")
