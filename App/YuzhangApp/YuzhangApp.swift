@@ -275,6 +275,10 @@ final class AppModel {
         recentAIRuns = (try? await store.fetchRecentAIRuns(limit: 10)) ?? []
     }
 
+    /// 分类名查表（refresh 时重建一次）。
+    /// 列表/搜索原先给每笔交易做一次线性扫描（O(笔数 × 分类数)），2 万笔时会明显卡。
+    private(set) var categoryNameByID: [CategoryID: String] = [:]
+
     var detailTransaction: YuzhangDomain.Transaction?
 
     // MARK: - 订阅（Pro）
@@ -703,6 +707,7 @@ final class AppModel {
         accounts = (try? await store.fetchAccounts()) ?? []
         transactions = (try? await store.fetchTransactions()) ?? []
         categories = (try? await store.fetchCategories()) ?? []
+        categoryNameByID = TransactionListBuilder.categoryNames(categories)
         let version = (try? await store.currentLedgerVersion()) ?? 0
         ledgerVersion = version
         await buildIntelligenceSnapshot()

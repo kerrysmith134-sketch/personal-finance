@@ -1,0 +1,121 @@
+import Foundation
+import YuzhangDomain
+import YuzhangShared
+
+// 交易列表的查询与分组（从视图里抽出来，因为它同时是**性能热点**和**可测逻辑**）。
+//
+// 为什么必须抽出来：
+//   1) 原先这三件事（筛选/搜索、按天分组、合计）都是 View 的计算属性，
+//      而 SwiftUI 每次渲染都会重算 —— 2 万笔账时这是实打实的卡顿；
+//   2) 原实现里给每笔交易找分类名用的是**线性扫描**（O(笔数 × 分类数)），
+//      与之前修过的同一类问题（改成字典查表即可 O(1)）；
+//   3) 放在可测层之后，"搜金额能不能搜到""合计算不算退款"这类行为才有测试守着。
+
+public enum TransactionListFilter: String, CaseIterable, Identifiable, Sendable {
+    case all = "全部"
+    case expense = "支出"
+    case income = "收入"
+    case transfer = "转账"
+    public var id: String { rawValue }
+}
+
+public struct TransactionDayGroup: Identifiable, Equatable, Sendable {
+    public let day: Date
+    public let transactions: [Transaction]
+    public var id: Date { day }
+    /// 当日支出合计（只统计"算数的"支出，退款冲减）
+    public let dayExpenseMinor: Int64
+}
+
+public enum TransactionListBuilder {
+    /// 分类名查表（一次建表，避免逐笔线性扫描）。
+    public static func categoryNames(_ categories: [CategoryRecord]) -> [CategoryID: String] {
+        Dictionary(categories.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    /// 列表行的标题：**分类优先**，其次商户名，最后退到交易类型。
+    /// 用户口中的"这是什么账"指的就是分类（与首页最近交易同一口径）。
+    public static func label(
+        for transaction: Transaction,
+        categoryNames: [CategoryID: String],
+        merchantNames: [MerchantID: String] = [:]
+    ) -> String {
+        if let categoryID = transaction.categoryID, let name = categoryNames[categoryID] { return name }
+        if let merchantID = transaction.merchantID, let name = merchantNames[merchantID], !name.isEmpty { return name }
+        switch transaction.type {
+        case .income: return "收入"
+        case .expense: return "支出"
+        case .transfer: return "转账"
+        case .refund: return "退款"
+        }
+    }
+
+    /// 金额展示（统一走 MoneyText，符号在外）。
+    public static func amountText(_ transaction: Transaction) -> String {
+        let sign = transaction.type == .income ? "+" : (transaction.type == .transfer ? "" : "−")
+        return sign + MoneyText.format(minor: transaction.amount.minorUnits)
+    }
+
+    /// 筛选 + 搜索。搜索同时命中**分类名**与**金额文本**：用户手上的线索往往只有其中之一。
+    public static func matches(
+        _ transactions: [Transaction],
+        filter: TransactionListFilter,
+        query: String,
+        categoryNames: [CategoryID: String],
+        merchantNames: [MerchantID: String] = [:]
+    ) -> [Transaction] {
+        let trimmed = query.trimmingCharacters(in: .whitespaces)
+        return transactions.filter { transaction in
+            switch filter {
+            case .all: break
+            case .expense: if transaction.type != .expense { return false }
+            case .income: if transaction.type != .income { return false }
+            case .transfer: if transaction.type != .transfer { return false }
+            }
+            guard !trimmed.isEmpty else { return true }
+            let label = label(for: transaction, categoryNames: categoryNames, merchantNames: merchantNames)
+            if label.localizedCaseInsensitiveContains(trimmed) { return true }
+            // 查询里连数字都没有时，不必算金额文本——那是每笔一次字符串分配，
+            // 2 万笔下就是可以感知的卡顿（实测）。
+            guard trimmed.contains(where: { $0.isNumber }) else { return false }
+            return amountText(transaction).contains(trimmed)
+        }
+    }
+
+    /// 按天分组（新到旧）。**空桶不保留**：列表只展示有账目的日子。
+    public static func groups(
+        _ transactions: [Transaction],
+        calendar: Calendar = .current,
+        categoryNames: [CategoryID: String] = [:],
+        merchantNames: [MerchantID: String] = [:]
+    ) -> [TransactionDayGroup] {
+        guard !transactions.isEmpty else { return [] }
+        var buckets: [Date: [Transaction]] = [:]
+        for transaction in transactions {
+            buckets[calendar.startOfDay(for: transaction.occurredAt), default: []].append(transaction)
+        }
+        return buckets.keys.sorted(by: >).map { day in
+            let items = (buckets[day] ?? []).sorted { $0.occurredAt > $1.occurredAt }
+            let expense = items
+                .filter { $0.type == .expense && $0.countsTowardTotals }
+                .reduce(Int64(0)) { $0 + $1.amount.minorUnits }
+            return TransactionDayGroup(day: day, transactions: items, dayExpenseMinor: expense)
+        }
+        // 注：categoryNames / merchantNames 预留给未来"按分类排序"等需求，
+        // 当前排序只依赖时间；保留参数是为了不破坏调用方签名。
+    }
+
+    /// 筛选后的支出合计（退款冲减、排除转账与被冲销的记录）。
+    public static func expenseTotal(_ transactions: [Transaction]) -> Int64 {
+        let gross = transactions
+            .filter { $0.countsTowardTotals }
+            .reduce(Int64(0)) { sum, transaction in
+                switch transaction.type {
+                case .expense: return sum + transaction.amount.minorUnits
+                case .refund: return sum - transaction.amount.minorUnits
+                case .income, .transfer: return sum
+                }
+            }
+        return max(0, gross)
+    }
+}

@@ -1732,50 +1732,29 @@ struct CategoryManagerScreen: View {
 struct AllTransactionsScreen: View {
     @Environment(AppModel.self) private var model
     @State private var query = ""
-    @State private var filter: TypeFilter = .all
+    @State private var filter: TransactionListFilter = .all
+    /// 分组结果**缓存**在状态里：原先它是计算属性，SwiftUI 每次渲染都会重算
+    /// （筛选取一次 O(n)、分组一次 O(n)、合计再一次 O(n)），2 万笔账时是实打实的卡顿。
+    /// 现在只在"查询条件或账本版本变化"时重算一次。
+    @State private var groups: [TransactionDayGroup] = []
+    @State private var expenseTotalMinor: Int64 = 0
+    @State private var matchCount = 0
 
-    /// 类型筛选：账目多起来后"只看支出"是最常见诉求。
-    enum TypeFilter: String, CaseIterable, Identifiable {
-        case all = "全部"
-        case expense = "支出"
-        case income = "收入"
-        case transfer = "转账"
-        var id: String { rawValue }
+    private struct ComputeKey: Equatable {
+        let query: String
+        let filter: TransactionListFilter
+        let ledgerVersion: Int64
     }
 
-    /// 搜索命中分类名或金额字符串：用户手上的线索往往只有其中之一。
-    private var matches: [YuzhangDomain.Transaction] {
-        let q = query.trimmingCharacters(in: .whitespaces)
-        return model.transactions.filter { tx in
-            switch filter {
-            case .all: break
-            case .expense: if tx.type != .expense { return false }
-            case .income: if tx.type != .income { return false }
-            case .transfer: if tx.type != .transfer { return false }
-            }
-            guard !q.isEmpty else { return true }
-            return Self.label(for: tx, model: model).localizedCaseInsensitiveContains(q)
-                || Self.amountText(tx).contains(q)
-        }
-    }
-
-    private var grouped: [(day: Date, transactions: [YuzhangDomain.Transaction])] {
-        let calendar = Calendar.current
-        let buckets = Dictionary(grouping: matches) { calendar.startOfDay(for: $0.occurredAt) }
-        return buckets.keys.sorted(by: >).map { ($0, (buckets[$0] ?? []).sorted { $0.occurredAt > $1.occurredAt }) }
-    }
-
-    /// 支出合计（筛选后）：列表页最容易缺的"这一段一共花了多少"。
-    private var expenseTotalMinor: Int64 {
-        matches.filter { $0.type == .expense && $0.countsTowardTotals }
-            .reduce(Int64(0)) { $0 + $1.amount.minorUnits }
+    private var computeKey: ComputeKey {
+        ComputeKey(query: query, filter: filter, ledgerVersion: model.ledgerVersion)
     }
 
     var body: some View {
         List {
             Section {
                 HStack {
-                    Text("\(matches.count) 笔").font(.subheadline)
+                    Text("\(matchCount) 笔").font(.subheadline)
                     Spacer()
                     if expenseTotalMinor > 0 {
                         Text("支出合计 ").font(YZTypography.meta).foregroundStyle(.secondary)
@@ -1784,7 +1763,7 @@ struct AllTransactionsScreen: View {
                 }
                 .frame(minHeight: 44)
             }
-            ForEach(grouped, id: \.day) { group in
+            ForEach(groups) { group in
                 Section(Self.dayTitle(group.day)) {
                     ForEach(group.transactions, id: \.id) { tx in
                         Button {
@@ -1816,7 +1795,7 @@ struct AllTransactionsScreen: View {
                                         .font(YZTypography.meta).foregroundStyle(.secondary)
                                 }
                                 Spacer()
-                                Text(Self.amountText(tx))
+                                Text(TransactionListBuilder.amountText(tx))
                                     .monospacedDigit()
                                     .foregroundStyle(tx.type == .income ? .green : .primary)
                             }
@@ -1839,36 +1818,38 @@ struct AllTransactionsScreen: View {
         // 账目变多时搜索是主要入口，不该藏。
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜分类或金额")
         .searchScopes($filter) {
-            ForEach(TypeFilter.allCases) { option in
+            ForEach(TransactionListFilter.allCases) { option in
                 Text(option.rawValue).tag(option)
             }
         }
         .navigationTitle("全部交易")
+        .task(id: computeKey) { await recompute() }
         .overlay {
             if model.transactions.isEmpty {
                 ContentUnavailableView("还没有账目", systemImage: "tray", description: Text("回首页说一句「咖啡 35」"))
-            } else if matches.isEmpty {
+            } else if groups.isEmpty {
                 ContentUnavailableView.search(text: query)
             }
         }
     }
 
+    /// 只在条件变化时重算一次（而不是每次渲染）。
+    private func recompute() async {
+        let matched = TransactionListBuilder.matches(
+            model.transactions, filter: filter, query: query,
+            categoryNames: model.categoryNameByID, merchantNames: model.merchantNames
+        )
+        matchCount = matched.count
+        expenseTotalMinor = TransactionListBuilder.expenseTotal(matched)
+        groups = TransactionListBuilder.groups(matched)
+    }
+
     static func label(for tx: YuzhangDomain.Transaction, model: AppModel) -> String {
-        if let categoryID = tx.categoryID,
-           let name = model.categories.first(where: { $0.id == categoryID })?.name {
-            return name
-        }
-        switch tx.type {
-        case .income: return "收入"
-        case .expense: return "支出"
-        case .transfer: return "转账"
-        case .refund: return "退款"
-        }
+        TransactionListBuilder.label(for: tx, categoryNames: model.categoryNameByID, merchantNames: model.merchantNames)
     }
 
     static func amountText(_ tx: YuzhangDomain.Transaction) -> String {
-        let sign = tx.type == .income ? "+" : (tx.type == .transfer ? "" : "−")
-        return sign + YZMoney.format(minor: tx.amount.minorUnits)
+        TransactionListBuilder.amountText(tx)
     }
 
     static func dayTitle(_ day: Date) -> String {
@@ -1876,6 +1857,102 @@ struct AllTransactionsScreen: View {
         formatter.locale = Locale(identifier: "zh_CN")
         formatter.dateFormat = "M月d日 EEEE"
         return formatter.string(from: day)
+    }
+}
+
+
+/// 隐私政策 / 用户协议（离线可读）。
+///
+/// 文本来自 `LegalText`（Sources/YuzhangProduct/LegalText.swift）——
+/// 与代码行为的一致性由 `LegalTextTests` 守着，避免"政策腐烂"。
+struct LegalDocumentScreen: View {
+    let title: String
+    let body_: String
+
+    var body: some View {
+        ScrollView {
+            Text(body_)
+                .font(YZTypography.primary)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(YZSpacing.large)
+        }
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+
+/// 重复记账管理页：看清"哪些会自动记、下次什么时候、多少钱"，可暂停/删除。
+struct RecurringPlansScreen: View {
+    @Environment(AppModel.self) private var model
+
+    private var activePlans: [RecurringPlan] { model.recurringPlans.filter(\.isActive) }
+    private var pausedPlans: [RecurringPlan] { model.recurringPlans.filter { !$0.isActive } }
+
+    var body: some View {
+        List {
+            if model.recurringPlans.isEmpty {
+                ContentUnavailableView(
+                    "还没有重复记账",
+                    systemImage: "arrow.triangle.2.circlepath",
+                    description: Text("记账时说一句「房贷还款 4823 每个月15号都还」，语账就会每月自动生成待确认的一笔。")
+                )
+            } else {
+                if !activePlans.isEmpty {
+                    Section("进行中") {
+                        ForEach(activePlans, id: \.id) { plan in
+                            row(plan)
+                        }
+                    }
+                }
+                if !pausedPlans.isEmpty {
+                    Section("已暂停") {
+                        ForEach(pausedPlans, id: \.id) { plan in
+                            row(plan)
+                        }
+                    }
+                }
+                Section {
+                    Text("到期的每一笔都会先进「待确认」，你确认后才写进账本——不会悄悄扣账。")
+                        .font(YZTypography.meta).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .navigationTitle("重复记账")
+        .task { await model.reloadRecurringPlans() }
+    }
+
+    @ViewBuilder
+    private func row(_ plan: RecurringPlan) -> some View {
+        HStack(spacing: 12) {
+            CategoryBadge(name: plan.name)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(plan.name).font(YZTypography.primary)
+                Text("\(plan.cadence.summary) · 下次 \(DateFormatter.short.string(from: plan.nextDueAt))")
+                    .font(YZTypography.meta).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Text(YZMoney.format(minor: plan.amountMinor))
+                .font(.body.weight(.semibold)).monospacedDigit()
+        }
+        .frame(minHeight: 44)
+        .opacity(plan.isActive ? 1 : 0.5)
+        .swipeActions(edge: .trailing) {
+            Button(role: .destructive) {
+                Task { await model.deleteRecurringPlan(plan) }
+            } label: { Label("删除", systemImage: "trash") }
+        }
+        .swipeActions(edge: .leading) {
+            Button {
+                Task { await model.setRecurringPlanPaused(plan, paused: plan.isActive) }
+            } label: {
+                plan.isActive
+                    ? Label("暂停", systemImage: "pause.circle")
+                    : Label("恢复", systemImage: "play.circle")
+            }
+            .tint(plan.isActive ? .orange : .green)
+        }
     }
 }
 
@@ -1973,6 +2050,7 @@ struct PaywallScreen: View {
     }
 }
 
+
 /// 被 Pro 锁住的功能卡（替代直接藏掉数据：告诉用户"这里有东西，且怎么解锁"）。
 struct ProLockedCard: View {
     @Environment(AppModel.self) private var model
@@ -1991,100 +2069,6 @@ struct ProLockedCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(YZSpacing.large)
         .background(.background.secondary, in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
-    }
-}
-
-/// 隐私政策 / 用户协议（离线可读）。
-///
-/// 文本来自 `LegalText`（Sources/YuzhangProduct/LegalText.swift）——
-/// 与代码行为的一致性由 `LegalTextTests` 守着，避免"政策腐烂"。
-struct LegalDocumentScreen: View {
-    let title: String
-    let body_: String
-
-    var body: some View {
-        ScrollView {
-            Text(body_)
-                .font(YZTypography.primary)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(YZSpacing.large)
-        }
-        .navigationTitle(title)
-        .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
-/// 重复记账管理页：看清"哪些会自动记、下次什么时候、多少钱"，可暂停/删除。
-struct RecurringPlansScreen: View {
-    @Environment(AppModel.self) private var model
-
-    private var activePlans: [RecurringPlan] { model.recurringPlans.filter(\.isActive) }
-    private var pausedPlans: [RecurringPlan] { model.recurringPlans.filter { !$0.isActive } }
-
-    var body: some View {
-        List {
-            if model.recurringPlans.isEmpty {
-                ContentUnavailableView(
-                    "还没有重复记账",
-                    systemImage: "arrow.triangle.2.circlepath",
-                    description: Text("记账时说一句「房贷还款 4823 每个月15号都还」，语账就会每月自动生成待确认的一笔。")
-                )
-            } else {
-                if !activePlans.isEmpty {
-                    Section("进行中") {
-                        ForEach(activePlans, id: \.id) { plan in
-                            row(plan)
-                        }
-                    }
-                }
-                if !pausedPlans.isEmpty {
-                    Section("已暂停") {
-                        ForEach(pausedPlans, id: \.id) { plan in
-                            row(plan)
-                        }
-                    }
-                }
-                Section {
-                    Text("到期的每一笔都会先进「待确认」，你确认后才写进账本——不会悄悄扣账。")
-                        .font(YZTypography.meta).foregroundStyle(.secondary)
-                }
-            }
-        }
-        .navigationTitle("重复记账")
-        .task { await model.reloadRecurringPlans() }
-    }
-
-    @ViewBuilder
-    private func row(_ plan: RecurringPlan) -> some View {
-        HStack(spacing: 12) {
-            CategoryBadge(name: plan.name)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(plan.name).font(YZTypography.primary)
-                Text("\(plan.cadence.summary) · 下次 \(DateFormatter.short.string(from: plan.nextDueAt))")
-                    .font(YZTypography.meta).foregroundStyle(.secondary)
-            }
-            Spacer()
-            Text(YZMoney.format(minor: plan.amountMinor))
-                .font(.body.weight(.semibold)).monospacedDigit()
-        }
-        .frame(minHeight: 44)
-        .opacity(plan.isActive ? 1 : 0.5)
-        .swipeActions(edge: .trailing) {
-            Button(role: .destructive) {
-                Task { await model.deleteRecurringPlan(plan) }
-            } label: { Label("删除", systemImage: "trash") }
-        }
-        .swipeActions(edge: .leading) {
-            Button {
-                Task { await model.setRecurringPlanPaused(plan, paused: plan.isActive) }
-            } label: {
-                plan.isActive
-                    ? Label("暂停", systemImage: "pause.circle")
-                    : Label("恢复", systemImage: "play.circle")
-            }
-            .tint(plan.isActive ? .orange : .green)
-        }
     }
 }
 

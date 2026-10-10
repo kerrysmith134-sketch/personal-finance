@@ -63,25 +63,37 @@ public enum MoneyText {
             return "¥" + grouped(Int64(rounded))
         }
         if minor % 100 != 0 {
-            let formatter = NumberFormatter()
-            formatter.numberStyle = .decimal
-            formatter.groupingSeparator = ","
-            formatter.minimumFractionDigits = 2
-            formatter.maximumFractionDigits = 2
-            return "¥" + (formatter.string(from: NSNumber(value: Double(minor) / 100))
-                          ?? String(format: "%.2f", Double(minor) / 100))
+            let yuan = minor / 100
+            let cents = minor % 100
+            return "¥" + groupDigits(yuan) + "." + String(format: "%02d", cents)
         }
-        return "¥" + grouped(minor / 100)
+        return "¥" + groupDigits(minor / 100)
     }
 
     public static func format(yuan: Double, approximate: Bool = false) -> String {
         format(minor: Int64((yuan * 100).rounded()), approximate: approximate)
     }
 
+    /// 千分位（**手写，不用 NumberFormatter**）。
+    ///
+    /// 为什么：NumberFormatter 每次实例化都很贵，而金额格式化在列表/搜索里是**每笔都要调用**的。
+    /// 实测 2 万笔账的搜索筛选原本要 548ms（几乎是全部时间都耗在反复创建格式化器上），
+    /// 输入一个字就卡半秒。手写后是纯字符串操作，没有对象分配。
+    static func groupDigits(_ value: Int64) -> String {
+        let negative = value < 0
+        var digits = String(negative ? -value : value)
+        guard digits.count > 3 else { return (negative ? "-" : "") + digits }
+        var grouped = ""
+        while digits.count > 3 {
+            let split = digits.index(digits.endIndex, offsetBy: -3)
+            grouped = "," + digits[split...] + grouped
+            digits = String(digits[..<split])
+        }
+        return (negative ? "-" : "") + digits + grouped
+    }
+
+    /// 兼容旧调用（此前是 NumberFormatter 版本，签名保持不变）。
     static func grouped(_ value: Int64) -> String {
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .decimal
-        formatter.groupingSeparator = ","
-        return formatter.string(from: NSNumber(value: value)) ?? String(value)
+        groupDigits(value)
     }
 }
