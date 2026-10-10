@@ -1026,7 +1026,8 @@ final class AppModel {
             let dayStart = cal.date(byAdding: .day, value: -offset, to: today)!
             let interval = DateInterval(start: dayStart, duration: 86_400)
             let total = transactions.reduce(Int64(0)) { sum, t in
-                guard t.type == .expense, t.financialStatus == .active,
+                // 与账本/分析算同一个"每日支出"，判定必须同源（原先只判了 financialStatus）
+                guard t.type == .expense, t.countsTowardTotals,
                       interval.contains(t.occurredAt) else { return sum }
                 return sum + t.amount.minorUnits
             }

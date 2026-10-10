@@ -55,7 +55,7 @@ public enum LedgerAnalytics {
     static func sums(_ transactions: [Transaction], in interval: DateInterval, currency: CurrencyCode) -> (income: Int64, expense: Int64) {
         var income: Int64 = 0
         var expense: Int64 = 0
-        for t in transactions where t.financialStatus == .active && t.workflowStatus == .confirmed {
+        for t in transactions where t.countsTowardTotals {
             guard t.amount.currency == currency, containsHalfOpen(t.occurredAt, interval) else { continue }
             switch t.type {
             case .income: income += t.amount.minorUnits
@@ -99,7 +99,7 @@ public enum LedgerAnalytics {
         let nameByID = Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0.name) })
         func bucket(_ interval: DateInterval) -> [String: Int64] {
             var result: [String: Int64] = [:]
-            for t in transactions where t.financialStatus == .active && t.workflowStatus == .confirmed {
+            for t in transactions where t.countsTowardTotals {
                 guard t.type == .expense, t.amount.currency == currency,
                       containsHalfOpen(t.occurredAt, interval) else { continue }
                 let name = t.categoryID.flatMap { nameByID[$0] } ?? Knowledge.fallbackCategory
@@ -134,7 +134,7 @@ public enum LedgerAnalytics {
         limit: Int = 5
     ) -> [MerchantRank] {
         var byName: [String: (amount: Int64, count: Int)] = [:]
-        for t in transactions where t.financialStatus == .active && t.workflowStatus == .confirmed {
+        for t in transactions where t.countsTowardTotals {
             guard t.type == .expense, t.amount.currency == currency,
                   containsHalfOpen(t.occurredAt, period),
                   let mid = t.merchantID, let name = merchantNames[mid] else { continue }
@@ -161,7 +161,7 @@ public enum LedgerAnalytics {
         calendar.timeZone = timeZone
         var weekdayTotal: Int64 = 0, weekdayDays = 0, weekendTotal: Int64 = 0, weekendDays = 0
         var dayBuckets: [Date: Int64] = [:]
-        for t in transactions where t.financialStatus == .active && t.workflowStatus == .confirmed {
+        for t in transactions where t.countsTowardTotals {
             guard t.type == .expense, t.amount.currency == currency,
                   containsHalfOpen(t.occurredAt, period) else { continue }
             dayBuckets[calendar.startOfDay(for: t.occurredAt), default: 0] += t.amount.minorUnits
@@ -191,7 +191,7 @@ public enum LedgerAnalytics {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
         var dayBuckets: [Date: Int64] = [:]
-        for t in transactions where t.financialStatus == .active && t.workflowStatus == .confirmed {
+        for t in transactions where t.countsTowardTotals {
             guard t.type == .expense, t.amount.currency == currency,
                   containsHalfOpen(t.occurredAt, period) else { continue }
             dayBuckets[calendar.startOfDay(for: t.occurredAt), default: 0] += t.amount.minorUnits
@@ -219,7 +219,7 @@ public enum LedgerAnalytics {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
         var daily: [Date: Int64] = [:]
-        for t in transactions where t.financialStatus == .active && t.workflowStatus == .confirmed {
+        for t in transactions where t.countsTowardTotals {
             guard t.amount.currency == currency, containsHalfOpen(t.occurredAt, period) else { continue }
             let day = calendar.startOfDay(for: t.occurredAt)
             switch t.type {
@@ -266,7 +266,7 @@ public extension LedgerAnalytics {
     ) -> [SpendingTrendPoint] {
         let expenseByDay: [Date: Int64] = {
             var buckets: [Date: Int64] = [:]
-            for t in transactions where t.financialStatus == .active && t.workflowStatus == .confirmed {
+            for t in transactions where t.countsTowardTotals {
                 guard t.type == .expense, t.amount.currency == currency,
                       containsHalfOpen(t.occurredAt, period) else { continue }
                 buckets[calendar.startOfDay(for: t.occurredAt), default: 0] += t.amount.minorUnits

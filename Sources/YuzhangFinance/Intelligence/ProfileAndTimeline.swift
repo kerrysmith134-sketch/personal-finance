@@ -140,7 +140,7 @@ public enum PersonalProfileEngine {
         calendar.timeZone = timeZone
         let window = DateInterval(start: reference.addingTimeInterval(-Double(lookbackDays) * 86_400), end: reference)
         let confirmed = transactions.filter {
-            $0.financialStatus == .active && $0.workflowStatus == .confirmed
+            $0.countsTowardTotals
                 && $0.amount.currency == currency && containsHalfOpen($0.occurredAt, window)
         }
         let expenses = confirmed.filter { $0.type == .expense }

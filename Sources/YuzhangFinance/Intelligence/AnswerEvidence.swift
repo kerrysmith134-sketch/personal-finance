@@ -67,7 +67,7 @@ public enum AnswerGrounding {
         }
 
         // 3) 底层账本事实
-        for tx in transactions.prefix(maxLedgerEvidence) where tx.financialStatus == .active {
+        for tx in transactions.prefix(maxLedgerEvidence) where tx.countsTowardTotals {
             nodes.append(.ledgerFact(
                 transactionID: tx.id.rawValue.uuidString,
                 ledgerVersion: ledgerVersion,

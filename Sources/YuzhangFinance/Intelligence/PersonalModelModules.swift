@@ -172,7 +172,7 @@ public enum PersonalModelModulesBuilder {
         var labels: [String: String] = [:]
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = input.timeZone
-        let confirmed = input.transactions.filter { $0.financialStatus == .active && $0.workflowStatus == .confirmed }
+        let confirmed = input.transactions.filter { $0.countsTowardTotals }
 
         // ExpenseModel
         if let profile = input.profile, let avg = profile.monthlyAverageExpenseMinor {
@@ -285,7 +285,7 @@ public enum PersonalModelModulesBuilder {
         }())
         let nameByID = Dictionary(uniqueKeysWithValues: input.categories.map { ($0.id, $0.name) })
         var byCategory: [String: Int64] = [:]
-        for t in input.transactions where t.type == .expense && t.financialStatus == .active && t.workflowStatus == .confirmed {
+        for t in input.transactions where t.type == .expense && t.countsTowardTotals {
             guard containsHalfOpen(t.occurredAt, interval) else { continue }
             let name = t.categoryID.flatMap { nameByID[$0] } ?? "其他"
             byCategory[name, default: 0] += t.amount.minorUnits
@@ -305,7 +305,7 @@ public enum PersonalModelModulesBuilder {
             daily.append(0)
             day = calendar.date(byAdding: .day, value: 1, to: day) ?? end
         }
-        for t in input.transactions where t.type == .expense && t.financialStatus == .active && t.workflowStatus == .confirmed {
+        for t in input.transactions where t.type == .expense && t.countsTowardTotals {
             guard containsHalfOpen(t.occurredAt, interval) else { continue }
             let idx = Int(calendar.startOfDay(for: t.occurredAt).timeIntervalSince(interval.start) / 86_400)
             if daily.indices.contains(idx) { daily[idx] += Double(t.amount.minorUnits) }

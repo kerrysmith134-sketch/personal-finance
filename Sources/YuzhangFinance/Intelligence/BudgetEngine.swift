@@ -58,7 +58,7 @@ public enum BudgetEngine {
         // 本期各分类支出（退款冲减）
         var spentByCategory: [CategoryID: Int64] = [:]
         for transaction in transactions
-        where transaction.financialStatus == .active && transaction.workflowStatus == .confirmed {
+        where transaction.countsTowardTotals {
             guard transaction.amount.currency == currency,
                   containsHalfOpen(transaction.occurredAt, period),
                   let categoryID = transaction.categoryID else { continue }

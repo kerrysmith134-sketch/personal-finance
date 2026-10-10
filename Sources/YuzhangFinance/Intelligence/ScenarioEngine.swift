@@ -88,7 +88,7 @@ public enum ScenarioEngine {
         let interval = DateInterval(start: reference.addingTimeInterval(-30 * 86_400), end: reference)
         var income: Double = 0
         var expense: Double = 0
-        for t in transactions where t.financialStatus == .active && t.workflowStatus == .confirmed {
+        for t in transactions where t.countsTowardTotals {
             guard t.amount.currency == currency, t.type != .transfer, containsHalfOpen(t.occurredAt, interval) else { continue }
             if t.type == .income { income += Double(t.amount.minorUnits) }
             if t.type == .expense { expense += Double(t.amount.minorUnits) }

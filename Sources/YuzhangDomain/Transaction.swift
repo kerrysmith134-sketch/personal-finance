@@ -98,6 +98,21 @@ public struct Transaction: Hashable, Codable, Sendable {
     }
 }
 
+extension Transaction {
+    /// 这笔账**算不算数**（参与统计 / 画像 / 预算 / 归因 / 结论）的唯一定义。
+    ///
+    /// 为什么要收敛成一处：这个判定原先在 13 个文件里各写了 25 遍，
+    /// 还有两处只写了前半截（漏 `workflowStatus`）。任何一处漏条件，统计就会静默漂移——
+    /// 这正是本轮扫荡反复遇到的"同一件事多份实现"。
+    ///
+    /// 注意：**展示**不要用它。已冲销/已删除的记录仍要在账本页显示并标注状态，
+    /// 那是可见性问题，不是"算不算数"问题。
+    public var countsTowardTotals: Bool {
+        financialStatus == .active && workflowStatus == .confirmed
+    }
+}
+
+
 // Account：P0 不做复杂资产负债表（docs/02，Sprint 74 §14）。
 public enum AccountType: String, Codable, Sendable, CaseIterable {
     case cash

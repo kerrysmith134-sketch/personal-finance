@@ -33,7 +33,7 @@ public enum IncomeModelEngine {
         reference: Date
     ) -> IncomeModel? {
         let incomes = transactions.filter {
-            $0.financialStatus == .active && $0.workflowStatus == .confirmed
+            $0.countsTowardTotals
                 && $0.type == .income && $0.amount.currency == currency
         }.sorted { $0.occurredAt < $1.occurredAt }
         guard incomes.count >= 3 else { return nil }
@@ -91,7 +91,7 @@ public enum LifeEventDetector {
     ) -> [LifeEvent] {
         var events: [LifeEvent] = []
         let confirmed = transactions.filter {
-            $0.financialStatus == .active && $0.workflowStatus == .confirmed && $0.amount.currency == currency
+            $0.countsTowardTotals && $0.amount.currency == currency
         }
 
         // 大额单笔：> 过去 6 个月支出 P95 且 ≥ 月均支出 20%

@@ -132,7 +132,7 @@ public enum DecisionConfidenceBuilder {
 
         // 2) 历史覆盖：首笔支出距今越久，行为画像越可信（90 天封顶）
         let firstExpense = transactions
-            .filter { $0.type == .expense && $0.financialStatus == .active && $0.workflowStatus == .confirmed }
+            .filter { $0.type == .expense && $0.countsTowardTotals }
             .map(\.occurredAt).min()
         let observedDays = firstExpense.map { reference.timeIntervalSince($0) / 86_400 } ?? 0
         let coverageValue = min(1.0, max(0, observedDays) / 90.0)

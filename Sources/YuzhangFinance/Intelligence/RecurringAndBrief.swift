@@ -40,7 +40,7 @@ public enum RecurringEngine {
         let names = Dictionary(uniqueKeysWithValues: categories.map { ($0.id.rawValue, $0.name) })
 
         let eligible = transactions.filter {
-            $0.financialStatus == .active && $0.workflowStatus == .confirmed
+            $0.countsTowardTotals
                 && $0.amount.currency == currency && $0.type == .expense && $0.merchantID != nil
         }
         let grouped = Dictionary(grouping: eligible, by: { $0.merchantID! })

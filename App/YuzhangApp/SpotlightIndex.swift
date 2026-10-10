@@ -23,7 +23,7 @@ enum SpotlightIndex {
     ) async {
         let index = CSSearchableIndex.default()
         let recent = transactions
-            .filter { $0.financialStatus == .active && $0.workflowStatus == .confirmed }
+            .filter { $0.countsTowardTotals }
             .sorted { $0.occurredAt > $1.occurredAt }
             .prefix(limit)
 

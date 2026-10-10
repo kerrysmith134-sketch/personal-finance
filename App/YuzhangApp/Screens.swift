@@ -1697,7 +1697,7 @@ struct AllTransactionsScreen: View {
 
     /// 支出合计（筛选后）：列表页最容易缺的"这一段一共花了多少"。
     private var expenseTotalMinor: Int64 {
-        matches.filter { $0.type == .expense && $0.financialStatus == .active }
+        matches.filter { $0.type == .expense && $0.countsTowardTotals }
             .reduce(Int64(0)) { $0 + $1.amount.minorUnits }
     }
 
@@ -1731,6 +1731,15 @@ struct AllTransactionsScreen: View {
                                                 .padding(.horizontal, 6).padding(.vertical, 1)
                                                 .background(Color.secondary.opacity(0.18), in: Capsule())
                                                 .foregroundStyle(.secondary)
+                                        }
+                                        // 防御性标注：当前设计下拒绝只发生在草稿阶段、不会进账本，
+                                        // 但**万一**出现，绝不能让它看起来像一笔正常账。
+                                        if tx.workflowStatus != .confirmed {
+                                            Text(tx.workflowStatus == .rejected ? "已拒绝" : "未确认")
+                                                .font(YZTypography.meta.weight(.semibold))
+                                                .padding(.horizontal, 6).padding(.vertical, 1)
+                                                .background(Color.orange.opacity(0.18), in: Capsule())
+                                                .foregroundStyle(.orange)
                                         }
                                     }
                                     Text(DateFormatter.short.string(from: tx.occurredAt))

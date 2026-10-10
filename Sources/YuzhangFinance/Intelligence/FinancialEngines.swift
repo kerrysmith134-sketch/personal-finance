@@ -35,7 +35,7 @@ public enum CashflowEngine {
     ) -> CashflowSummary {
         var income: Int64 = 0
         var expense: Int64 = 0
-        for t in transactions where t.financialStatus == .active && t.workflowStatus == .confirmed {
+        for t in transactions where t.countsTowardTotals {
             guard containsHalfOpen(t.occurredAt, period), t.amount.currency == currency, t.type != .transfer else { continue }
             switch t.type {
             case .income: income += t.amount.minorUnits
@@ -70,7 +70,7 @@ public enum SpendingEngine {
     ) -> [SpendingSlice] {
         let names = Dictionary(uniqueKeysWithValues: categories.map { ($0.id.rawValue, $0.name) })
         var buckets: [String: (total: Int64, count: Int)] = [:]
-        for t in transactions where t.financialStatus == .active && t.workflowStatus == .confirmed {
+        for t in transactions where t.countsTowardTotals {
             guard containsHalfOpen(t.occurredAt, period), t.amount.currency == currency,
                   t.type == .expense || t.type == .refund else { continue }
             let signed = t.type == .refund ? -t.amount.minorUnits : t.amount.minorUnits
@@ -107,7 +107,7 @@ public enum SpendingEngine {
         let baselineDays = max(1, Int(baseline.duration / 86_400))
         var currentTotal: Int64 = 0
         var baselineTotal: Int64 = 0
-        for t in transactions where t.financialStatus == .active && t.workflowStatus == .confirmed {
+        for t in transactions where t.countsTowardTotals {
             guard t.amount.currency == currency, t.type == .expense else { continue }
             if containsHalfOpen(t.occurredAt, current) { currentTotal += t.amount.minorUnits }
             if containsHalfOpen(t.occurredAt, baseline) { baselineTotal += t.amount.minorUnits }
@@ -146,7 +146,7 @@ public enum SpendingEngine {
         let names = Dictionary(uniqueKeysWithValues: categories.map { ($0.id.rawValue, $0.name) })
         var currentByCategory: [String: Int64] = [:]
         var baselineByCategory: [String: Int64] = [:]
-        for t in transactions where t.financialStatus == .active && t.workflowStatus == .confirmed {
+        for t in transactions where t.countsTowardTotals {
             guard t.amount.currency == currency, t.type == .expense else { continue }
             let name = t.categoryID.flatMap { names[$0.rawValue] } ?? "其他"
             if containsHalfOpen(t.occurredAt, current) { currentByCategory[name, default: 0] += t.amount.minorUnits }
@@ -364,7 +364,7 @@ public enum ForecastEngine {
             end: reference
         )
         let windowExpenses = transactions.filter {
-            $0.financialStatus == .active && $0.workflowStatus == .confirmed
+            $0.countsTowardTotals
                 && $0.amount.currency == currency && $0.type == .expense
                 && interval.contains($0.occurredAt)
         }
@@ -464,7 +464,7 @@ public enum ForecastEngine {
 
             let actualInterval = DateInterval(start: actualStart, duration: actualEnd.timeIntervalSince(actualStart))
             let actual = transactions.reduce(Int64(0)) { sum, t in
-                guard t.financialStatus == .active, t.workflowStatus == .confirmed,
+                guard t.countsTowardTotals,
                       t.amount.currency == currency, t.type == .expense,
                       containsHalfOpen(t.occurredAt, actualInterval) else { return sum }
                 return sum + t.amount.minorUnits

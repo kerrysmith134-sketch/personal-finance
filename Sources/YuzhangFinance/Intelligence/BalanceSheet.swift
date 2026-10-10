@@ -186,7 +186,7 @@ public enum SavingsEngine {
     ) -> SavingsSummary {
         var income: Int64 = 0
         var expense: Int64 = 0
-        for t in transactions where t.financialStatus == .active && t.workflowStatus == .confirmed {
+        for t in transactions where t.countsTowardTotals {
             guard t.amount.currency == currency, containsHalfOpen(t.occurredAt, period) else { continue }
             switch t.type {
             case .income: income += t.amount.minorUnits

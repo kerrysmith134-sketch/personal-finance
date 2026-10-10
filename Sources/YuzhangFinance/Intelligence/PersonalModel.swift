@@ -135,7 +135,7 @@ public enum PersonalModelEngine {
         currency: CurrencyCode,
         timeZone: TimeZone
     ) -> PersonalModel {
-        let confirmed = transactions.filter { $0.financialStatus == .active && $0.workflowStatus == .confirmed }
+        let confirmed = transactions.filter { $0.countsTowardTotals }
         let expenseDates = confirmed.filter { $0.type == .expense && $0.amount.currency == currency }
             .map(\.occurredAt).sorted()
         let observedDays = expenseDates.first.map { Int((reference.timeIntervalSince($0) / 86_400).rounded()) } ?? 0

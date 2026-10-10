@@ -123,7 +123,7 @@ public enum DecisionEngine {
         let item = parsed.extraction.merchant ?? "该商品"
 
         // 数据充分性：首笔交易距今 <14 天 → 只能给 D2 以下的保守结论
-        let expenseDates = transactions.filter { $0.type == .expense && $0.financialStatus == .active }.map(\.occurredAt).sorted()
+        let expenseDates = transactions.filter { $0.type == .expense && $0.countsTowardTotals }.map(\.occurredAt).sorted()
         let observedDays = expenseDates.first.map { Int(reference.timeIntervalSince($0) / 86_400) } ?? 0
         let sufficiency: DecisionDataSufficiency = observedDays >= 90 ? .d4Strong : observedDays >= 60 ? .d3Usable : observedDays >= 14 ? .d2Limited : .d1Minimal
 
@@ -158,7 +158,7 @@ public enum DecisionEngine {
                 let dayStart = window.start.addingTimeInterval(Double(offset) * 86_400)
                 let dayInterval = DateInterval(start: dayStart, duration: 86_400)
                 let total = transactions.reduce(Double(0)) { sum, t in
-                    guard t.type == .expense, t.financialStatus == .active, t.workflowStatus == .confirmed,
+                    guard t.type == .expense, t.countsTowardTotals,
                           t.amount.currency == currency, containsHalfOpen(t.occurredAt, dayInterval) else { return sum }
                     return sum + Double(t.amount.minorUnits)
                 }
@@ -310,7 +310,7 @@ public enum DecisionEngine {
     static func dailyExpensePace(transactions: [Transaction], reference: Date, currency: CurrencyCode) -> Double {
         let interval = DateInterval(start: reference.addingTimeInterval(-30 * 86_400), end: reference)
         let total = transactions.reduce(Int64(0)) { sum, t in
-            guard t.financialStatus == .active, t.workflowStatus == .confirmed,
+            guard t.countsTowardTotals,
                   t.amount.currency == currency, t.type == .expense,
                   containsHalfOpen(t.occurredAt, interval) else { return sum }
             return sum + t.amount.minorUnits
