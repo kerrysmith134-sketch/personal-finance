@@ -36,6 +36,12 @@ final class ReceiptOCRDiagnostic: XCTestCase {
         let itemized = ReceiptOCR.itemizedSum(in: ocr.lines)
         print("明细求和: \(itemized.sumMinor) 分 / \(itemized.lineCount) 行")
         print("最大合理金额: \(String(describing: ReceiptOCR.maxPlausibleAmount(in: ocr.lines)))")
+        // A/B：语言纠正在中文名称上的效果（金额是否受影响）
+        let corrected = try await ReceiptOCR.recognize(imageData: data, usesLanguageCorrection: true)
+        print("===== 开启语言纠正（对照）=====")
+        for line in corrected.lines { print("| \(line)") }
+        print("纠正后抽取: \(String(describing: ReceiptOCR.extractTotal(in: corrected.lines, heights: corrected.lineHeights, amountHeights: corrected.lineAmountHeights)))")
+
         print("===== 票面金额候选（用户核对用）=====")
         for item in ReceiptOCR.amountCandidates(in: ocr.lines) {
             print("\(item.amountMinor)  <-  \(item.sourceLine)")

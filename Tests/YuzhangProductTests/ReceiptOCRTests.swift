@@ -466,3 +466,47 @@ extension ReceiptOCRTests {
         XCTAssertNotEqual(total?.confidence, .high)
     }
 }
+
+// MARK: 商户名只从票头取 + 读不出就回退（用户反馈：菜名被当成商户名）
+
+extension ReceiptOCRTests {
+    /// 用户反馈的真实问题：商户名变成了「红烧薄魚」——那是一道菜，不是店名。
+    /// 关键断言：票面中部的明细行**永远不能**成为商户名。
+    func testDishLineIsNeverUsedAsMerchant() {
+        let merchant = ReceiptOCR.merchantCandidate(in: Self.deviceReceiptLines)
+        XCTAssertNil(merchant, "这张票的票头读不出店名（首行是「味人」这种碎片），应返回 nil 让调用方回退")
+        for line in Self.deviceReceiptLines {
+            XCTAssertNotEqual(merchant, line)
+        }
+        XCTAssertNotEqual(merchant, "红烧薄魚")
+        XCTAssertNotEqual(merchant, "豆皮撕面筋")
+    }
+
+    /// 票头有真正的店名时要取到，且优先取字最大的那行（店名通常最大）。
+    func testMerchantComesFromHeaderAndPrefersLargestText() {
+        let lines = ["欢迎光临", "川味小馆（建国路店）", "单号：112609221908030539999999",
+                     "宫保鸡丁  38.00", "合计  88.00"]
+        let heights = [0.02, 0.05, 0.02, 0.02, 0.03]
+        XCTAssertEqual(ReceiptOCR.merchantCandidate(in: lines, heights: heights), "川味小馆（建国路店）")
+        // 没有字高信息时退回第一行可用候选
+        XCTAssertEqual(ReceiptOCR.merchantCandidate(in: lines), "川味小馆（建国路店）")
+    }
+
+    /// 票头若只有计数/单号/时间等信息，不能硬凑出一个商户名。
+    func testHeaderNoiseIsNotMistakenForMerchant() {
+        let lines = ["4人", "桌号 A12", "2026/09/22 19:46:47", "单号：112609221908030539999999", "宫保鸡丁 38.00"]
+        XCTAssertNil(ReceiptOCR.merchantCandidate(in: lines))
+    }
+
+    /// 票面类型决定兜底名——读不出店名时回退成「餐厅」，绝不用菜名充数。
+    func testReceiptKindDrivesFallbackName() {
+        XCTAssertEqual(ReceiptOCR.receiptKind(in: Self.deviceReceiptLines), .dining)
+        XCTAssertEqual(ReceiptOCR.receiptKind(in: Self.deviceReceiptLines).fallbackMerchantName, "餐厅")
+
+        let supermarket = ["永辉超市", "收银台 03", "生鲜 12.80", "合计 12.80"]
+        XCTAssertEqual(ReceiptOCR.receiptKind(in: supermarket), .retail)
+        XCTAssertEqual(ReceiptOCR.receiptKind(in: supermarket).fallbackMerchantName, "商店")
+
+        XCTAssertEqual(ReceiptOCR.receiptKind(in: ["POS 001", "TOTAL 20.00"]).fallbackMerchantName, "商户")
+    }
+}

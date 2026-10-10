@@ -41,7 +41,11 @@ public enum ReceiptOCR {
     }
 
     /// 识别图片中的文字。`maxPixel` 控制降采样上限（大图更快，精度足够）。
-    public static func recognize(imageData: Data, maxPixel: Int = 2_400) async throws -> Result {
+    public static func recognize(
+        imageData: Data,
+        maxPixel: Int = 2_400,
+        usesLanguageCorrection: Bool = false
+    ) async throws -> Result {
         guard let source = CGImageSourceCreateWithData(imageData as CFData, nil),
               let cgImage = downsample(source: source, maxPixel: maxPixel)
                 ?? CGImageSourceCreateImageAtIndex(source, 0, nil) else {
@@ -64,8 +68,10 @@ public enum ReceiptOCR {
             }
             request.recognitionLevel = .accurate
             request.recognitionLanguages = ["zh-Hans", "en-US"]
-            // 金额/商户名不做语言纠正：避免 "35" 被"纠正"成别的字
-            request.usesLanguageCorrection = false
+            // 默认不做语言纠正：避免 "35" 被"纠正"成别的字。
+            // 需要读准中文名称时（票头商户名）另跑一次纠正开启的识别——
+            // 实测 "红烧黄鱼" 在不纠正时会被读成 "红烧薄魚"（黄/薄 形近）。
+            request.usesLanguageCorrection = usesLanguageCorrection
 
             let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
             DispatchQueue.global(qos: .userInitiated).async {
@@ -439,6 +445,75 @@ public enum ReceiptOCR {
             if minor > 0 { results.append(minor) }
         }
         return results
+    }
+
+    /// 票面类型：决定读不出店名时该回退成什么。
+    public enum ReceiptKind: String, Sendable {
+        case dining      // 餐饮（餐厅/烧烤/快餐…）
+        case retail      // 零售（超市/便利店…）
+        case unknown
+
+        /// 读不出店名时的兜底名。**绝不用菜名充数**——那会把明细行当成商户，
+        /// 用户看到「红烧薄魚」这种菜名当商户只会困惑，而且分类也会跟着错。
+        public var fallbackMerchantName: String {
+            switch self {
+            case .dining: return "餐厅"
+            case .retail: return "商店"
+            case .unknown: return "商户"
+            }
+        }
+    }
+
+    static let diningCues = ["菜", "餐", "烤", "串", "米饭", "汤", "锅", "粉", "面", "茶", "饮",
+                             "酒", "瓶", "份", "桌", "厅", "免辣", "微辣", "招牌", "小炒", "火锅", "烧烤"]
+    static let retailCues = ["超市", "便利店", "商店", "商场", "百货", "生鲜", "药房", "药店"]
+
+    /// 从小票内容判断票面类型（只作兜底命名与分类用，不参与金额计算）。
+    public static func receiptKind(in lines: [String]) -> ReceiptKind {
+        let joined = lines.joined()
+        if retailCues.contains(where: { joined.contains($0) }) { return .retail }
+        var hits = 0
+        for cue in diningCues where joined.contains(cue) { hits += 1 }
+        return hits >= 2 ? .dining : .unknown
+    }
+
+    /// 商户名：**只从票头取**。
+    ///
+    /// 为什么只在票头取：餐厅小票的中部全是"菜品名 + 单价"的明细行，
+    /// 真实踩过——整段文本解析会把「红烧薄魚」（一道菜）当成商户名。
+    /// 票头（前几行）才是店名所在，而且店名通常字最大，用行高辅助判断。
+    ///
+    /// 读不出来就返回 nil，由调用方回退为类型兜底名（餐厅/商店/商户）。
+    public static func merchantCandidate(in lines: [String], heights: [Double] = []) -> String? {
+        let noise = ["单号", "订单", "时间", "日期", "电话", "手机", "收银", "操作员", "欢迎",
+                     "谢谢", "光临", "小票", "会员", "备注", "桌号", "人数", "地址", "发票",
+                     "合计", "总计", "小计", "应付", "实付", "找零"]
+        // 票头窗口 = **第一条出现金额的行之前**的所有行。
+        // 小票的版式就是"票头在上、明细表在下"，所以这个边界比"取前 N 行"可靠得多：
+        // 实测用固定 6 行会把第 5 行的一道菜名（純烤。鲜切牛肉）也纳入票头。
+        let firstAmountLine = lines.firstIndex { !parseAmounts($0).isEmpty } ?? lines.count
+        let window = Array(lines.prefix(min(firstAmountLine, 8)))
+        var candidates: [(text: String, height: Double)] = []
+        for (index, line) in window.enumerated() {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard trimmed.count >= 2 else { continue }
+            if noise.contains(where: { trimmed.contains($0) }) { continue }
+            // 含金额的行基本是明细/汇总行，不是店名
+            if !parseAmounts(trimmed).isEmpty { continue }
+            // 必须主要是文字，且不像"4人""第3桌"这类计数行
+            let letters = trimmed.filter { $0.isLetter }
+            guard letters.count >= 2 else { continue }
+            if trimmed.contains("人") && trimmed.count <= 3 { continue }
+            if trimmed.contains("桌") { continue }
+            let height = index < heights.count ? heights[index] : 0
+            candidates.append((trimmed, height))
+        }
+        guard !candidates.isEmpty else { return nil }
+        // 店名通常字最大；字高信息缺失时退回第一行
+        if candidates.contains(where: { $0.height > 0 }) {
+            return candidates.max { $0.height < $1.height }?.text
+        }
+        return candidates.first?.text
     }
 
     /// 票面上的**金额候选**（金额 + 出处行），供用户核对"我们读到了哪些数"。

@@ -753,16 +753,6 @@ final class AppModel {
         return try await api.draft(from: text)
     }
 
-    /// 商户名长得像商户吗。小票 OCR 常产出单字碎片（「紅」「冰」「枝味）」），
-    /// 这类东西当商户名毫无意义，还会带出错误的分类。
-    static func plausibleMerchant(_ name: String) -> Bool {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count >= 2 else { return false }
-        // 至少有两个"像字"的字符（中文或字母），排除纯符号/纯数字
-        let meaningful = trimmed.filter { $0.isLetter }
-        return meaningful.count >= 2
-    }
-
     private func yuan(_ minorUnits: Int64) -> String {
         String(format: "%.2f", Double(minorUnits) / 100)
     }
@@ -776,6 +766,7 @@ final class AppModel {
         receiptValueSource = nil
         receiptAmountCandidates = []
         receiptRows = []
+        receiptMerchantNote = nil
         defer { isScanningReceipt = false }
 
         guard let ocr = try? await ReceiptOCR.recognize(imageData: imageData), !ocr.text.isEmpty else {
@@ -798,23 +789,34 @@ final class AppModel {
             // 而不是整张票丢掉。商户名可由用户在确认卡上改。
             draft = TransactionDraft(extraction: TransactionExtraction(), type: .expense)
         }
-        // 商户名可信度护栏：小票 OCR 出来的是"菜品名碎片"，不是商户名。
-        // 实测这张烧烤票解析出商户「紅」、分类「服饰」——**错得比空着更糟**：
-        // 用户容易顺手确认，账本就被写脏了。宁可留空让用户选。
-        if let merchant = draft.extraction.merchant, !Self.plausibleMerchant(merchant) {
-            var extraction = draft.extraction
-            extraction.merchant = nil
-            extraction.category = nil
-            draft = TransactionDraft(
-                extraction: extraction,
-                resolvedAmount: draft.resolvedAmount,
-                resolvedDate: draft.resolvedDate,
-                resolvedAccountID: draft.resolvedAccountID,
-                resolvedDestinationAccountID: draft.resolvedDestinationAccountID,
-                resolvedCategoryID: nil,
-                resolvedMerchantID: nil,
-                type: draft.type
-            )
+        // 商户名只认**票头**，不认整段文本解析的结果。
+        // 真实踩过两次：整段解析把一道菜「红烧薄魚」当成商户名、把碎片「紅」当商户并猜出「服饰」分类。
+        // 餐厅小票的中部全是"菜品名 + 单价"，那些永远不是店名。
+        let kind = ReceiptOCR.receiptKind(in: ocr.lines)
+        let headerMerchant = ReceiptOCR.merchantCandidate(in: ocr.lines, heights: ocr.lineHeights)
+        // 读不出店名就回退成票面类型名（餐厅/商店/商户）——**绝不用菜名充数**
+        let receiptMerchant = headerMerchant ?? kind.fallbackMerchantName
+        var extraction = draft.extraction
+        extraction.merchant = receiptMerchant
+        // 餐饮小票的分类直接定为餐饮，不再让关键词分类器在菜单文字上乱猜
+        var resolvedCategoryID = draft.resolvedCategoryID
+        if kind == .dining, let dining = categories.first(where: { $0.name == "餐饮" }) {
+            resolvedCategoryID = dining.id
+            extraction.category = dining.name
+        }
+        draft = TransactionDraft(
+            extraction: extraction,
+            resolvedAmount: draft.resolvedAmount,
+            resolvedDate: draft.resolvedDate,
+            resolvedAccountID: draft.resolvedAccountID,
+            resolvedDestinationAccountID: draft.resolvedDestinationAccountID,
+            resolvedCategoryID: resolvedCategoryID,
+            resolvedMerchantID: nil,
+            type: draft.type
+        )
+        // 让用户知道店名没读出来（诚实标注，而不是默默给个假名字）
+        if headerMerchant == nil {
+            receiptMerchantNote = "店名没读清，已按票面类型记为「\(receiptMerchant)」，可直接改。"
         }
         // LLM 判读层（可选）：确定性抽取弱时才升上去。LLM 只允许**从票面文本里挑数**，
         // 挑出的数必须能在 OCR 原文里逐字找到，否则整条拒绝（ReceiptNumberFirewall）。
@@ -1615,6 +1617,8 @@ final class AppModel {
     private(set) var receiptValueSource: String?
     /// 票面候选行项（可展开核对）。
     private(set) var receiptAmountCandidates: [ReceiptOCR.ReceiptAmountCandidate] = []
+    /// 店名没读出来时的说明（诚实告知，而不是默默填个假名字）。
+    private(set) var receiptMerchantNote: String?
     /// 识别到的视觉行（文本 + 字高 + 金额字高）。
     /// 为什么要给用户看这个：金额取错时，只有看到"我们把这行读成了什么、字有多大"，
     /// 才能判断是识别问题还是抽取问题——这也是我自己定位真实小票问题的唯一有效手段。
@@ -1844,6 +1848,10 @@ struct RootView: View {
                                         .background(Color.accentColor.opacity(0.14), in: Capsule())
                                         .foregroundStyle(Color.accentColor)
                                 }
+                            }
+                            if let merchantNote = model.receiptMerchantNote {
+                                Label(merchantNote, systemImage: "storefront")
+                                    .font(YZTypography.meta).foregroundStyle(.secondary)
                             }
                             // 票面金额候选：金额取错时，用户能立刻看出"票面上还有哪些数"，
                             // 从而判断我们是不是取到了那一笔。
