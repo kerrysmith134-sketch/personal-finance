@@ -4,6 +4,7 @@ import os
 import UIKit
 #endif
 import Charts
+import CoreSpotlight
 import PhotosUI
 import TipKit
 import YuzhangShared
@@ -565,6 +566,14 @@ final class AppModel {
 
         // 学习防火墙日志（信任面：哪些学到、哪些被拒、为什么）
         learningLog = (try? await store.fetchLearningLog(limit: 12)) ?? []
+        // 资产负债表依赖画像（流动性天数 = 流动性资产 ÷ 日均支出）：画像刚更新，同步刷新账面
+        if eventsLoaded { sheet = balanceSheet() }
+
+        // Spotlight：让交易在系统搜索里可达（增强能力，失败不影响主链路）
+        let categoryNames = Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0.name) })
+        await SpotlightIndex.reindex(
+            transactions: transactions, merchantNames: merchantNames, categoryNames: categoryNames
+        )
 
         // 学习映射（信任面：可见、可撤销）
         learnedMappings = (try? await store.fetchLearnedMappings()) ?? []
@@ -920,6 +929,11 @@ final class AppModel {
     @MainActor
     func ensureFinancialStateLoaded() async {
         await loadEventsIfNeeded()
+        // 财务状态卡依赖画像（流动性天数/健康度）；首帧可能早于快照完成 → 就地补齐，
+        // 否则会短暂显示"数据不足"（真实设备上也观察到过）。
+        if profile == nil {
+            await refresh()
+        }
         sheet = balanceSheet()
         netWorthHistory = NetWorthHistoryEngine.history(
             accounts: accounts, events: cachedEvents, weeks: 12,
