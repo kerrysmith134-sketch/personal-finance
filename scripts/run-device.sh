@@ -45,8 +45,14 @@ if [[ -z "$TEAM_ID" ]]; then
     | grep -oE '"teamID" = "[A-Z0-9]{10}"' | head -1 | sed 's/.*= "//; s/"//' || true)
 fi
 if [[ -z "$TEAM_ID" ]]; then
-  fail "没有可用团队。请：Xcode → Settings → Accounts → 用 Apple ID 登录（免费 Personal Team 即可），然后重跑本脚本"
-  warn "也可直接指定：YZ_TEAM_ID=你的TeamID ./scripts/run-device.sh"
+  warn "在 Xcode 里还没登录 Apple ID（或未选择团队），这一步无法用命令行代替。"
+  echo "  1. 打开 Xcode → Settings（⌘,）→ Accounts 标签"
+  echo "  2. 点左下角 ⊕ → Apple ID → 登录（免费账号即可，无需付费）"
+  echo "  3. 登录后左侧选中你的 Apple ID，右侧会列出 Team，形如"
+  echo "     「Personal Team (ABCDE12345)」——括号里 10 位就是 Team ID"
+  echo "  4. 然后重跑：YZ_TEAM_ID=ABCDE12345 ./scripts/run-device.sh"
+  echo ""
+  echo "  另外请在 iPhone 上保持解锁（首次连接需要装载开发镜像，锁屏会失败）。"
   exit 1
 fi
 ok "团队 $TEAM_ID"
