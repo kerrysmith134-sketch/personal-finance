@@ -21,6 +21,12 @@ public func currentMonthToDateInterval(reference: Date, calendar: Calendar) -> D
     return DateInterval(start: monthStart, duration: max(0, reference.timeIntervalSince(monthStart)) + 1)
 }
 
+/// 「今年至今」区间：与本月同一条理由（右端点包含此刻）。
+public func currentYearToDateInterval(reference: Date, calendar: Calendar) -> DateInterval {
+    let yearStart = calendar.date(from: calendar.dateComponents([.year], from: reference)) ?? reference
+    return DateInterval(start: yearStart, duration: max(0, reference.timeIntervalSince(yearStart)) + 1)
+}
+
 // MARK: - Cashflow
 
 public struct CashflowSummary: Hashable, Sendable {

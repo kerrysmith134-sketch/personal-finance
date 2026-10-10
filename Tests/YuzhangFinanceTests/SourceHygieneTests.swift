@@ -328,4 +328,27 @@ final class SourceHygieneTests: XCTestCase {
         XCTAssertTrue(offenders.isEmpty,
                       "又硬编码了兜底分类名，请用 CategoryFallback.name：\n" + offenders.joined(separator: "\n"))
     }
+
+    /// 文字不许用**固定字号**：`Text(...).font(.system(size: 11))` 不随系统"文字大小"缩放，
+    /// 于是辅助功能大字号下只剩这些标注不变小（既不一致也不可达）。
+    /// 图表刻度这类极次要标注用 `YZTypography.micro`（= .caption2，会缩放）。
+    /// 图标（Image）用固定字号是另一回事，不在此列。
+    func testTextDoesNotUseFixedFontSizes() throws {
+        var offenders: [String] = []
+        for file in swiftFiles(under: "Sources") + swiftFiles(under: "App") {
+            let relative = file.path.replacingOccurrences(of: repositoryRoot.path + "/", with: "")
+            for (index, line) in try String(contentsOf: file, encoding: .utf8)
+                .components(separatedBy: .newlines).enumerated() {
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.hasPrefix("//") { continue }
+                guard line.contains("Text(") else { continue }
+                if line.range(of: #"Text\([^\n]*\.font\(\.system\(size:"#, options: .regularExpression) != nil {
+                    offenders.append("\(relative):\(index + 1)  \(trimmed)")
+                }
+            }
+        }
+        XCTAssertTrue(offenders.isEmpty,
+                      "文字用了固定字号（不随系统文字大小缩放），请改用 YZTypography 的语义字号：\n"
+                      + offenders.joined(separator: "\n"))
+    }
 }

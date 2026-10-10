@@ -280,7 +280,7 @@ struct LedgerScreen: View {
                         AxisGridLine().foregroundStyle(.secondary.opacity(0.12))
                         AxisValueLabel {
                             if let yuan = value.as(Double.self) {
-                                Text(YZMoney.compactYuan(yuan)).font(.system(size: 11))
+                                Text(YZMoney.compactYuan(yuan)).font(YZTypography.micro)
                             }
                         }
                     }
@@ -464,7 +464,7 @@ struct LedgerScreen: View {
                     AxisMarks(position: .leading) { value in
                         AxisGridLine().foregroundStyle(.quaternary)
                         AxisValueLabel {
-                            if let yuan = value.as(Double.self) { Text(YZMoney.compactYuan(yuan)).font(.system(size: 11)) }
+                            if let yuan = value.as(Double.self) { Text(YZMoney.compactYuan(yuan)).font(YZTypography.micro) }
                         }
                     }
                 }
@@ -472,7 +472,7 @@ struct LedgerScreen: View {
                     AxisMarks(values: .stride(by: .month)) { value in
                         AxisValueLabel {
                             if let date = value.as(Date.self) {
-                                Text("\(Calendar.current.component(.month, from: date))月").font(.system(size: 11))
+                                Text("\(Calendar.current.component(.month, from: date))月").font(YZTypography.micro)
                             }
                         }
                     }
@@ -643,7 +643,7 @@ struct LedgerScreen: View {
                     AxisMarks(position: .leading) { value in
                         AxisGridLine().foregroundStyle(.quaternary)
                         AxisValueLabel {
-                            if let yuan = value.as(Double.self) { Text(YZMoney.compactYuan(yuan)).font(.system(size: 11)) }
+                            if let yuan = value.as(Double.self) { Text(YZMoney.compactYuan(yuan)).font(YZTypography.micro) }
                         }
                     }
                 }

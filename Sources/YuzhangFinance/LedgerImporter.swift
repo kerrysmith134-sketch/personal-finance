@@ -33,6 +33,9 @@ public struct ImportPreview: Sendable {
 public struct ImportResult: Sendable {
     public let imported: Int
     public let duplicatesSkipped: Int
+    /// 导入过程中**按分类名新建**的分类数（文件里的分类名在本机没有）。
+    /// 必须报出来：否则用户的分类表会被悄悄灌入一堆没选过的名字。
+    public let categoriesCreated: Int
     public let failed: [ImportError]
 }
 
@@ -61,6 +64,25 @@ public enum CSVImporter {
     /// 调试用：暴露内部行解析（Phase 4b 验证后可移除）。
     public static func debugSplit(_ text: String) -> [[String]] {
         splitLines(text)
+    }
+
+    /// 金额文本 → Decimal。
+    ///
+    /// 为什么不能直接 `Decimal(string:)`：
+    ///  1) 银行/支付宝导出常带千分位（`1,234.56`），需要先去分隔符；
+    ///  2) `Decimal(string:)` 会**部分解析**——"1,234.56" 被吃成 1，
+    ///     于是 ¥1,234.56 被静默记成 ¥1.00（少 1000 倍，还不报错）。真实缺陷，已加测试钉住。
+    /// 所以：先去分隔符/货币符号，再**整串校验**，只有完全符合金额文法才接受。
+    static func parseAmount(_ raw: String) -> Decimal? {
+        let cleaned = raw
+            .replacingOccurrences(of: ",", with: "")
+            .replacingOccurrences(of: "，", with: "")
+            .replacingOccurrences(of: " ", with: "")
+            .replacingOccurrences(of: "\u{00A5}", with: "")   // ¥
+            .replacingOccurrences(of: "\u{FFE5}", with: "")   // ￥
+        guard !cleaned.isEmpty,
+              cleaned.range(of: #"^[+-]?\d+(\.\d+)?$"#, options: .regularExpression) != nil else { return nil }
+        return Decimal(string: cleaned, locale: Locale(identifier: "en_US_POSIX"))
     }
 
     public static func preview(_ text: String) -> ImportPreview {
@@ -99,7 +121,7 @@ public enum CSVImporter {
             guard let typeText = value(fields, "type"), let type = TransactionType(rawValue: typeText) else {
                 errors.append(ImportError(line: lineNo, reason: "type 非法: \(value(fields, "type") ?? "")")); continue
             }
-            guard let amountText = value(fields, "amount"), let amount = Decimal(string: amountText), amount > 0 else {
+            guard let amountText = value(fields, "amount"), let amount = parseAmount(amountText), amount > 0 else {
                 errors.append(ImportError(line: lineNo, reason: "amount 非法: \(value(fields, "amount") ?? "")")); continue
             }
             guard let currencyText = value(fields, "currency"), let currency = CurrencyCode(rawValue: currencyText) else {
@@ -156,6 +178,7 @@ public enum CSVImporter {
         fx: any FXProvider = ConstantFXProvider()
     ) async throws -> ImportResult {
         var imported = 0
+        var categoriesCreated = 0
         var failed: [ImportError] = []
 
         let accounts = try await ledger.fetchAccounts()
@@ -174,7 +197,11 @@ public enum CSVImporter {
                 }
                 var categoryID: CategoryID?
                 if let name = row.categoryName {
-                    categoryID = try await categories.ensureCategory(named: name).id
+                    // 建之前先看有没有：没有才计"新建"（否则报告会虚高）
+                    let existed = try? await categories.findCategory(named: name)
+                    let category = try await categories.ensureCategory(named: name)
+                    if existed == nil { categoriesCreated += 1 }
+                    categoryID = category.id
                 }
                 let amount = Money(unchecked: row.amountMinor, currency: row.currency)
                 let effectAmount = try await RecordPipeline.resolveEffectAmount(
@@ -200,7 +227,8 @@ public enum CSVImporter {
         }
         // 幂等命中走 existingTransaction 分支返回首次结果，不算冲突——用导入前后的差值校正重复数
         let duplicatesSkipped = max(0, preview.valid.count - imported - failed.count)
-        return ImportResult(imported: imported, duplicatesSkipped: duplicatesSkipped, failed: failed)
+        return ImportResult(imported: imported, duplicatesSkipped: duplicatesSkipped,
+                            categoriesCreated: categoriesCreated, failed: failed)
     }
 
     // MARK: - CSV 解析（处理引号/双写引号/字段内逗号换行）

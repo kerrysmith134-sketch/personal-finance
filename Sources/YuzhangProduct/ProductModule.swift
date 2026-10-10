@@ -1,4 +1,5 @@
 import Foundation
+import YuzhangFinance
 import YuzhangShared
 
 // Product 包：SwiftUI 视图层（Home / Ledger / Ask / Me 四 Tab，冻结不加第五个）。
@@ -32,13 +33,13 @@ public enum ReportPeriod: String, CaseIterable, Sendable {
         let now = Date()
         switch self {
         case .month:
-            let start = cal.date(from: cal.dateComponents([.year, .month], from: now))!
-            return DateInterval(start: start, duration: now.timeIntervalSince(start))
+            // 走**唯一实现**：右端点必须包含"此刻"这一刻记的账，
+            // 否则账本页会漏掉刚记的那笔，而首页/Ask 计入——同一分钟两个数。
+            return currentMonthToDateInterval(reference: now, calendar: cal)
         case .last30:
             return DateInterval(start: now.addingTimeInterval(-30 * 86_400), duration: 30 * 86_400)
         case .year:
-            let start = cal.date(from: cal.dateComponents([.year], from: now))!
-            return DateInterval(start: start, duration: now.timeIntervalSince(start))
+            return currentYearToDateInterval(reference: now, calendar: cal)
         }
     }
 }

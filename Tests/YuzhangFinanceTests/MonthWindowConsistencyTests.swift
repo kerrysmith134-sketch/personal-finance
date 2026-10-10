@@ -86,7 +86,12 @@ final class MonthWindowConsistencyTests: XCTestCase {
     func testMonthIntervalIsNotHandRolledElsewhere() throws {
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let allowed = ["Sources/YuzhangFinance/Intelligence/FinancialEngines.swift"]
+        let allowed = [
+            "Sources/YuzhangFinance/Intelligence/FinancialEngines.swift",
+            // 基线区间（"前 3 个月"）的右端点是**当前区间的起点**，不是"此刻"——
+            // 这是合法的 from-A-to-B，不属于"漏掉此刻"那一类。
+            "Sources/YuzhangFinance/Intelligence/AskEngine.swift",
+        ]
         var offenders: [String] = []
         for dir in ["Sources/YuzhangFinance", "Sources/YuzhangProduct", "App"] {
             let base = root.appendingPathComponent(dir)
@@ -99,8 +104,10 @@ final class MonthWindowConsistencyTests: XCTestCase {
                     .components(separatedBy: .newlines).enumerated() {
                     let trimmed = line.trimmingCharacters(in: .whitespaces)
                     if trimmed.hasPrefix("//") { continue }
-                    // 形如 `DateInterval(start: monthStart, duration: ...)` 的手写区间
-                    if trimmed.contains("DateInterval(start:") && trimmed.contains("monthStart") {
+                    // 任何"从某时刻到现在"的手写区间都属于同一类错误（右端点漏掉此刻）。
+                    // 判据：同一行里出现 DateInterval(start: 与 timeIntervalSince(。
+                    // （`duration: 30 * 86_400` 这类固定长度不算。）
+                    if trimmed.contains("DateInterval(start:") && trimmed.contains("timeIntervalSince(") {
                         offenders.append("\(relative):\(index + 1)  \(trimmed)")
                     }
                 }

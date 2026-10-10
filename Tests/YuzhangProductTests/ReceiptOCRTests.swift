@@ -678,4 +678,40 @@ extension ReceiptOCRTests {
         ))
         XCTAssertEqual(secure.read(SecretMigration.defaultsKey), "sk-already-there", "已有密钥不能被覆盖或清掉")
     }
+
+    /// 第 11 轮 TDD：**记账失败的话必须"能据此行动"**，不能把枚举名甩给用户。
+    ///
+    /// 发现：`RecordErrorCopy` 只在批量确认路径用了，而**单笔确认**（最高频）直接
+    /// `String(describing: error)` → 用户看到的是 `accountNotFound(9F3B…)`。
+    func testRecordErrorCopyCoversEveryFailureTheUserCanHit() {
+        let cases: [(RecordPipelineError, String)] = [
+            (.missingAmount, "金额"),
+            (.missingAccount, "账户"),
+            (.accountHintNotFound("招行"), "招行"),
+            (.missingMerchantResolution, "商户"),
+            (.fxRateUnavailable(from: .cny, to: .usd), "汇率"),
+        ]
+        for (error, keyword) in cases {
+            let message = RecordErrorCopy.message(for: error)
+            XCTAssertTrue(message.contains(keyword), "\(error) 的文案要提到「\(keyword)」：\(message)")
+            XCTAssertFalse(message.contains("RecordPipelineError"), "不能出现枚举名：\(message)")
+        }
+    }
+
+    /// 上游拍成字符串时（批量路径）也要翻得出人话，且提到账户/金额这类可行动信息。
+    func testRecordErrorCopyTranslatesDescriptions() {
+        let cases = [
+            "accountNotFound(9F3B)",
+            "transferRequiresDestination",
+            "transferSourceEqualsDestination",
+            "invalidAmount",
+            "idempotencyConflict(existingTransactionID: ...)",
+        ]
+        for text in cases {
+            let message = RecordErrorCopy.message(forDescription: text)
+            XCTAssertFalse(message.isEmpty)
+            XCTAssertFalse(message.contains(text), "不该原样回显底层错误：\(message)")
+            XCTAssertFalse(message.contains("("), "不该把参数括号带出来：\(message)")
+        }
+    }
 }

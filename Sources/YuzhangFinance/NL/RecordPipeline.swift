@@ -314,9 +314,17 @@ public final class RecordPipeline: Sendable {
         return Knowledge.currencyWords.contains(where: { rawInput.contains($0.suffix) })
     }
 
-    static func idempotencyKey(rawInput: String, reference: Date) -> String {
-        let day = Int(reference.timeIntervalSince1970 / 86_400)
-        let payload = "\(rawInput.trimmingCharacters(in: .whitespacesAndNewlines))|\(day)"
+    /// 幂等窗口（秒）：同一句话在这个时间窗内重复提交 = **同一次提交**（误触/双击）。
+    ///
+    /// 为什么不能是"一整天"：一天里"真的又买了一次"极其常见（两杯咖啡、两趟打车、
+    /// 两次地铁），用整天做粒度会把合法的第二笔判成重复而**记不上**——记账 App 里
+    /// "同一句话在一天内出现两次"是常态，不是异常。
+    /// 120 秒足够覆盖手指抖两下，又远小于"人再次买同一件东西"的间隔。
+    public static let idempotencyWindow: TimeInterval = 120
+
+    public static func idempotencyKey(rawInput: String, reference: Date) -> String {
+        let bucket = Int(reference.timeIntervalSince1970 / idempotencyWindow)
+        let payload = "\(rawInput.trimmingCharacters(in: .whitespacesAndNewlines))|\(bucket)"
         let digest = SHA256.hash(data: Data(payload.utf8))
         return "nl:" + digest.map { String(format: "%02x", $0) }.joined()
     }

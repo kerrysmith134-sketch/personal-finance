@@ -167,6 +167,32 @@ public enum RecordErrorCopy {
                 return "暂时拿不到 \(from.rawValue) → \(to.rawValue) 的汇率（离线时会这样）。连上网再记一次，或先按本币记。"
             }
         }
+        // 账本层的错误也是**类型化**的：直接按 case 翻，别靠字符串匹配
+        // （字符串匹配一旦漏一个分支，用户看到的就是枚举名，例如 idempotencyConflict）。
+        if let ledgerError = error as? LedgerError {
+            switch ledgerError {
+            case .idempotencyConflict:
+                return "这句话今天已经记过了（同一笔不会重复入账）。"
+            case .accountNotFound:
+                return "这个账户不存在了（可能刚被清空）。换一个账户再试，或在「我的」里加一个。"
+            case .accountArchived:
+                return "这个账户已停用，换一个账户再记。"
+            case .currencyMismatchWithAccount(let expected, let actual):
+                return "账户是 \(expected.rawValue)，这笔是 \(actual.rawValue)。换成对应币种的账户，或按本币记。"
+            case .correctionNotAllowed:
+                return "这笔已经删掉或冲销过了，不能再改一次。"
+            case .categoryNameTaken(let name):
+                return "已经有「\(name)」这个分类了。"
+            case .invalidAmount:
+                return "金额要大于 0。"
+            case .unknownTransaction:
+                return "没找到这笔记录（可能已被清空或删掉）。"
+            case .transferRequiresDestination:
+                return "这笔是转账，但没说是转给谁。可以说「转给妈妈 500」。"
+            case .transferSourceEqualsDestination:
+                return "转出和转入是同一个账户。取现/存钱要在两类账户之间。"
+            }
+        }
         return message(forDescription: String(describing: error))
     }
 
@@ -187,7 +213,12 @@ public enum RecordErrorCopy {
         if text.contains("fxRateUnavailable") {
             return "暂时拿不到汇率（离线时会这样）。连上网再记一次，或先按本币记。"
         }
-        return "没能记上：\(text)"
+        if text.contains("idempotencyConflict") {
+            return "这句话今天已经记过了（同一笔不会重复入账）。"
+        }
+        // 兜底也不能把参数括号与枚举名原样甩给用户（那是开发者信息，不是给用户的话）
+        let head = text.split(separator: "(").first.map(String.init) ?? text
+        return "没能记上（\(head)）。可以重说一次这类话：「咖啡 35」。"
     }
 }
 

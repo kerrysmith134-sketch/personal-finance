@@ -1211,7 +1211,8 @@ final class AppModel {
         let goals = (try? await store?.fetchGoals()) ?? []
         let brief = BriefEngine.brief(
             transactions: transactions, goals: goals, recurring: recurring,
-            current: DateInterval(start: calendar.date(from: calendar.dateComponents([.year, .month], from: Date())) ?? Date(), duration: Date().timeIntervalSince(calendar.date(from: calendar.dateComponents([.year, .month], from: Date())) ?? Date())),
+            // 每日简报的"本月"同样走唯一实现（手写会漏掉此刻，与首页/Ask 不一致）
+            current: currentMonthToDateInterval(reference: Date(), calendar: calendar),
             baseline: DateInterval(start: calendar.date(byAdding: .month, value: -1, to: calendar.date(from: calendar.dateComponents([.year, .month], from: Date())) ?? Date()) ?? Date(), duration: 30 * 86_400),
             currency: .cny, timeZone: timeZone, reference: Date()
         )
@@ -1661,7 +1662,7 @@ final class AppModel {
         let monthStart = calendar.date(from: calendar.dateComponents([.year, .month], from: Date())) ?? Date()
         return SavingsEngine.summary(
             transactions: transactions,
-            period: currentMonthToDateInterval(reference: Date(), calendar: cal),
+            period: currentMonthToDateInterval(reference: Date(), calendar: calendar),
             currency: .cny
         )
     }
@@ -1671,7 +1672,7 @@ final class AppModel {
         guard let api else { return [] }
         let slices = SpendingEngine.byCategory(
             transactions: transactions, categories: categories,
-            period: currentMonthToDateInterval(reference: Date(), calendar: cal),
+            period: currentMonthToDateInterval(reference: Date(), calendar: calendar),
             currency: .cny
         )
         return slices.prefix(8).map { ($0.categoryName, Double($0.totalMinor) / 100) }
@@ -1726,7 +1727,13 @@ final class AppModel {
         do {
             let result = try await CSVImporter.confirm(rows: rows, ledger: store, merchants: store, categories: store)
             await refresh()
-            return "已从\(platform ?? "")导入 \(result.imported) 笔" + (result.failed.isEmpty ? "" : "，失败 \(result.failed.count) 笔")
+            // 如实说明：跳过多少、失败多少、以及**新建了几个分类**
+            // （账单文件里的分类名会被建进你的分类表，这件事用户有权知道）
+            var parts = ["已从\(platform ?? "")导入 \(result.imported) 笔"]
+            if result.duplicatesSkipped > 0 { parts.append("跳过重复 \(result.duplicatesSkipped) 笔") }
+            if result.categoriesCreated > 0 { parts.append("新建了 \(result.categoriesCreated) 个分类（来自文件里的分类列，可在「管理分类」里整理）") }
+            if !result.failed.isEmpty { parts.append("失败 \(result.failed.count) 笔") }
+            return parts.joined(separator: "，")
         } catch {
             return "导入失败：\(error)"
         }
@@ -1767,7 +1774,9 @@ final class AppModel {
             session.showDraft(draft)
             pendingDrafts.append(PendingDraft(draft: draft, raw: text))
         } catch {
-            session.fail(String(describing: error))
+            // 记账失败是高频路径，必须翻译成"能据此行动"的一句话
+            // （此前这里直接把枚举名甩给用户：accountNotFound、missingAmount…）
+            session.fail(RecordErrorCopy.message(for: error, input: text))
         }
     }
 
@@ -1838,7 +1847,7 @@ final class AppModel {
                 await establishRecurringPlanIfNeeded(for: entry)
             } catch {
                 failed.append(entry)
-                reasons.append(String(describing: error))
+                reasons.append(RecordErrorCopy.message(for: error, input: entry.raw))
             }
         }
         pendingDrafts = failed
@@ -2037,7 +2046,7 @@ final class AppModel {
             session.markRecorded()
             await refresh()
         } catch {
-            session.fail(String(describing: error))
+            session.fail(RecordErrorCopy.message(for: error, input: session.lastInput))
         }
     }
 
@@ -3358,7 +3367,7 @@ struct RootView: View {
                             .foregroundStyle(.orange.opacity(0.7))
                             .lineStyle(StrokeStyle(lineWidth: 1, dash: [5, 3]))
                             .annotation(position: .top, alignment: .leading) {
-                                Text("安全底线").font(.system(size: 11)).foregroundStyle(.orange)
+                                Text("安全底线").font(YZTypography.micro).foregroundStyle(.orange)
                             }
                     }
                     PointMark(
@@ -3400,7 +3409,7 @@ struct RootView: View {
                         AxisGridLine().foregroundStyle(.secondary.opacity(0.12))
                         AxisValueLabel {
                             if let yuan = value.as(Double.self) {
-                                Text(YZMoney.compactYuan(yuan)).font(.system(size: 11))
+                                Text(YZMoney.compactYuan(yuan)).font(YZTypography.micro)
                             }
                         }
                     }
@@ -3505,7 +3514,7 @@ struct RootView: View {
                                 AxisGridLine().foregroundStyle(.secondary.opacity(0.12))
                                 AxisValueLabel {
                                     if let yuan = value.as(Double.self) {
-                                        Text(YZMoney.compactYuan(yuan)).font(.system(size: 11))
+                                        Text(YZMoney.compactYuan(yuan)).font(YZTypography.micro)
                                     }
                                 }
                             }
