@@ -1555,7 +1555,7 @@ struct RootView: View {
 
                     if let note = model.receiptScanNote {
                         Label(note, systemImage: "doc.text.magnifyingglass")
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(YZTypography.meta).foregroundStyle(.secondary)
                             .padding(.horizontal, YZSpacing.large)
                     }
 
@@ -1653,7 +1653,7 @@ struct RootView: View {
                         }
                         if !model.followUps.isEmpty {
                             VStack(alignment: .leading, spacing: 8) {
-                                Text("继续问").font(.caption).foregroundStyle(.secondary)
+                                Text("继续问").font(YZTypography.meta).foregroundStyle(.secondary)
                                 ForEach(model.followUps, id: \.self) { text in
                                     askSuggestion(text, icon: "arrow.turn.down.right")
                                 }
@@ -1717,7 +1717,7 @@ struct RootView: View {
     private func decisionCard(_ decision: DecisionAnswer) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Label("决策分析", systemImage: "scalemass.fill")
-                .font(YZTypography.caption.weight(.semibold))
+                .font(YZTypography.sectionHeader)
                 .foregroundStyle(.indigo)
             Text(decision.headline).font(.headline)
             ForEach(decision.options, id: \.label) { option in
@@ -1726,16 +1726,16 @@ struct RootView: View {
             // 分解置信度：展示最短板，而不是一个笼统百分数
             if let confidence = decision.confidence, let limiting = confidence.limitingFactor {
                 HStack(spacing: 6) {
-                    Image(systemName: "gauge.medium").font(.caption2).foregroundStyle(.secondary)
+                    Image(systemName: "gauge.medium").font(YZTypography.meta).foregroundStyle(.secondary)
                     Text("可信度短板：\(limiting.name)（\(limiting.reason)）")
-                        .font(.caption2).foregroundStyle(.secondary)
+                        .font(YZTypography.meta).foregroundStyle(.secondary)
                 }
             }
             if let gate = decision.hardGate, gate.blocked, let level = gate.blockingLevel {
                 HStack(spacing: 6) {
-                    Image(systemName: "lock.fill").font(.caption2).foregroundStyle(.red)
+                    Image(systemName: "lock.fill").font(YZTypography.meta).foregroundStyle(.red)
                     Text(gate.reason ?? "\(level.title)目标未满足")
-                        .font(.caption2).foregroundStyle(.red)
+                        .font(YZTypography.meta).foregroundStyle(.red)
                 }
             }
             // Minimum Cash Path 四要素：最低现金 / 最低点日期 / 击穿 / 恢复日
@@ -1744,14 +1744,14 @@ struct RootView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("最低现金路径").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                     HStack(spacing: 6) {
-                        Image(systemName: "arrow.down.to.line").font(.caption2).foregroundStyle(.orange)
+                        Image(systemName: "arrow.down.to.line").font(YZTypography.meta).foregroundStyle(.orange)
                         Text("最低 \u{00A5}\(option.minimumCashAfterMinor.map { String(format: "%.0f", Double($0) / 100) } ?? "-") · \(Self.shortDateLabel(minDate))")
-                            .font(.caption2)
+                            .font(YZTypography.meta)
                     }
                     if let recovery = option.recoveryDate {
                         HStack(spacing: 6) {
-                            Image(systemName: "arrow.up.forward").font(.caption2).foregroundStyle(.green)
-                            Text("预计 \(Self.shortDateLabel(recovery)) 回到缓冲线之上").font(.caption2)
+                            Image(systemName: "arrow.up.forward").font(YZTypography.meta).foregroundStyle(.green)
+                            Text("预计 \(Self.shortDateLabel(recovery)) 回到缓冲线之上").font(YZTypography.meta)
                         }
                     }
                 }
@@ -1760,20 +1760,20 @@ struct RootView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("什么会改变结论").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                     ForEach(decision.whatWouldChange, id: \.self) { line in
-                        Text("· " + line).font(.caption).foregroundStyle(.secondary)
+                        Text("· " + line).font(YZTypography.meta).foregroundStyle(.secondary)
                     }
                 }
             }
             DisclosureGroup("计算口径") {
                 VStack(alignment: .leading, spacing: 3) {
                     ForEach(decision.calculations, id: \.self) { line in
-                        Text(line).font(.caption2).foregroundStyle(.secondary)
+                        Text(line).font(YZTypography.meta).foregroundStyle(.secondary)
                     }
                 }
             }
-            .font(.caption)
+            .font(YZTypography.meta)
             Text(decision.caveats.joined(separator: "；"))
-                .font(.caption2).foregroundStyle(.tertiary)
+                .font(YZTypography.meta).foregroundStyle(.tertiary)
         }
         .padding(YZSpacing.large)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1791,7 +1791,7 @@ struct RootView: View {
                     Text(option.label).font(.subheadline.weight(.medium))
                     verdictChip(option)
                 }
-                Text(option.impact).font(.caption).foregroundStyle(.secondary)
+                Text(option.impact).font(YZTypography.meta).foregroundStyle(.secondary)
             }
         }
     }
@@ -1816,7 +1816,7 @@ struct RootView: View {
             case .neutral: return ("备选", .gray)
             }
         }()
-        Text(text).font(.caption2.weight(.semibold))
+        Text(text).font(YZTypography.meta.weight(.semibold))
             .foregroundStyle(tint)
             .padding(.horizontal, 7).padding(.vertical, 3)
             .background(tint.opacity(0.13), in: Capsule())
@@ -1826,7 +1826,7 @@ struct RootView: View {
     private func scenarioCard(_ scenario: ScenarioResult, question: ScenarioQuestion) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Label("如果这样会怎样", systemImage: "wand.and.stars")
-                .font(YZTypography.caption.weight(.semibold))
+                .font(YZTypography.sectionHeader)
                 .foregroundStyle(.purple)
             let delta = question.monthlyExpenseDeltaMinor
             Text(delta < 0
@@ -1840,16 +1840,16 @@ struct RootView: View {
             }
             if let breach = scenario.breachDate {
                 Label("按此节奏将在 " + DateFormatter.short.string(from: breach) + " 击穿你的安全底线", systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption).foregroundStyle(.orange)
+                    .font(YZTypography.meta).foregroundStyle(.orange)
             }
             if let goalDelta = scenario.goalCompletionDeltaDays, goalDelta != 0 {
                 Text(goalDelta < 0
                      ? "目标完成可提前约 \(abs(goalDelta)) 天"
                      : "目标完成将推迟约 \(goalDelta) 天")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(YZTypography.meta).foregroundStyle(.secondary)
             }
             Text("仅为推演，不会改动你的账本。")
-                .font(.caption2).foregroundStyle(.tertiary)
+                .font(YZTypography.meta).foregroundStyle(.tertiary)
         }
         .padding(YZSpacing.large)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1858,7 +1858,7 @@ struct RootView: View {
 
     private func scenarioMetric(_ label: String, _ minor: Int64, _ color: Color) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(label).font(.caption2).foregroundStyle(.secondary)
+            Text(label).font(YZTypography.meta).foregroundStyle(.secondary)
             Text(YZMoney.format(minor: minor, approximate: true))
                 .font(.headline).monospacedDigit().foregroundStyle(color)
         }
@@ -1872,7 +1872,7 @@ struct RootView: View {
                 Spacer()
                 if let grounded = proof {
                     Text(grounded.authorityLabel)
-                        .font(.caption2.weight(.semibold))
+                        .font(YZTypography.meta.weight(.semibold))
                         .padding(.horizontal, 8).padding(.vertical, 3)
                         .background(authorityTint(grounded.chain.weakestAuthority).opacity(0.15), in: Capsule())
                         .foregroundStyle(authorityTint(grounded.chain.weakestAuthority))
@@ -1881,24 +1881,24 @@ struct RootView: View {
             // Agentic 没答上来时如实说明原因（不要含糊成"没学会"）
             if let reason = model.lastAgentDegradedReason, !model.lastExplanationIsAI {
                 HStack(alignment: .top, spacing: 6) {
-                    Image(systemName: "exclamationmark.bubble").font(.caption2).foregroundStyle(.orange)
+                    Image(systemName: "exclamationmark.bubble").font(YZTypography.meta).foregroundStyle(.orange)
                     Text("云端 AI 这次没有给出回答（\(reason)）。下面是账本里能确定的部分。")
-                        .font(.caption2).foregroundStyle(.secondary)
+                        .font(YZTypography.meta).foregroundStyle(.secondary)
                 }
             }
             // Agentic 轨迹：本次回答调用了哪些确定性工具（AI 在做什么，看得见）
             if !model.lastAgentTools.isEmpty {
                 HStack(spacing: 6) {
                     Image(systemName: "wrench.and.screwdriver.fill")
-                        .font(.caption2).foregroundStyle(Color.accentColor)
+                        .font(YZTypography.meta).foregroundStyle(Color.accentColor)
                     Text("AI 查询了 " + model.lastAgentTools.map { Self.toolLabel($0) }.joined(separator: "、"))
-                        .font(.caption2).foregroundStyle(.secondary)
+                        .font(YZTypography.meta).foregroundStyle(.secondary)
                 }
             }
             // 解释层（可选）：措辞由 AI 组织，数字一律来自工具输出（超出即被防火墙拦下）
             if model.lastExplanationIsAI, let explained = model.lastExplanation {
                 HStack(alignment: .top, spacing: 6) {
-                    Image(systemName: "text.bubble").font(.caption2).foregroundStyle(Color.accentColor)
+                    Image(systemName: "text.bubble").font(YZTypography.meta).foregroundStyle(Color.accentColor)
                     Text(explained).font(.subheadline).foregroundStyle(.secondary)
                 }
                 .padding(.vertical, 4)
@@ -1911,9 +1911,9 @@ struct RootView: View {
                     }
                 } label: {
                     HStack {
-                        Text("· \(line)").font(YZTypography.caption)
+                        Text("· \(line)").font(YZTypography.meta)
                         Spacer()
-                        Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
+                        Image(systemName: "chevron.right").font(YZTypography.meta).foregroundStyle(.tertiary)
                     }
                 }
                 .buttonStyle(.plain)
@@ -1924,10 +1924,10 @@ struct RootView: View {
                         ForEach(grounded.chain.nodes, id: \.id) { node in
                             HStack(alignment: .top, spacing: 8) {
                                 Image(systemName: evidenceSymbol(node.type))
-                                    .font(.caption2).foregroundStyle(authorityTint(node.authority))
+                                    .font(YZTypography.meta).foregroundStyle(authorityTint(node.authority))
                                     .frame(width: 14)
                                 VStack(alignment: .leading, spacing: 1) {
-                                    Text(node.label).font(.caption2)
+                                    Text(node.label).font(YZTypography.meta)
                                     Text("\(node.sourceID.prefix(8))… · 账本 v\(node.ledgerVersion.map(String.init) ?? "-")")
                                         .font(.system(size: 11)).foregroundStyle(.tertiary)
                                 }
@@ -1937,13 +1937,13 @@ struct RootView: View {
                     .padding(.top, 4)
                 } label: {
                     Label("证据链（\(grounded.chain.nodes.count) 条，可回溯到原始交易）", systemImage: "checkmark.seal")
-                        .font(YZTypography.caption)
+                        .font(YZTypography.meta)
                         .foregroundStyle(.secondary)
                 }
             }
             if !answer.caveats.isEmpty {
                 Text(answer.caveats.joined(separator: "；"))
-                    .font(YZTypography.caption).foregroundStyle(.secondary)
+                    .font(YZTypography.meta).foregroundStyle(.secondary)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1999,7 +1999,7 @@ struct RootView: View {
     private var recentTransactions: some View {
         if !model.transactions.isEmpty {
             VStack(alignment: .leading, spacing: YZSpacing.small) {
-                Text("最近交易").font(YZTypography.caption).foregroundStyle(.secondary)
+                Text("最近交易").font(YZTypography.meta).foregroundStyle(.secondary)
                 // 只列有效记录（首页是概览）；被更正的记录在账本页可见并带状态标注
                 ForEach(model.transactions.filter { $0.financialStatus == .active }.suffix(8).reversed(), id: \.id) { tx in
                     HStack(spacing: 10) {
@@ -2009,9 +2009,9 @@ struct RootView: View {
                             .frame(width: 26, height: 26)
                             .background(Self.typeTint(tx.type).gradient, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(Self.typeLabel(tx.type)).font(YZTypography.caption)
+                            Text(Self.typeLabel(tx.type)).font(YZTypography.meta)
                             Text(DateFormatter.shortString(tx.occurredAt))
-                                .font(.caption2).foregroundStyle(.secondary)
+                                .font(YZTypography.meta).foregroundStyle(.secondary)
                         }
                         Spacer()
                         Text(String(format: "¥%.2f", Double(tx.amount.minorUnits) / 100))
@@ -2034,11 +2034,11 @@ struct RootView: View {
         VStack(alignment: .leading, spacing: YZSpacing.small) {
             HStack {
                 Label("需要你注意", systemImage: "bell.badge")
-                    .font(YZTypography.caption.weight(.semibold))
+                    .font(YZTypography.sectionHeader)
                     .foregroundStyle(.orange)
                 Spacer()
                 Button("本周回顾") { showWeeklyReview = true }
-                    .font(YZTypography.caption)
+                    .font(YZTypography.meta)
                     .frame(minHeight: 44)
             }
             if briefItems.isEmpty && queue.isEmpty {
@@ -2081,13 +2081,13 @@ struct RootView: View {
                 Text(item.headline).font(.subheadline.weight(.semibold))
                 Spacer()
                 if item.tier == .primary {
-                    Text("重点").font(.caption2.weight(.semibold))
+                    Text("重点").font(YZTypography.meta.weight(.semibold))
                         .foregroundStyle(tint)
                         .padding(.horizontal, 7).padding(.vertical, 3)
                         .background(tint.opacity(0.13), in: Capsule())
                 }
             }
-            Text(item.detail).font(.caption).foregroundStyle(.secondary)
+            Text(item.detail).font(YZTypography.meta).foregroundStyle(.secondary)
         }
         .padding(YZSpacing.large)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -2112,7 +2112,7 @@ struct RootView: View {
                             .background(workTint(item.tint).opacity(0.15), in: Capsule())
                             .foregroundStyle(workTint(item.tint))
                     }
-                    Text(item.detail).font(.caption).foregroundStyle(.secondary)
+                    Text(item.detail).font(YZTypography.meta).foregroundStyle(.secondary)
                 }
                 Spacer()
             }
@@ -2120,7 +2120,7 @@ struct RootView: View {
                 Button {
                     Task { await model.respond(to: item, outcome: .acted) }
                 } label: {
-                    Label("知道了", systemImage: "checkmark").font(.caption)
+                    Label("知道了", systemImage: "checkmark").font(YZTypography.meta)
                         .frame(minHeight: 44)   // Apple: 命中区 ≥44pt（视觉可小，命中区不可小）
                 }
                 .buttonStyle(.borderedProminent)
@@ -2130,7 +2130,7 @@ struct RootView: View {
                 Button {
                     Task { await model.respond(to: item, outcome: .dismissed) }
                 } label: {
-                    Label("不用了", systemImage: "xmark").font(.caption)
+                    Label("不用了", systemImage: "xmark").font(YZTypography.meta)
                         .frame(minHeight: 44)
                 }
                 .buttonStyle(.bordered)
@@ -2159,7 +2159,7 @@ struct RootView: View {
         VStack(alignment: .leading, spacing: YZSpacing.small) {
             HStack {
                 Label("趋势与目标", systemImage: "chart.line.flattrend.xyaxis")
-                    .font(YZTypography.caption.weight(.semibold))
+                    .font(YZTypography.sectionHeader)
                     .foregroundStyle(.indigo)
                 Spacer()
                 Button {
@@ -2167,7 +2167,7 @@ struct RootView: View {
                     showGoalCreator = true
                 } label: {
                     Label("用一句话建目标", systemImage: "plus.circle.fill")
-                        .font(YZTypography.caption)
+                        .font(YZTypography.meta)
                         .frame(minHeight: 44)
                 }
             }
@@ -2179,18 +2179,18 @@ struct RootView: View {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text("约 " + YZMoney.format(minor: forecast.p50Minor, approximate: true))
                             .font(.title3.weight(.semibold)).monospacedDigit()
-                        Text("本月预计支出").font(.caption).foregroundStyle(.secondary)
+                        Text("本月预计支出").font(YZTypography.meta).foregroundStyle(.secondary)
                     }
                     // 区间可信度门槛：p10 过低（数据稀疏、波动过大）时只报 P50，不展示荒诞区间
                     if forecast.p10Minor >= forecast.p50Minor * 2 / 5 {
                         Text("区间 " + YZMoney.format(minor: forecast.p10Minor, approximate: true)
                              + "–" + YZMoney.format(minor: forecast.p90Minor, approximate: true)
                              + " · 预计结余 约 " + YZMoney.format(minor: projectedNet, approximate: true))
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(YZTypography.meta).foregroundStyle(.secondary)
                     } else {
                         Text("预计结余 约 " + YZMoney.format(minor: projectedNet, approximate: true)
                              + " · 记账天数越多，区间越准")
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(YZTypography.meta).foregroundStyle(.secondary)
                     }
                 }
                 .padding(YZSpacing.large)
@@ -2198,13 +2198,13 @@ struct RootView: View {
                 .background(.background.secondary, in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
             } else if !model.transactions.isEmpty {
                 Text("再记几天账，我就能预测这个月的支出和结余。")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(YZTypography.meta).foregroundStyle(.secondary)
                     .padding(.horizontal, 2)
             }
 
             if model.goalProgress.isEmpty {
                 Text("还没有目标。试试输入「存 3 万旅行基金」。")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(YZTypography.meta).foregroundStyle(.secondary)
                     .padding(YZSpacing.large)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(.background.secondary, in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
@@ -2231,16 +2231,16 @@ struct RootView: View {
                 Divider()
                 HStack {
                     Label("30 天现金流", systemImage: "chart.xyaxis.line")
-                        .font(YZTypography.caption.weight(.semibold))
+                        .font(YZTypography.sectionHeader)
                         .foregroundStyle(.indigo)
                         .popoverTip(ChartScrubTip())
                     Spacer()
                     if let breach = timeline.breachDate {
                         Label("预计 " + Self.shortDateLabel(breach) + " 触底", systemImage: "exclamationmark.triangle.fill")
-                            .font(.caption2.weight(.semibold)).foregroundStyle(.orange)
+                            .font(YZTypography.meta.weight(.semibold)).foregroundStyle(.orange)
                     } else {
                         Label("不会击穿底线", systemImage: "checkmark.shield.fill")
-                            .font(.caption2).foregroundStyle(.green)
+                            .font(YZTypography.meta).foregroundStyle(.green)
                     }
                 }
                 Chart {
@@ -2292,7 +2292,7 @@ struct RootView: View {
                         .symbolSize(60)
                         .annotation(position: .top, spacing: 4) {
                             VStack(spacing: 1) {
-                                Text(Self.shortDateLabel(scrubbed.date)).font(.caption2).foregroundStyle(.secondary)
+                                Text(Self.shortDateLabel(scrubbed.date)).font(YZTypography.meta).foregroundStyle(.secondary)
                                 Text(YZMoney.format(minor: scrubbed.balanceMinor))
                                     .font(.caption.weight(.semibold)).monospacedDigit()
                             }
@@ -2329,12 +2329,12 @@ struct RootView: View {
                 HStack(spacing: 12) {
                     Label("最低 " + YZMoney.format(minor: minimum.balanceMinor),
                           systemImage: "arrow.down.to.line")
-                        .font(.caption2).foregroundStyle(.secondary)
-                    Text(Self.shortDateLabel(minimum.date)).font(.caption2).foregroundStyle(.tertiary)
+                        .font(YZTypography.meta).foregroundStyle(.secondary)
+                    Text(Self.shortDateLabel(minimum.date)).font(YZTypography.meta).foregroundStyle(.tertiary)
                     Spacer()
                     if let buffer {
                         Text("按 " + YZMoney.format(minor: buffer) + " 底线推演")
-                            .font(.caption2).foregroundStyle(.tertiary)
+                            .font(YZTypography.meta).foregroundStyle(.tertiary)
                     }
                 }
             }
@@ -2363,11 +2363,11 @@ struct RootView: View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     Label("财务状态", systemImage: "gauge.with.dots.needle.33percent")
-                        .font(YZTypography.caption.weight(.semibold))
+                        .font(YZTypography.sectionHeader)
                         .foregroundStyle(.teal)
                     Spacer()
                     Text(sheet.health.level.rawValue)
-                        .font(.caption2.weight(.semibold))
+                        .font(YZTypography.meta.weight(.semibold))
                         .padding(.horizontal, 8).padding(.vertical, 3)
                         .background(healthTint(sheet.health.level).opacity(0.16), in: Capsule())
                         .foregroundStyle(healthTint(sheet.health.level))
@@ -2376,7 +2376,7 @@ struct RootView: View {
                     Text(YZMoney.format(minor: sheet.netWorthMinor))
                         .font(.title2.weight(.semibold)).monospacedDigit()
                         .foregroundStyle(sheet.netWorthMinor < 0 ? .red : .primary)
-                    Text("净值").font(.caption).foregroundStyle(.secondary)
+                    Text("净值").font(YZTypography.meta).foregroundStyle(.secondary)
                 }
                 HStack(spacing: 0) {
                     stateMetric("流动性", sheet.liquidityDays.map { "\($0) 天" })
@@ -2384,14 +2384,14 @@ struct RootView: View {
                     stateMetric("本月储蓄", savings.ratePercent.map { String(format: "%.0f%%", $0) })
                 }
                 if let reason = sheet.health.reasons.first {
-                    Text(reason).font(.caption2).foregroundStyle(.secondary)
+                    Text(reason).font(YZTypography.meta).foregroundStyle(.secondary)
                 }
                 cashFlowChart
                 if model.netWorthHistory.count > 1 {
                     Divider()
                     VStack(alignment: .leading, spacing: 6) {
                         Label("净值走势（近 12 周）", systemImage: "chart.line.uptrend.xyaxis")
-                            .font(YZTypography.caption.weight(.semibold))
+                            .font(YZTypography.sectionHeader)
                             .foregroundStyle(.teal)
                         Chart(model.netWorthHistory, id: \.date) { point in
                             LineMark(
@@ -2459,7 +2459,7 @@ struct RootView: View {
 
     private func stateMetric(_ title: String, _ value: String?) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(title).font(.caption2).foregroundStyle(.tertiary)
+            Text(title).font(YZTypography.meta).foregroundStyle(.tertiary)
             Text(value ?? "积累中")
                 .font(.subheadline.weight(.semibold)).monospacedDigit()
                 .foregroundStyle(value == nil ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.primary))
@@ -2491,7 +2491,7 @@ struct RootView: View {
             HStack {
                 Text(goal.name).font(.subheadline.weight(.semibold))
                 Spacer()
-                Text(label).font(.caption2.weight(.semibold))
+                Text(label).font(YZTypography.meta.weight(.semibold))
                     .foregroundStyle(tint)
                     .padding(.horizontal, 7).padding(.vertical, 3)
                     .background(tint.opacity(0.13), in: Capsule())
@@ -2503,14 +2503,14 @@ struct RootView: View {
                 Spacer()
                 Text("目标 " + YZMoney.format(minor: goal.targetMinor))
             }
-            .font(.caption).foregroundStyle(.secondary)
+            .font(YZTypography.meta).foregroundStyle(.secondary)
             if let monthly = progress.requiredMonthlyMinor, monthly > 0 {
                 Text("每月需存约 " + YZMoney.format(minor: monthly, approximate: true))
-                    .font(.caption2).foregroundStyle(.tertiary)
+                    .font(YZTypography.meta).foregroundStyle(.tertiary)
             }
             if let plan = model.goalPlans[goal.id], let projected = plan.projectedCompletion {
                 Text("按当前速度预计 " + DateFormatter.monthDay.string(from: projected) + " 完成（\(plan.milestones.filter(\.achieved).count)/\(plan.milestones.count) 里程碑）")
-                    .font(.caption2).foregroundStyle(.tertiary)
+                    .font(YZTypography.meta).foregroundStyle(.tertiary)
             }
         }
         .padding(YZSpacing.large)

@@ -157,7 +157,7 @@ public struct ConfirmationCardView: View {
                 Spacer()
                 if draft.extraction.confidence.value >= 0.85 {
                     Text("已记住")
-                        .font(YZTypography.caption)
+                        .font(YZTypography.meta)
                         .foregroundStyle(.secondary)
                 }
             }
@@ -203,7 +203,7 @@ public struct ConfirmationCardView: View {
                     Text(note).foregroundStyle(.secondary)
                 }
             }
-            .font(YZTypography.caption)
+            .font(YZTypography.meta)
 
             HStack {
                 Button("丢弃", role: .destructive, action: onDiscard)
@@ -258,7 +258,7 @@ public struct ConfirmationCardView: View {
         case .transfer: ("转账", "arrow.left.arrow.right.circle")
         case .refund: ("退款", "arrow.uturn.left.circle")
         }
-        Label(text, systemImage: symbol).font(YZTypography.caption)
+        Label(text, systemImage: symbol).font(YZTypography.meta)
     }
 }
 
@@ -380,7 +380,7 @@ public struct SafeToSpendCard: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: YZSpacing.small) {
             HStack {
-                Text("可放心使用").font(YZTypography.caption).foregroundStyle(.secondary)
+                Text("可放心使用").font(YZTypography.meta).foregroundStyle(.secondary)
                 Spacer()
                 Image(systemName: "waveform")
                     .font(.system(size: 14, weight: .semibold))
@@ -401,7 +401,7 @@ public struct SafeToSpendCard: View {
                 Text("暂无法可靠估算").font(YZTypography.title).foregroundStyle(.secondary)
             }
             Text("本月已支出 \(YZMoney.format(minor: state.monthSpentMinor)) · 收入 \(YZMoney.format(minor: state.monthIncomeMinor))")
-                .font(YZTypography.caption)
+                .font(YZTypography.meta)
                 .foregroundStyle(.secondary)
             // 结果被截断为 0 时必须说明"是什么吃掉了额度"——
             // 否则「净值 2 万多却可放心使用 ¥0」看起来就是坏了
@@ -410,7 +410,7 @@ public struct SafeToSpendCard: View {
                     .map { "\($0.label) \(YZMoney.format(minor: $0.minor, approximate: true))" }
                     .joined(separator: " · ")
                 Text("已优先留出：\(top)")
-                    .font(.caption2)
+                    .font(YZTypography.meta)
                     .foregroundStyle(.secondary)
             }
         }
@@ -448,8 +448,24 @@ public enum YZRadius {
     public static let card: CGFloat = 16
 }
 
+/// 排版尺度（全部使用**语义字号**——随系统「文字大小」缩放，这是"看着舒服"的前提）。
+/// 参照 iOS 正文基准：body 17 / subheadline 15 / footnote 13 / caption2 11。
+/// 使用纪律：
+///   - 区块标题 → sectionHeader(15 semibold)
+///   - 列表行主文案 → primary(15) 或 .body(17)
+///   - 行下说明、时间、次要信息 → meta(13)  ← 此前用 caption2(11) 太小
+///   - 图表刻度等极次要标注 → micro(11)，仅在空间受限处使用
 public enum YZTypography {
     public static let title: Font = .title3.weight(.semibold)
+    /// 区块标题（此前用 caption=12，偏小）
+    public static let sectionHeader: Font = .subheadline.weight(.semibold)
+    /// 列表行主文案
+    public static let primary: Font = .subheadline
+    /// 行下说明、时间、次要信息（此前用 caption2=11）
+    public static let meta: Font = .footnote
+    /// 图表刻度等极次要标注
+    public static let micro: Font = .caption2
+    /// 兼容旧引用
     public static let caption: Font = .caption
     /// 金融数字专用：语义字号（随 Dynamic Type 缩放）+ 圆体（金融感）+ 等宽数字由调用处修饰
     public static let amount: Font = .system(.largeTitle, design: .rounded).weight(.semibold)

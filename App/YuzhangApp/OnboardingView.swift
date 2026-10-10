@@ -51,7 +51,7 @@ struct OnboardingView: View {
                 .font(.title3)
                 .foregroundStyle(.secondary)
             Text("数据只存本机 · 无账号 · 不上传")
-                .font(.caption)
+                .font(YZTypography.meta)
                 .foregroundStyle(.tertiary)
         }
     }
@@ -79,7 +79,7 @@ struct OnboardingView: View {
             }
             .buttonStyle(.bordered)
             Text("语音功能会在你第一次按住麦克风时请求权限。")
-                .font(.caption)
+                .font(YZTypography.meta)
                 .foregroundStyle(.tertiary)
         }
     }

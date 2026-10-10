@@ -72,7 +72,7 @@ struct LedgerScreen: View {
                             .annotation(position: .top, spacing: 4) {
                                 if peak > 0, point.yuan == peak {
                                     Text(String(format: "%.0f", point.yuan))
-                                        .font(.caption2.weight(.semibold))
+                                        .font(YZTypography.meta.weight(.semibold))
                                         .foregroundStyle(.secondary)
                                 }
                             }
@@ -137,7 +137,7 @@ struct LedgerScreen: View {
                                 Text(slice.name)
                                 Spacer()
                                 Text(String(format: "¥%.2f", slice.yuan)).monospacedDigit()
-                                Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
+                                Image(systemName: "chevron.right").font(YZTypography.meta).foregroundStyle(.tertiary)
                             }
                         }
                         .buttonStyle(.plain)
@@ -194,7 +194,7 @@ struct LedgerScreen: View {
                             HStack {
                                 Label("查看全部 \(model.transactions.count) 笔", systemImage: "list.bullet.rectangle")
                                 Spacer()
-                                Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
+                                Image(systemName: "chevron.right").font(YZTypography.meta).foregroundStyle(.tertiary)
                             }
                             .frame(minHeight: 44)
                         }
@@ -247,7 +247,7 @@ struct LedgerScreen: View {
         Section {
             if model.budgetStatuses.isEmpty {
                 Text("还没有设置预算。给常超的分类设一个月度上限，语账会在花得偏快时提醒你。")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(YZTypography.meta).foregroundStyle(.secondary)
             } else {
                 ForEach(model.budgetStatuses, id: \.categoryID) { status in
                     VStack(alignment: .leading, spacing: 6) {
@@ -274,19 +274,19 @@ struct LedgerScreen: View {
                         }
                         .frame(height: 6)
                         Text(budgetConclusion(status))
-                            .font(.caption2).foregroundStyle(.secondary)
+                            .font(YZTypography.meta).foregroundStyle(.secondary)
                     }
                     .padding(.vertical, 3)
                 }
             }
             Text("预算只是你设的上限；实际支出永远按账本现算。")
-                .font(.caption2).foregroundStyle(.tertiary)
+                .font(YZTypography.meta).foregroundStyle(.tertiary)
         } header: {
             HStack {
                 Text("分类预算")
                 Spacer()
                 Button("设置") { showBudgetEditor = true }
-                    .font(.caption)
+                    .font(YZTypography.meta)
                     .frame(minHeight: 44)
             }
         }
@@ -332,7 +332,7 @@ struct LedgerScreen: View {
                             Text(subscription.name).font(.subheadline)
                             let days = Int(subscription.nextCharge.timeIntervalSinceNow / 86_400)
                             Text(days >= 0 ? "下次扣费 \(days == 0 ? "今天" : "\(days) 天后")" : "待确认")
-                                .font(.caption2).foregroundStyle(.secondary)
+                                .font(YZTypography.meta).foregroundStyle(.secondary)
                         }
                         Spacer()
                         Text("¥\(String(format: "%.0f", Double(subscription.monthlyMinor) / 100))/月")
@@ -340,7 +340,7 @@ struct LedgerScreen: View {
                     }
                 }
                 Text("由确定性引擎从你的账本节奏识别（多次同额扣费才会判定为订阅）。")
-                    .font(.caption2).foregroundStyle(.tertiary)
+                    .font(YZTypography.meta).foregroundStyle(.tertiary)
             }
         }
     }
@@ -412,7 +412,7 @@ struct LedgerScreen: View {
                     legendDot(Color.accentColor, "结余")
                     Spacer()
                 }
-                .font(.caption2).foregroundStyle(.secondary)
+                .font(YZTypography.meta).foregroundStyle(.secondary)
             }
         }
     }
@@ -433,7 +433,7 @@ struct LedgerScreen: View {
                                 .monospacedDigit()
                             if let change = trend.changePercent {
                                 Text(String(format: "%+.0f%%", change))
-                                    .font(.caption2.weight(.semibold)).monospacedDigit()
+                                    .font(YZTypography.meta.weight(.semibold)).monospacedDigit()
                                     .foregroundStyle(change > 5 ? .orange : (change < -5 ? .green : .secondary))
                             }
                         }
@@ -448,7 +448,7 @@ struct LedgerScreen: View {
                         }
                         .frame(height: 5)
                         Text(String(format: "占本期 %.0f%%", trend.sharePercent))
-                            .font(.caption2).foregroundStyle(.tertiary)
+                            .font(YZTypography.meta).foregroundStyle(.tertiary)
                     }
                     .padding(.vertical, 2)
                 }
@@ -466,7 +466,7 @@ struct LedgerScreen: View {
                     rhythmCell("工作日日均", profile.weekdayDailyMinor, .teal)
                     rhythmCell("周末日均", profile.weekendDailyMinor, .orange)
                     VStack(spacing: 2) {
-                        Text("周末强度").font(.caption).foregroundStyle(.secondary)
+                        Text("周末强度").font(YZTypography.meta).foregroundStyle(.secondary)
                         Text(profile.ratio.map { String(format: "%.1f×", $0) } ?? "积累中")
                             .font(.headline).monospacedDigit()
                             .foregroundStyle(profile.ratio == nil ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.primary))
@@ -476,7 +476,7 @@ struct LedgerScreen: View {
                 if let ratio = profile.ratio, ratio >= 1.3 {
                     Label("周末日均是工作日的 \(String(format: "%.1f", ratio)) 倍——这里是可压缩空间",
                           systemImage: "sparkles")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(YZTypography.meta).foregroundStyle(.secondary)
                 }
             }
         }
@@ -498,7 +498,7 @@ struct LedgerScreen: View {
                         VStack(alignment: .leading, spacing: 1) {
                             Text(Self.dayLabel(anomaly.day)).font(.subheadline)
                             Text("日常约 ¥\(String(format: "%.0f", Double(anomaly.baselineMinor) / 100)) · 当日 \(String(format: "%.1f", anomaly.multiple)) 倍")
-                                .font(.caption2).foregroundStyle(.secondary)
+                                .font(YZTypography.meta).foregroundStyle(.secondary)
                         }
                         Spacer()
                         Text("¥\(String(format: "%.0f", Double(anomaly.amountMinor) / 100))")
@@ -523,7 +523,7 @@ struct LedgerScreen: View {
                             .frame(width: 18)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(rank.name).font(.subheadline)
-                            Text("\(rank.count) 笔").font(.caption2).foregroundStyle(.tertiary)
+                            Text("\(rank.count) 笔").font(YZTypography.meta).foregroundStyle(.tertiary)
                         }
                         Spacer()
                         Text("¥\(String(format: "%.0f", Double(rank.amountMinor) / 100))")
@@ -580,7 +580,7 @@ struct LedgerScreen: View {
                 .accessibilityValue(curve.last.map { "期末累计 \(YZMoney.format(minor: $0.cumulativeMinor))" } ?? "暂无数据")
                 if let last = curve.last {
                     Text("期末累计 ¥\(String(format: "%.0f", Double(last.cumulativeMinor) / 100))")
-                        .font(.caption2).foregroundStyle(.secondary)
+                        .font(YZTypography.meta).foregroundStyle(.secondary)
                 }
             }
         }
@@ -603,7 +603,7 @@ struct LedgerScreen: View {
 
     private func rhythmCell(_ title: String, _ minor: Int64, _ color: Color) -> some View {
         VStack(spacing: 2) {
-            Text(title).font(.caption).foregroundStyle(.secondary)
+            Text(title).font(YZTypography.meta).foregroundStyle(.secondary)
             Text(minor > 0 ? String(format: "¥%.0f", Double(minor) / 100) : "—")
                 .font(.headline).monospacedDigit().foregroundStyle(color)
         }
@@ -619,7 +619,7 @@ struct LedgerScreen: View {
 
     private func summaryCell(_ label: String, _ minor: Int64, _ color: Color) -> some View {
         VStack(spacing: 2) {
-            Text(label).font(.caption).foregroundStyle(.secondary)
+            Text(label).font(YZTypography.meta).foregroundStyle(.secondary)
             Text(String(format: "¥%.0f", Double(minor) / 100))
                 .font(.headline).monospacedDigit().foregroundStyle(color)
         }
@@ -644,14 +644,14 @@ struct LedgerScreen: View {
                     Text(typeLabel(tx.type)).font(.subheadline)
                     if isCorrected {
                         Text(tx.financialStatus == .deleted ? "已删除" : "已冲销")
-                            .font(.caption2.weight(.semibold))
+                            .font(YZTypography.meta.weight(.semibold))
                             .padding(.horizontal, 6).padding(.vertical, 1)
                             .background(Color.secondary.opacity(0.18), in: Capsule())
                             .foregroundStyle(.secondary)
                     }
                 }
                 Text(DateFormatter.short.string(from: tx.occurredAt))
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(YZTypography.meta).foregroundStyle(.secondary)
             }
             Spacer()
             Text(amountText)
@@ -716,11 +716,14 @@ struct MeScreen: View {
                                 .frame(width: 34, height: 34)
                                 .background(Color.indigo.gradient, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                             Text(account.name)
-                            if account.isDefault { Text("默认").font(.caption2).padding(3).background(Color.accentColor.opacity(0.15), in: Capsule()).foregroundStyle(Color.accentColor) }
+                            if account.isDefault { Text("默认").font(YZTypography.meta).padding(3).background(Color.accentColor.opacity(0.15), in: Capsule()).foregroundStyle(Color.accentColor) }
                             Spacer()
                             // 显示重放后的当前余额（与账本 Tab 一致）；账户管理场景看的就是「现在有多少钱」
                             Text(String(format: "¥%.2f", model.balanceYuan(for: account)))
                                 .monospacedDigit().foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                // 大字号（辅助功能级）下金额不应折行——缩一点比断行可读
+                                .minimumScaleFactor(0.75)
                         }
                         .swipeActions(edge: .trailing) {
                             if !account.isDefault {
@@ -759,7 +762,7 @@ struct MeScreen: View {
 
                         ForEach(profile.insights, id: \.self) { line in
                             Label(line, systemImage: "sparkle")
-                                .font(.caption).foregroundStyle(.secondary)
+                                .font(YZTypography.meta).foregroundStyle(.secondary)
                         }
 
                         if !profile.topMerchants.isEmpty {
@@ -767,22 +770,22 @@ struct MeScreen: View {
                                 HStack {
                                     Text(merchant.name).font(.subheadline)
                                     Spacer()
-                                    Text("\(merchant.count) 笔").font(.caption2).foregroundStyle(.tertiary)
+                                    Text("\(merchant.count) 笔").font(YZTypography.meta).foregroundStyle(.tertiary)
                                     Text(YZMoney.format(minor: merchant.amountMinor, approximate: true))
                                         .font(.subheadline).foregroundStyle(.secondary)
                                 }
                             }
                         }
                         Text("画像由确定性引擎从你近 90 天的账本推导（数据充分度 \(profile.sufficiency)），不推测、不猜测。")
-                            .font(.caption2).foregroundStyle(.tertiary)
+                            .font(YZTypography.meta).foregroundStyle(.tertiary)
 
                         if let model = model.personalModel {
                             Divider()
                             HStack {
-                                Text("个人模型").font(.caption).foregroundStyle(.secondary)
+                                Text("个人模型").font(YZTypography.meta).foregroundStyle(.secondary)
                                 Spacer()
                                 Text(model.maturityStage)
-                                    .font(.caption2.weight(.semibold))
+                                    .font(YZTypography.meta.weight(.semibold))
                                     .padding(.horizontal, 8).padding(.vertical, 3)
                                     .background(Color.indigo.opacity(0.14), in: Capsule())
                                     .foregroundStyle(.indigo)
@@ -790,9 +793,9 @@ struct MeScreen: View {
                             ForEach(model.patterns, id: \.key) { pattern in
                                 HStack(alignment: .top, spacing: 8) {
                                     Image(systemName: "waveform.path.ecg")
-                                        .font(.caption2).foregroundStyle(.indigo).frame(width: 14)
+                                        .font(YZTypography.meta).foregroundStyle(.indigo).frame(width: 14)
                                     VStack(alignment: .leading, spacing: 1) {
-                                        Text(pattern.statement).font(.caption)
+                                        Text(pattern.statement).font(YZTypography.meta)
                                         Text("\(pattern.evidenceCount) 次证据 · 置信 \(Int(pattern.confidence * 100))% · 近 \(pattern.scopeDays) 天")
                                             .font(.system(size: 11)).foregroundStyle(.tertiary)
                                     }
@@ -800,7 +803,7 @@ struct MeScreen: View {
                             }
                             if model.patterns.isEmpty {
                                 Text("行为模式还在积累（至少需要约一周的记账）")
-                                    .font(.caption2).foregroundStyle(.tertiary)
+                                    .font(YZTypography.meta).foregroundStyle(.tertiary)
                             }
                         }
                     }
@@ -819,7 +822,7 @@ struct MeScreen: View {
                         .frame(minHeight: 44)
                     }
                     Text("语账只把「证据充足、前后一致、与你显式设定不冲突」的行为记入长期记忆；被拒的也留档。")
-                        .font(.caption2).foregroundStyle(.tertiary)
+                        .font(YZTypography.meta).foregroundStyle(.tertiary)
                 }
 
                 Section(header: Label("语账如何理解我", systemImage: "brain.head.profile")) {
@@ -836,7 +839,7 @@ struct MeScreen: View {
                         .frame(minHeight: 44)
                     }
                     Text("这些映射来自你的确认，随时可撤销（AI 学到的东西你能收回）。")
-                        .font(.caption2).foregroundStyle(.tertiary)
+                        .font(YZTypography.meta).foregroundStyle(.tertiary)
                 }
 
                 Section(header: Label("安全底线（现金缓冲）", systemImage: "shield.lefthalf.filled")) {
@@ -849,10 +852,10 @@ struct MeScreen: View {
                             bufferInput = model.bufferMinorValue().map { String($0 / 100) } ?? ""
                             showBufferEditor = true
                         }
-                        .font(.caption)
+                        .font(YZTypography.meta)
                     }
                     Text("设置后再计算「可放心使用」即为精确值（6 项输入齐全）。")
-                        .font(.caption2).foregroundStyle(.tertiary)
+                        .font(YZTypography.meta).foregroundStyle(.tertiary)
                 }
 
                 Section(header: Label("分类", systemImage: "tag")) {
@@ -875,9 +878,9 @@ struct MeScreen: View {
                     Button { showBackupImporter = true } label: { itemRow("从 JSON 备份恢复", icon: "arrow.counterclockwise.circle.fill", tint: .green) }
                     Button { showBillImporter = true } label: { itemRow("导入支付宝/微信账单", icon: "arrow.down.doc.fill", tint: .orange) }
                     Text("换手机或重装前先导出备份；在新设备上选择「从 JSON 备份恢复」即可迁移。恢复只补齐缺失记录，不覆盖已有数据。")
-                        .font(.caption2).foregroundStyle(.tertiary)
+                        .font(YZTypography.meta).foregroundStyle(.tertiary)
                     if let message = model.importMessage {
-                        Text(message).font(.caption).foregroundStyle(.secondary)
+                        Text(message).font(YZTypography.meta).foregroundStyle(.secondary)
                     }
                 }
 
@@ -888,7 +891,7 @@ struct MeScreen: View {
                         Text("未启用").foregroundStyle(.secondary)
                     }
                     Text("自动多设备同步需要 iCloud 容器（需付费开发者账号）。当前请用上方 JSON 备份迁移；开启 iCloud 后历史数据会自动上传，无需重新记账。")
-                        .font(.caption2).foregroundStyle(.tertiary)
+                        .font(YZTypography.meta).foregroundStyle(.tertiary)
                 }
 
                 // 次级区（两层披露的上限）：常看不点，但标签要让人知道里面有什么
@@ -933,7 +936,7 @@ struct MeScreen: View {
                         Button("保存并生效") { Task { await model.saveCloudSettings() } }
                     } else {
                         Text("默认：本地规则 + 端侧 AI（免费/离线/私有）。云端仅在低置信度时补充。")
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(YZTypography.meta).foregroundStyle(.secondary)
                     }
                 } label: {
                     Label("云端 AI（可选增强）", systemImage: "cloud")
@@ -941,18 +944,18 @@ struct MeScreen: View {
 
                 DisclosureGroup {
                     if model.recentAIRuns.isEmpty {
-                        Text("暂无记录（本地规则引擎调用不产生云端审计）").font(.caption).foregroundStyle(.secondary)
+                        Text("暂无记录（本地规则引擎调用不产生云端审计）").font(YZTypography.meta).foregroundStyle(.secondary)
                     }
                     ForEach(model.recentAIRuns, id: \.id) { run in
                         VStack(alignment: .leading, spacing: 2) {
                             HStack {
-                                Text(run.model).font(.caption)
+                                Text(run.model).font(YZTypography.meta)
                                 Spacer()
-                                Text(run.status.rawValue).font(.caption2)
+                                Text(run.status.rawValue).font(YZTypography.meta)
                                     .foregroundStyle(run.status == .completed ? .green : .orange)
                             }
                             Text(DateFormatter.short.string(from: run.startedAt))
-                                .font(.caption2).foregroundStyle(.secondary)
+                                .font(YZTypography.meta).foregroundStyle(.secondary)
                         }
                     }
                 } label: {
@@ -966,7 +969,7 @@ struct MeScreen: View {
                     LabeledContent("上次冷启动",
                                    value: LaunchMetrics.lastLaunchMs.map { "\($0) ms" } ?? "未记录")
                     if let stages = LaunchMetrics.lastStagesSummary {
-                        Text(stages).font(.caption2).foregroundStyle(.secondary)
+                        Text(stages).font(YZTypography.meta).foregroundStyle(.secondary)
                     }
                 } label: {
                     Label("关于", systemImage: "info.circle")
@@ -1062,7 +1065,7 @@ extension MeScreen {
     @ViewBuilder
     func profileMetric(_ title: String, _ value: String?, tint: Color) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(title).font(.caption2).foregroundStyle(.tertiary)
+            Text(title).font(YZTypography.meta).foregroundStyle(.tertiary)
             Text(value ?? "积累中")
                 .font(.title3.weight(.semibold))
                 .foregroundStyle(value == nil ? AnyShapeStyle(.tertiary) : AnyShapeStyle(tint))
@@ -1090,7 +1093,7 @@ struct EvidenceSheet: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(tx.note ?? tx.type.rawValue).font(.subheadline)
                             Text(DateFormatter.short.string(from: tx.occurredAt))
-                                .font(.caption).foregroundStyle(.secondary)
+                                .font(YZTypography.meta).foregroundStyle(.secondary)
                         }
                         Spacer()
                         Text(String(format: "¥%.2f", Double(tx.amount.minorUnits) / 100))
@@ -1317,7 +1320,7 @@ struct BudgetEditorSheet: View {
                                 .monospacedDigit()
                                 .frame(maxWidth: 120)
                                 .focused($focused, equals: category.id)
-                            Text("元/月").font(.caption).foregroundStyle(.secondary)
+                            Text("元/月").font(YZTypography.meta).foregroundStyle(.secondary)
                         }
                         .frame(minHeight: 44)
                     }
@@ -1412,7 +1415,7 @@ struct CategoryManagerScreen: View {
             Text(category.name)
             Spacer()
             Text(category.kind == .income ? "收入" : "")
-                .font(.caption2).foregroundStyle(.secondary)
+                .font(YZTypography.meta).foregroundStyle(.secondary)
         }
         .frame(minHeight: 44)
         .swipeActions(edge: .leading) {
@@ -1456,14 +1459,14 @@ struct AllTransactionsScreen: View {
                                         Text(Self.label(for: tx, model: model)).font(.subheadline)
                                         if tx.financialStatus != .active {
                                             Text(tx.financialStatus == .deleted ? "已删除" : "已冲销")
-                                                .font(.caption2.weight(.semibold))
+                                                .font(YZTypography.meta.weight(.semibold))
                                                 .padding(.horizontal, 6).padding(.vertical, 1)
                                                 .background(Color.secondary.opacity(0.18), in: Capsule())
                                                 .foregroundStyle(.secondary)
                                         }
                                     }
                                     Text(DateFormatter.short.string(from: tx.occurredAt))
-                                        .font(.caption2).foregroundStyle(.secondary)
+                                        .font(YZTypography.meta).foregroundStyle(.secondary)
                                 }
                                 Spacer()
                                 Text(Self.amountText(tx))
@@ -1531,7 +1534,7 @@ struct LearnedMappingsScreen: View {
                             CategoryBadge(name: mapping.category)
                             Text(mapping.merchant)
                             Spacer()
-                            Image(systemName: "arrow.right").font(.caption2).foregroundStyle(.tertiary)
+                            Image(systemName: "arrow.right").font(YZTypography.meta).foregroundStyle(.tertiary)
                             Text(mapping.category).font(.subheadline).foregroundStyle(.secondary)
                         }
                         .frame(minHeight: 44)
@@ -1573,7 +1576,7 @@ struct LearningFirewallScreen: View {
                                 Text(entry.value).font(.subheadline)
                                 Text(entry.accepted ? "已记入长期记忆（\(entry.key)）"
                                                     : entry.reasons.joined(separator: "；"))
-                                    .font(.caption2).foregroundStyle(.secondary)
+                                    .font(YZTypography.meta).foregroundStyle(.secondary)
                             }
                         }
                         .frame(minHeight: 44)
