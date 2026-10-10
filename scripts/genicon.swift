@@ -3,7 +3,7 @@ import CoreGraphics
 import ImageIO
 import UniformTypeIdentifiers
 
-// 语帐 App 图标渲染器 v2
+// 语账 App 图标渲染器 v2
 // 概念：小票（记账）+ 声波撕边（语音）——"说一句话，账就记好了"的视觉双关。
 // 规格：1024 无 alpha；明/暗/着色三变体；内容预留系统圆角遮罩安全区。
 // 用法: swift scripts/genicon.swift <输出目录>

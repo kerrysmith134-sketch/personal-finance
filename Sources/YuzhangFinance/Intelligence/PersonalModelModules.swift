@@ -64,7 +64,7 @@ public struct DecisionPreferenceModule: Hashable, Sendable {
 
 /// 努力偏好模型：用户愿意为记账付出多少动作（来自学习映射与撤销记录的代理指标）。
 public struct EffortPreferenceModule: Hashable, Sendable {
-    /// 已接受的学习映射数（越多 → 越倾向让语帐自动整理）。
+    /// 已接受的学习映射数（越多 → 越倾向让语账自动整理）。
     public let acceptedMappings: Int
     /// 撤销数（多 → 倾向手动掌控）。
     public let revokedMappings: Int

@@ -32,7 +32,7 @@ defaults read com.apple.dt.Xcode IDEProvisioningTeams
 
 ### 2. App Store Connect 创建 App 记录
 [appstoreconnect.apple.com](https://appstoreconnect.apple.com) → 我的 App → **+** 新建 App：
-- 平台 iOS ｜ 名称 **语帐**（若被占用，先用备选名，`docs/07` §1 有商标检查清单）
+- 平台 iOS ｜ 名称 **语账**（若被占用，先用备选名，`docs/07` §1 有商标检查清单）
 - 主要语言：简体中文
 - Bundle ID：`com.yuzhang.app`（若被占用，改 `project.yml` 的 `PRODUCT_BUNDLE_IDENTIFIER` 后 `xcodegen generate`）
 - SKU：任意唯一串（如 `yuzhang-ios-1`）
@@ -70,7 +70,7 @@ YZ_TEAM_ID=XXX ASC_KEY_ID=XXX ASC_ISSUER_ID=XXX ASC_KEY_PATH=~/Download/AuthKey_
 | 1 | 语音记账 | 首次按住麦克风弹权限 → 说「咖啡 35」→ 识别文本 → 确认卡片 | `SpeechInput.swift` |
 | 2 | 周报推送 | 引导页开启 → 周日 20:00 收到本地通知（可临时改 `nextWeekday` 验证） | `OnboardingView` / `AppModel` |
 | 3 | 主动通知 | 有 Primary 级洞察时（如支出飙升）进 App 后 60 秒内收到通知，每天至多 1 条 | `maybeNotifyPrimaryInsight` |
-| 4 | Siri 快捷指令 | 「用语帐记一笔 咖啡 35」直接入账 | `QuickRecordIntent` |
+| 4 | Siri 快捷指令 | 「用语账记一笔 咖啡 35」直接入账 | `QuickRecordIntent` |
 | 5 | 端侧 AI | 支持 Apple Intelligence 的设备上，低置信度语句由端侧模型补全（飞行模式可控验证） | `FoundationModelsProvider` |
 | 6 | 账单导入 | 微信/支付宝导出 CSV → 我的 → 导入 → 幂等重导零新增 | `BillImportAdapters` |
 | 7 | 手感校准 | 确认卡片拖拽阈值/触觉强度/Dynamic Type 大字号版式 | UI 打磨轮 |

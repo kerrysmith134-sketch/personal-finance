@@ -10,7 +10,7 @@
 - 支持 Tool Calling、流式输出；WWDC26 新增视觉理解、第三方模型接入（LanguageModelExecutor）、**适配器训练**（可用记账语料专精端侧模型——长期护城河）
 - 来源：[Apple Newsroom](https://www.apple.com/newsroom/2025/09/apples-foundation-models-framework-unlocks-new-intelligent-app-experiences)、[WWDC26 What's new](https://developer.apple.com/videos/play/wwdc2026/241)、[WWDC26 Bring an LLM provider](https://developer.apple.com/videos/play/wwdc2026/339)、[Adapter training](https://developer.apple.com/apple-intelligence/foundation-models-adapter)、[HackerNoon 指南](https://hackernoon.com/a-developers-guide-to-apples-foundation-models-framework-in-ios-26)、[Create with Swift](https://www.createwithswift.com/exploring-the-foundation-models-framework)、[Stora.sh 集成指南](https://stora.sh/blog/2026-04-21-apple-foundation-models-framework-ios-26-integration-guide)
 
-**对语帐的意义**：现有置信度路由是「本地规则 → 云端 LLM」。加入端侧 Provider 后变成三层：
+**对语账的意义**：现有置信度路由是「本地规则 → 云端 LLM」。加入端侧 Provider 后变成三层：
 `本地规则 → 端侧 Foundation Models（免费/离线/私有）→ 云端 LLM（仅复杂场景）`。
 端侧层消灭了两大障碍：**LLM 供应商签约成本**与**隐私妥协**——大多数用户永远不会需要云端 Key。
 
@@ -20,7 +20,7 @@
 - 趋势：对话式 AI 洞察、**自主执行**（订阅取消/账单谈判）、家庭协作成为标配
 - 来源：[Forbes](https://www.forbes.com/advisor/banking/best-budgeting-apps/)、[CNET](https://www.cnet.com/tech/services-and-software/best-budgeting-apps/)、[Planned 2026 榜单](https://www.getitplanned.com/blog/best-ai-financial-planning-apps-in-2026)、[钱迹导入指南](https://docs.qianjiapp.com/other/import_guide2.html)、[2026 TOP5 记账 App 盘点](https://k.sina.cn/article_7879922977_1d5ae152101901eo26.html)
 
-**对语帐的意义**：
+**对语账的意义**：
 1. **支付宝/微信账单导入是中国区的获客必杀**——钱迹以此为最大卖点；我们的 CSV 导入基础设施（Parse→Validate→Dedup→Preview→Confirm）只差格式适配器
 2. 定价对标：Monarch $99.99/年、Copilot ~$95/年 → ¥68/年确实偏低（docs/07 §6 的定价实验必要性再+1）
 3. 差异化定位清晰：**本地优先 + 端侧 AI + 免费 + 中文口语**——Monarch/Copilot 全是云端订阅制，钱迹/鲨鱼没有 Financial OS 深度

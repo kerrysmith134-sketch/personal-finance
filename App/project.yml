@@ -26,7 +26,7 @@ targets:
     info:
       path: YuzhangApp/Info.plist
       properties:
-        CFBundleDisplayName: 语帐
+        CFBundleDisplayName: 语账
         # 出口合规：应用仅使用 Apple 系统内 HTTPS 加密 → 免除年度自分类问卷（TestFlight 不再逐次询问）
         ITSAppUsesNonExemptEncryption: false
         NSSpeechRecognitionUsageDescription: 用于把你说的一句话转成文字记账，音频不会上传

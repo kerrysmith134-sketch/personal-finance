@@ -1,10 +1,10 @@
-# 语帐 Yuzhang
+# 语账 Yuzhang
 
 **个人 AI Financial OS** —— 以记账为入口，逐步理解个人财务状态、行为、目标和决策。
 
-> 说一句话，账就记好了。用得越久，语帐越懂你的钱。
+> 说一句话，账就记好了。用得越久，语账越懂你的钱。
 
-本仓库是「语帐 Financial OS v1.0 — Architecture Frozen」的实现工程。
+本仓库是「语账 Financial OS v1.0 — Architecture Frozen」的实现工程。
 冻结规格来源：2.7MB 产品共创记录（`PRD与AI产品评估.md`，约 97 个 Sprint），
 蒸馏后的可执行规格见 [docs/](docs/)。**规格冲突时以 docs/（蒸馏自最终冻结版）为准。**
 
@@ -56,7 +56,7 @@ swift build && swift test   # 内核与数据层（macOS 可跑）
 - [x] **Phase 1** Ledger Truth 内核（12 步事务契约 / 幂等 / Replay / Transfer Neutrality）
 - [x] **Phase 2a** 中文 NL 解析管线（本地规则引擎 + DateResolver + RecordPipeline + 商户学习闭环 + FX 快照 + 33 条 Golden Cases）
 - [x] **Phase 2b** TransactionAgent（规则引擎+云端补全合并）+ OpenAI 兼容 Provider（一套客户端通吃国产模型/OpenAI）+ FinancialAPI 门面 + SwiftUI 确认卡片/Home 视图
-- [x] **Phase 3a** 财务智能引擎（现金流/基线折算/贡献度/**Safe-to-Spend 唯一公式三档**/预测 P10-P90/目标进度）+ Ask 语帐 v0（先计算再解释）
+- [x] **Phase 3a** 财务智能引擎（现金流/基线折算/贡献度/**Safe-to-Spend 唯一公式三档**/预测 P10-P90/目标进度）+ Ask 语账 v0（先计算再解释）
 - [x] **Phase 3b** 周期/订阅检测 + AI Brief（注意力预算仲裁）+ Xcode App 工程（`cd App && xcodegen generate` 生成工程，App/ 下可运行 iOS 壳）
 - [x] **Phase 4a** Prompt Injection 红队（8 类载荷）+ PrivacyInfo.xcprivacy + CSV 导出/JSON 备份
 - [x] **Phase 4b** CSV 导入/导出往返（幂等键 import:<id>）+ JSON Backup

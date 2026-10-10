@@ -241,7 +241,7 @@ final class IntelligenceTests: XCTestCase {
         XCTAssertEqual(progress.status, .insufficientData) // <7 天冷启动
     }
 
-    // MARK: Ask 语帐 v0
+    // MARK: Ask 语账 v0
 
     func testAskWhySpendingMore() {
         var transactions: [Transaction] = []

@@ -653,7 +653,7 @@ struct MeScreen: View {
 
                 if !model.learningLog.isEmpty {
                     Section(header: Label("学习防火墙", systemImage: "shield.checkered")) {
-                        Text("语帐只把「证据充足、前后一致、与你显式设定不冲突」的行为记入长期记忆。被拒的也会留档。")
+                        Text("语账只把「证据充足、前后一致、与你显式设定不冲突」的行为记入长期记忆。被拒的也会留档。")
                             .font(.caption2).foregroundStyle(.tertiary)
                         ForEach(Array(model.learningLog.enumerated()), id: \.offset) { _, entry in
                             HStack(alignment: .top, spacing: 8) {
@@ -672,9 +672,9 @@ struct MeScreen: View {
                     }
                 }
 
-                Section(header: Label("语帐如何理解我", systemImage: "brain.head.profile")) {
+                Section(header: Label("语账如何理解我", systemImage: "brain.head.profile")) {
                     if model.learnedMappings.isEmpty {
-                        Text("还没有学习记录。你每次确认或修改分类，语帐都会记住。")
+                        Text("还没有学习记录。你每次确认或修改分类，语账都会记住。")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     ForEach(model.learnedMappings, id: \.merchant) { mapping in
@@ -890,7 +890,7 @@ struct UserNotificationReminderPort: ReminderSchedulingPort {
         let center = UNUserNotificationCenter.current()
         try await center.requestAuthorization(options: [.alert, .sound])
         let content = UNMutableNotificationContent()
-        content.title = "语帐提醒"
+        content.title = "语账提醒"
         content.body = title
         let components = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: date)
         let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: false)

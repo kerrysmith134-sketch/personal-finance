@@ -27,7 +27,7 @@
 | 01 自然语言记账 | ✅ | ✅ 首页 | ✅ |
 | 02 可靠 Ledger | ✅ | ✅ 账本 | ✅ |
 | 03 Financial World & State | ✅ | 🟡 仅 Safe-to-Spend | ✅ 全公式 |
-| 04 Personal Model | ✅ 学习闭环（已记住） | ❌ 不可见 | ❌ **待做：Me「语帐如何理解我」** |
+| 04 Personal Model | ✅ 学习闭环（已记住） | ❌ 不可见 | ❌ **待做：Me「语账如何理解我」** |
 | 05 AI 财务分析 | ✅ AskEngine | 🟡 单人问答 | ✅ 首页 AI 观察卡片（Brief）+ 本周回顾 |
 | 06 Forecast | ✅ P10/P50/P90 | ❌ 不可见 | ✅ 本月预测卡（含区间可信度门槛） |
 | 07 Goals | ✅ GoalEngine + ActionKernel | ❌ 不可见 | ✅ 目标卡（进度/状态/月供）+ 一句话建目标 |
@@ -58,7 +58,7 @@ Safe-to-Spend（全公式，禁假精确）
 ## 四、差距收敛清单（按冻结 P0 剩余）
 
 1. **Ask 接决策**：问「能不能买 ¥3,000 的电脑」→ DecisionEngine 答案卡（No-Action/最低现金路径/What Would Change This）
-2. **Me「语帐如何理解我」**：Memory/商户映射可视化 + 可撤销（Trust 承诺）
+2. **Me「语账如何理解我」**：Memory/商户映射可视化 + 可撤销（Trust 承诺）
 3. **干预 Work Queue**：ProactiveEngine 队列作为首页次级区（Episode 卡）
 4. **计划与偏离**：PlanningEngine 里程碑卡（severe/constraintBreach 时升级到 AI 观察）
 5. **现金缓冲配置**：Me 页宪法输入（设为精确档的最后一环）
@@ -73,7 +73,7 @@ Safe-to-Spend（全公式，禁假精确）
 | 差距项 | 状态 |
 |---|---|
 | Ask 接决策引擎 | ✅ 问题路由三路：决策（能不能买）→ DecisionEngine 卡；假设（如果少花/多存）→ ScenarioEngine 卡；其余 → AskEngine。决策卡含强制 No-Action、不可行缺口、What Would Change This、可展开计算口径、免责声明 |
-| Me「语帐如何理解我」 | ✅ 学习映射可视化（商户→分类 + 徽章）+ 左滑撤销（Trust 承诺） |
+| Me「语账如何理解我」 | ✅ 学习映射可视化（商户→分类 + 徽章）+ 左滑撤销（Trust 承诺） |
 | 干预 Work Queue | ✅ 首页「待关注」区（计划偏离/收入断档/订阅临近），规则可解释 |
 | 计划与偏离 | ✅ 目标卡显示预计完成 + 里程碑进度；severe/constraintBreach 升级进队列 |
 | 现金缓冲配置 | ✅ Me 页「安全底线」输入 → 六项齐全时 Safe-to-Spend 转精确档 |

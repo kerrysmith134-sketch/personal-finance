@@ -1,7 +1,7 @@
 import Foundation
 import YuzhangDomain
 
-// Personal Financial Model（规格 L3，docs/13 §1.04）——语帐的「长期记忆」。
+// Personal Financial Model（规格 L3，docs/13 §1.04）——语账的「长期记忆」。
 // 六层模型（Sprint 52 / 92 冻结）：
 //   L0 Facts          收入/支出/账户/负债/目标/显式约束（显式约束 ≠ AI 推断）
 //   L1 Financial State 见 BalanceSheet（净值/流动性/负债/健康度）
@@ -58,7 +58,7 @@ public struct DecisionModelLayer: Hashable, Sendable {
     public let decisionPattern: String?
     /// 权衡模式（如「周末愿意多花，工作日节制」）。
     public let tradeoffPattern: String?
-    /// 努力模式（如「不愿手动分类，倾向让语帐自动整理」）。
+    /// 努力模式（如「不愿手动分类，倾向让语账自动整理」）。
     public let effortPattern: String?
 }
 
@@ -210,7 +210,7 @@ public enum PersonalModelEngine {
             decisionPattern: facts.goalsCount > 0 ? "已设定目标，倾向按目标约束消费" : nil,
             tradeoffPattern: weekendHigher ? "工作日节制、周末愿意多花" : nil,
             effortPattern: memories.contains { $0.key.hasPrefix("merchant.") && $0.isActive }
-                ? "不愿逐笔分类，倾向让语帐自动整理" : nil
+                ? "不愿逐笔分类，倾向让语账自动整理" : nil
         )
 
         // L5 预测模型

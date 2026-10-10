@@ -246,7 +246,7 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory {
         }
     }
 
-    /// 「语帐如何理解我」：已学习的商户→分类映射（可解释、可撤销）。
+    /// 「语账如何理解我」：已学习的商户→分类映射（可解释、可撤销）。
     public func fetchLearnedMappings() async throws -> [(merchant: String, category: String)] {
         try db.rows("""
             SELECT m.name AS merchant, c.name AS category

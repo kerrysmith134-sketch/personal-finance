@@ -2,7 +2,7 @@ import SwiftUI
 import CoreGraphics
 import UIKit
 
-// 语帐手绘 Tab 图标（设计语言：填充 + 圆角 + 负空间，与品牌 ¥ 笔画同源）
+// 语账手绘 Tab 图标（设计语言：填充 + 圆角 + 负空间，与品牌 ¥ 笔画同源）
 // 几何在 scripts/tabglyphs-preview.swift 中先行目检验证后原样移植（CG y-up，24×24 设计网格）。
 // 输出为 template UIImage（透明背景 + 黑字身），由系统按 tint（品牌青）着色。
 
@@ -13,7 +13,7 @@ enum TabGlyphKind: Int, CaseIterable {
         switch self {
         case .home: return "首页"
         case .ledger: return "账本"
-        case .ask: return "问语帐"
+        case .ask: return "问语账"
         case .me: return "我的"
         }
     }
@@ -153,7 +153,7 @@ enum TabGlyphs {
         return path
     }
 
-    /// 问语帐：圆角气泡 + 尾巴 + 三根声波竖柱负空间
+    /// 问语账：圆角气泡 + 尾巴 + 三根声波竖柱负空间
     private static func askPath(scale: CGFloat, ox: CGFloat, oy: CGFloat) -> CGPath {
         let path = CGMutablePath()
         path.addRoundedRect(in: CGRect(x: ox + 3.6 * scale, y: oy + (24 - 19.2) * scale,

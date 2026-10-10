@@ -1,7 +1,7 @@
 import Foundation
 import YuzhangDomain
 
-// Ask 语帐 v0（docs/05 §3 Golden Path「Understand」）：
+// Ask 语账 v0（docs/05 §3 Golden Path「Understand」）：
 // 先计算再解释 —— 禁止 User→LLM→看一堆交易→“我觉得你花多了”。
 // v0 全部由确定性引擎作答；LLM 解释层 Phase 3b 叠加。
 // 「没有异常/一切正常」是合法且高质量的答案。

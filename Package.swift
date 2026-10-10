@@ -1,7 +1,7 @@
 // swift-tools-version: 6.1
 import PackageDescription
 
-// 语帐 Financial OS v1.0 — 依赖方向冻结（docs/01 §2、docs/00 §6）：
+// 语账 Financial OS v1.0 — 依赖方向冻结（docs/01 §2、docs/00 §6）：
 //   Product → AI → Finance → Domain；Data → Domain（经 Protocol 依赖倒置）；Trust 横切。
 // Domain 禁止依赖 SwiftUI/SQLite/Network/LLM。
 let package = Package(

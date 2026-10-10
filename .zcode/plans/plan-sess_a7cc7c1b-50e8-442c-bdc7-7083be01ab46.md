@@ -1,8 +1,8 @@
-# 语帐（yu-zhang）项目评估与开发计划
+# 语账（yu-zhang）项目评估与开发计划
 
 ## 一、项目评估结论
 
-**项目本质**：207,882 行的 ChatGPT 共创记录（约 97 个 Sprint、35 轮对话），从《PRD v1.0》（3 个月 iOS AI 记账 MVP）出发，最终收敛为「语帐 Financial OS v1.0 — Architecture Frozen」。工作目录 `/Users/kerrychu/yu-zhang` 为空，项目尚未动工。
+**项目本质**：207,882 行的 ChatGPT 共创记录（约 97 个 Sprint、35 轮对话），从《PRD v1.0》（3 个月 iOS AI 记账 MVP）出发，最终收敛为「语账 Financial OS v1.0 — Architecture Frozen」。工作目录 `/Users/kerrychu/yu-zhang` 为空，项目尚未动工。
 
 **设计质量：高于平均水平**。冻结架构的核心原则扎实：
 - 确定性内核 + 概率边缘：LLM 只做语言理解/解释，金额计算、余额、分类决策全部由确定性引擎负责；LLM 永不直接写 Ledger、永不拥有财务真值权
@@ -49,7 +49,7 @@ Money/Account/Transaction/EconomicEvent/SQLite/迁移/Repository/幂等；Financ
 **验收线②**：NL→Draft→Ledger→State 全通；300-500 条中文 Golden Cases；金额/币种解析 ≥99.5%、未授权 Ledger 变更 = 0。
 
 ### Phase 3 — 财务智能（第 7-10 周）
-Personal Model v0（Financial Memory：固定收支/周期/习惯/显式纠正，六层模型的 L0-L2，一次性行为不得固化为偏好）；Analysis Agent 与 Ask 语帐 v1（结构化 Answer Blocks、证据可展开、"一切正常"是合法答案）；Forecast 30/90 天 P10/P50/P90；Goals v0（自然语言建目标、进度、偏离预警）；洞察卡片 + 每周 Brief（Intelligence 六道 Gate）；异常检测（冷启动 <14 天不出强异常）；首页 Safe-to-Spend 卡（唯一公式，禁止假精确）。
+Personal Model v0（Financial Memory：固定收支/周期/习惯/显式纠正，六层模型的 L0-L2，一次性行为不得固化为偏好）；Analysis Agent 与 Ask 语账 v1（结构化 Answer Blocks、证据可展开、"一切正常"是合法答案）；Forecast 30/90 天 P10/P50/P90；Goals v0（自然语言建目标、进度、偏离预警）；洞察卡片 + 每周 Brief（Intelligence 六道 Gate）；异常检测（冷启动 <14 天不出强异常）；首页 Safe-to-Spend 卡（唯一公式，禁止假精确）。
 
 ### Phase 4 — 信任与产品化，TestFlight（第 10-12 周）
 证据追溯（任何 AI 数字 ≤3 次点击回到原始交易）；Truth 七级标注；4 Tab UI 打磨；Cold Start <60s、记账全流程 <10s；离线降级模式（AI 不可用记账照常）；Prompt Injection 红队（外部文本一律 Data 非 Instruction）；CSV/JSON 导出；隐私标签与 Privacy Manifest。

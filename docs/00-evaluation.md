@@ -9,12 +9,12 @@
 | PRD v1.0 | 1–543 | 3 个月 iOS AI 记账 MVP：NL 记账、分类学习、确认卡片、本地 SQLite、¥68/年 |
 | 第一轮批评 | 545–1570 | 「不是 AI-native 产品」，提出 Financial Copilot / AI Financial OS 方向 |
 | 用户 8 问回答 | 1571–1578 | **唯一一次重大拍板**：选方向③ AI Financial OS、接受云端 LLM、数据存本地、要目标/主动/自适应自主 |
-| v2.0 AI-native PRD | 2485–3619 | 7 Agent 架构、L0–L5 自主等级、Ask 语帐、2–3 年演进路线、7 条 AI Product Constitution |
+| v2.0 AI-native PRD | 2485–3619 | 7 Agent 架构、L0–L5 自主等级、Ask 语账、2–3 年演进路线、7 条 AI Product Constitution |
 | 工程收敛 | 16843–24571 | 工程目录、SQLite 设计、Ledger 规则、Tool 系统、MVP 实施顺序、Sprint 0–10 施工图 |
 | Sprint 12–69 | 40457–145398 | 概念扩张：规划、执行 OS、数据层、数字孪生、家庭层、风险、评测等 |
 | Sprint 70–96 | 145399–204518 | Kernel 源码级规格：Sprint 74 工程蓝图 ★、Sprint 75 代码级合同 ★、六大 Kernel、Agent 生产实现 |
 | Sprint 97 收敛 | 202659 | 用户第二次拍板：**不做家庭版，收敛缺环** |
-| 最终冻结 | 204519–206882 | **语帐 Financial OS v1.0 — Architecture Frozen**：9 层架构、5 Agent、3 Runtime、7 Package、20 条不变量、P0 12 能力 |
+| 最终冻结 | 204519–206882 | **语账 Financial OS v1.0 — Architecture Frozen**：9 层架构、5 Agent、3 Runtime、7 Package、20 条不变量、P0 12 能力 |
 
 ## 2. 设计质量评估：高于平均水平
 
@@ -60,7 +60,7 @@
 | 0 规格蒸馏与奠基 | 1–2 | docs/ 八件套（本目录）；7 Package 骨架 + CI；商标 M0、LLM 供应商评估、设计稿启动 | `swift test` 全绿 |
 | 1 Ledger Truth | 2–4 | Money/Transaction/EconomicEvent/迁移/Repository/幂等 + FinancialState 引擎 + Replay | Ledger invariant 100%；`FinancialState(replay(L))==IncrementalState`；Transfer Neutrality |
 | 2 NL 记账闭环 | 4–7 | 语音(设备端转写)/文本、Resolution Pipeline、LLM Gateway、Draft→确认卡片→Ledger、商户-分类学习、Adaptive Autonomy L0–L1、Siri+锁屏小组件回归 | NL→Ledger→State 全通；300–500 中文 Golden；金额/币种 ≥99.5%；未授权 Ledger 变更=0 |
-| 3 财务智能 | 7–10 | Personal Model v0（L0–L2）、Ask 语帐 v1（Answer Blocks+证据链）、Forecast 30/90d P10/50/90、Goals v0、洞察+每周 Brief、异常检测、Safe-to-Spend 首页 | 六道 Gate 生效；冷启动 <14 天不出强异常 |
+| 3 财务智能 | 7–10 | Personal Model v0（L0–L2）、Ask 语账 v1（Answer Blocks+证据链）、Forecast 30/90d P10/50/90、Goals v0、洞察+每周 Brief、异常检测、Safe-to-Spend 首页 | 六道 Gate 生效；冷启动 <14 天不出强异常 |
 | 4 信任与产品化 | 10–12 | 证据追溯 ≤3 点击、4 Tab 打磨、Cold Start <60s、记账 <10s、降级模式、Prompt Injection 红队、导出、隐私标签 | **TestFlight 发布** |
 | 5 决策/主动性 + 提审 | 12–16 | Decision v0（强制 No-Action、Scenario 隔离）、Action v0（仅本地可验证动作）、Chief-of-Staff v0（Episode+注意力预算）；中国合规落地 + IAP | **App Store 中国区 + 全球提审** |
 | 6 v1.1+ | — | What-if、订阅发现、iCloud 同步、Learning Runtime、定价实验、家庭版(P2) | — |

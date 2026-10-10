@@ -1,5 +1,5 @@
 #!/bin/zsh
-# 语帐 · Personal Team 真机调试脚本（免费账号路径，无需 TestFlight）
+# 语账 · Personal Team 真机调试脚本（免费账号路径，无需 TestFlight）
 # 用法: YZ_TEAM_ID=你的TeamID ./scripts/run-device.sh
 #
 # 限制提醒：Personal Team 签名 7 天过期，到期后重跑本脚本即可；
@@ -57,6 +57,6 @@ APP_PATH="build/Derived/Build/Products/Debug-iphoneos/yuzhang.app"
 step "安装到设备"
 xcrun devicectl device install app --device "$DEVICE_UDID" "$APP_PATH"
 
-step "完成 ✅ 请在手机上打开语帐"
+step "完成 ✅ 请在手机上打开语账"
 echo "提示：个人团队签名 7 天后过期，重跑本脚本即可续签；首次运行如提示『不受信任的开发者』，"
 echo "在手机 设置 → 通用 → VPN与设备管理 中信任你的开发者证书。"

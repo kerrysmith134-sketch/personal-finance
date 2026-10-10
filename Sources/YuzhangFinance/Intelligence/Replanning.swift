@@ -215,7 +215,7 @@ public enum ReplanningEngine {
             return ReplanningProposal(
                 goal: goal, depth: depth, triggers: triggers, attribution: attribution,
                 plan: nil,
-                needsUserDecision: "「\(goal.name)」需要\(depth.title)：例如延后截止日、降低目标额或调整优先级——这由你决定，语帐只准备选项"
+                needsUserDecision: "「\(goal.name)」需要\(depth.title)：例如延后截止日、降低目标额或调整优先级——这由你决定，语账只准备选项"
             )
         }
     }

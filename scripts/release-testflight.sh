@@ -1,5 +1,5 @@
 #!/bin/zsh
-# 语帐 TestFlight 一键发布脚本
+# 语账 TestFlight 一键发布脚本
 # 用法:
 #   YZ_TEAM_ID=XXXXXXXXXX ./scripts/release-testflight.sh            # 用 Xcode 已登录账号（自动签名）
 #   YZ_TEAM_ID=XXX ASC_KEY_ID=XXX ASC_ISSUER_ID=XXX ASC_KEY_PATH=~/key.p8 ./scripts/release-testflight.sh

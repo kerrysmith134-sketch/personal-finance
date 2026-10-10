@@ -61,7 +61,7 @@ L1 Unit  L2 Property  L3 Golden  L4 Integration  L5 End-to-End
 - `DateResolverTests`（8）：时段表、相对日、上月、显式日期、确定性
 - `GoldenRunnerTests`（2）：**33 条 NL Golden Cases** + 解析确定性
 - `RecordPipelineTests`（8）：端到端 账户线索/默认账户/入账重放/**幂等确认**/**学习覆盖关键词（已记住）**/多币种 FX 快照/分类自动建目/置信度门控
-- `IntelligenceTests`（11）：现金流（转账中性/退款冲减）、**基线按日均折算**、贡献度份额（正贡献归一化）、**Safe-to-Spend 三档**（exact/approximate/insufficient）、预测运行率与**冷启动 nil**、目标 on/off-track、Ask 语帐（归因+计算口径+相关性≠因果声明+诚实不足应答）
+- `IntelligenceTests`（11）：现金流（转账中性/退款冲减）、**基线按日均折算**、贡献度份额（正贡献归一化）、**Safe-to-Spend 三档**（exact/approximate/insufficient）、预测运行率与**冷启动 nil**、目标 on/off-track、Ask 语账（归因+计算口径+相关性≠因果声明+诚实不足应答）
 - `TransactionAgentTests`（6）：高置信不触发云端、**合并策略（LLM 只填空缺，本地字段不被覆盖）**、云端失败回落本地（INV-18）、nil gateway 本地_only、非法字段丢弃、OpenAI 响应解码
 
 **测试期修复的边界 bug**：`DateInterval.contains` 为闭区间导致日槽边界交易双计（已全引擎统一半开区间）；贡献度曾被负贡献类别抵消为空（改为正贡献内归一化）。

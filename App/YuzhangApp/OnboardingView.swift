@@ -46,7 +46,7 @@ struct OnboardingView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 104 * 0.2237, style: .continuous))
                 .shadow(color: .black.opacity(0.15), radius: 14, y: 6)
                 .symbolEffect(.bounce, options: .repeat(2))
-            Text("语帐").font(.largeTitle.bold())
+            Text("语账").font(.largeTitle.bold())
             Text("说一句话，账就记好了")
                 .font(.title3)
                 .foregroundStyle(.secondary)

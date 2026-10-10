@@ -85,7 +85,7 @@ func receiptMiniPath(scale: CGFloat, ox: CGFloat, oy: CGFloat) -> CGPath {
     return path
 }
 
-// MARK: - 3. 问语帐：圆角气泡 + 声波竖柱负空间
+// MARK: - 3. 问语账：圆角气泡 + 声波竖柱负空间
 
 func askPath(scale: CGFloat, ox: CGFloat, oy: CGFloat) -> CGPath {
     let path = CGMutablePath()

@@ -12,7 +12,7 @@ import YuzhangData
 import YuzhangTrust
 import YuzhangProduct
 
-// 语帐 App 壳：组装依赖图（组合根）并承载根视图。
+// 语账 App 壳：组装依赖图（组合根）并承载根视图。
 // 业务逻辑全部在包内；这里只做构造与注入（Product 层经 FinancialAPI 访问内核，INV-04）。
 
 /// 启动性能观测（PRD §13.2 冷启动 <1.5s 的可测点；os.Logger 可被 Instruments 与 log show 读取）。
@@ -151,7 +151,7 @@ final class AppModel {
     func enableWeeklyPushFromOnboarding() async {
         let port = UserNotificationReminderPort()
         let nextSunday20 = Self.nextWeekday(1, hour: 20)
-        if (try? await port.schedule(title: "本周财务摘要：打开语帐看看这周的钱去了哪", at: nextSunday20)) != nil {
+        if (try? await port.schedule(title: "本周财务摘要：打开语账看看这周的钱去了哪", at: nextSunday20)) != nil {
             UserDefaults.standard.set(true, forKey: "yuzhang.weeklyPush.enabled")
             weeklyPushEnabled = true
         }
@@ -794,7 +794,7 @@ final class AppModel {
     }
     /// 目标及其计划（里程碑/预计完成）
     private(set) var goalPlans: [GoalID: FinancialPlan] = [:]
-    /// 已学习的商户→分类映射（「语帐如何理解我」）
+    /// 已学习的商户→分类映射（「语账如何理解我」）
     private(set) var learnedMappings: [(merchant: String, category: String)] = []
     /// 30 天支出预测（ForecastEngine）
     private(set) var forecast: ExpenseForecast?
@@ -1312,7 +1312,7 @@ struct RootView: View {
                 .tabItem { Label { Text("账本") } icon: { BrandTabIcon(kind: .ledger) } }
                 .tag(1)
             askTab
-                .tabItem { Label { Text("问语帐") } icon: { BrandTabIcon(kind: .ask) } }
+                .tabItem { Label { Text("问语账") } icon: { BrandTabIcon(kind: .ask) } }
                 .tag(2)
             MeScreen()
                 .tabItem { Label { Text("我的") } icon: { BrandTabIcon(kind: .me) } }
@@ -1407,7 +1407,7 @@ struct RootView: View {
                 }
                 .padding(.vertical, YZSpacing.large)
             }
-            .navigationTitle("语帐")
+            .navigationTitle("语账")
             .refreshable { await model.refresh() }
             .task { await model.ensureFinancialStateLoaded() }
         }
@@ -1472,10 +1472,10 @@ struct RootView: View {
                 }
                 .padding(.vertical, YZSpacing.large)
             }
-            .navigationTitle("问语帐")
+            .navigationTitle("问语账")
             .safeAreaInset(edge: .bottom) {
                 HStack {
-                    TextField("问语帐：这个月为什么花这么多？", text: $model.askInput)
+                    TextField("问语账：这个月为什么花这么多？", text: $model.askInput)
                         .textFieldStyle(.roundedBorder)
                         .onSubmit { Task { await model.ask() } }
                     Button("问") { Task { await model.ask() } }

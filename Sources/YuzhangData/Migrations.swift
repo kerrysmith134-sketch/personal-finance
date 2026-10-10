@@ -7,7 +7,7 @@ enum Migrations {
     static let latestVersion: Int64 = 7
 
     static let migration001 = """
-    -- 语帐 Ledger 基线（Truth 表族 + 版本表）
+    -- 语账 Ledger 基线（Truth 表族 + 版本表）
     -- 金额恒正（CHECK > 0），方向由 type / economic_effects.effect_direction 承载（INV 真值语义）。
 
     CREATE TABLE accounts (

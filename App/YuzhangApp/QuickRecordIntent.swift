@@ -4,7 +4,7 @@ import YuzhangFinance
 import YuzhangData
 import YuzhangShared
 
-// Siri 快捷指令（原 PRD MVP 项回归）："用语帐记一笔 咖啡 35"。
+// Siri 快捷指令（原 PRD MVP 项回归）："用语账记一笔 咖啡 35"。
 // 走独立组合根（AppServices），与主 App 共享同一 SQLite（WAL 多连接安全）。
 
 final class AppServices: @unchecked Sendable {
