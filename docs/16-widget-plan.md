@@ -46,3 +46,37 @@
 Siri「还能花多少」（已上线）与小组件提供同类价值（零操作获取），
 但 Siri 路径**可自动化测试**（App Intent 的 perform 返回可断言），
 小组件不行。所以在账号阻塞期先交付可验证的那条路，把小组件留给能验证的时候。
+
+---
+
+## 补记（2026-10-10）：共享快照层已完成并接上；小组件本体仍等付费账号
+
+### 本轮做完的（可测、不依赖付费账号）
+1. **发现并修掉一个真实缺口**：`WidgetSnapshot` 的**写入从未被调用**（App 内零引用）——
+   也就是说即便小组件早就存在，也只会永远显示"无数据"。
+   现在 `refresh()` 与 `退后台` 各写一次。
+2. 快照逻辑从 App 壳迁到 **`Sources/YuzhangProduct/WidgetSnapshot.swift`**（可测层），
+   并补了两件小组件最要紧的事：
+   - **过期判定**：`read()` 返回 `.missing / .fresh / .stale(age:)`，
+     保鲜期 6 小时；过期要标注"数据较旧"，**绝不把旧数字当现值显示**。
+     另外"来自未来"的快照（用户改过系统时间）也视为 stale，否则会永远显示为最新。
+   - **向前兼容**：加 `schemaVersion`，缺字段按 1 处理；缺可选字段（如 `budgetAlert`）返回 nil
+     而不是解码失败；结构真的对不上时返回 `.missing`（显示引导态，而不是渲染半截数字）。
+3. 8 项测试覆盖：往返、缺失、过期、边界、未来时间、旧格式解码、损坏数据、写失败返回 false。
+
+### 还没做、且**必须等付费账号**的（不要提前写）
+- **小组件扩展 target**：需要在 Xcode 里新增 `.app-extension`，它会引入自己的 bundle id 与
+  描述文件。当前免费 Personal Team 下的真机安装路径是**可用的**，加扩展有把它弄坏的风险，
+  而扩展拿不到 App Group 就**没有任何数据可显示**（快照在 group 容器里）。
+  所以本轮**刻意不建扩展**：写了也验不了，还可能连带破坏已能用的安装流程。
+- **App Groups 能力 + `group.app.yuzhang.shared`**：免费账号不支持（`App/project.yml` 里
+  entitlements 已注释并写明原因）。
+
+### 有付费账号后的步骤（照做即可）
+1. 在开发者后台创建 App Group `group.app.yuzhang.shared`，给主 App 与小组件都勾上；
+2. 建 widget extension（`WidgetKit` + `SwiftUI`），bundle id 形如 `com.yuzhang.app.widget`；
+3. 小组件里：`import YuzhangProduct`，用 `WidgetSnapshotStore.read()` 的三种状态渲染——
+   `.missing` → 「打开语账开始记账」；`.stale` → 数据下方标注「数据较旧，打开同步」；
+   `.fresh` → 正常展示；`budgetAlert` 有值时优先显示（最有行动价值）；
+4. 取消 `project.yml` 里 entitlements 的注释，重建描述文件；
+5. 真机验证：记账 → 退后台 → 看小组件是否更新；再确认过期标注在 6 小时后出现。

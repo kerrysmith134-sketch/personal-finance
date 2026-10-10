@@ -8,7 +8,8 @@ import UserNotifications
 
 struct OnboardingView: View {
     @Environment(AppModel.self) private var model
-    @State private var page = 0
+    /// QA/截图：yuzhang.debugOnboardingPage=N 直接从第 N 页开始（正常用户从 0 开始）。
+    @State private var page = UserDefaults.standard.object(forKey: "yuzhang.debugOnboardingPage") as? Int ?? 0
 
     var body: some View {
         VStack(spacing: 28) {
@@ -18,16 +19,19 @@ struct OnboardingView: View {
                 welcome
             case 1:
                 howTo
+            case 2:
+                privacyNotice
             default:
                 getStarted
             }
             Spacer()
-            Button(page < 2 ? "继续" : "开始记账") {
-                if page < 2 {
+            Button(page < 3 ? "继续" : "开始记账") {
+                if page < 3 {
                     Haptics.selection()
                     withAnimation { page += 1 }
                 } else {
                     Haptics.success()
+                    model.recordLegalConsent()
                     model.completeOnboarding()
                 }
             }
@@ -63,6 +67,46 @@ struct OnboardingView: View {
             tipRow(icon: "keyboard", title: "或者直接打字", detail: "同样的自然语言")
             tipRow(icon: "hand.draw", title: "右滑确认 左滑删", detail: "金额分类都能改，改一次就记住")
             tipRow(icon: "chart.bar", title: "越用越懂你", detail: "问「这个月为什么花这么多」试试")
+        }
+    }
+
+    /// 「开始之前」：隐私告知。
+    ///
+    /// 我们**不收集任何个人信息**，所以这不是"同意收集"的墙，而是**告知**：
+    /// 数据在哪、什么时候联网、怎么删。放在最后一页（价值主张讲完之后、开始记账之前），
+    /// 既尽到告知义务，也不挡在用户理解产品之前。
+    private var privacyNotice: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text("开始之前").font(.title2.bold())
+            Text(LegalConsent.noticeReason(acceptedVersion: model.acceptedPolicyVersion))
+                .font(.callout)
+                .foregroundStyle(.secondary)
+
+            VStack(alignment: .leading, spacing: 12) {
+                noticeRow(icon: "iphone", text: "账目、小票、设置**只存在这台手机**，我们没有服务器。")
+                noticeRow(icon: "person.crop.circle.badge.xmark", text: "没有账号、没有分析统计、不做跨 App 追踪。")
+                noticeRow(icon: "wifi.slash", text: "只有两种情况会联网：你手动开启云端 AI；或你记录外币时查一次汇率（只发货币对）。")
+                noticeRow(icon: "trash", text: "「我的 → 危险区」可随时一键清空全部数据。")
+            }
+
+            NavigationLink {
+                LegalDocumentScreen(title: "隐私政策", body_: LegalText.privacyPolicy)
+            } label: {
+                Label("查看完整隐私政策", systemImage: "doc.text")
+                    .font(.subheadline)
+            }
+            .frame(minHeight: 44)
+
+            Text("继续即表示你已阅读隐私政策。")
+                .font(YZTypography.meta)
+                .foregroundStyle(.tertiary)
+        }
+    }
+
+    private func noticeRow(icon: String, text: String) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: icon).font(.body).frame(width: 24)
+            Text(.init(text)).font(.subheadline).foregroundStyle(.secondary)
         }
     }
 

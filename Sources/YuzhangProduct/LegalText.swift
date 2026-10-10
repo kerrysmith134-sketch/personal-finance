@@ -101,3 +101,25 @@ public enum LegalText {
     协议更新会在 App 内体现。继续使用即视为接受。
     """
 }
+
+/// 隐私告知的留痕与"是否要再次告知"。
+///
+/// 为什么需要留痕：不是因为我们收集数据（我们不收集任何个人信息），
+/// 而是**政策实质性变更时应当再次告知**——这是对用户的基本尊重，也是合规的常规要求。
+/// 只存版本号，不存任何个人信息。
+public enum LegalConsent {
+    public static let acceptedPolicyVersionKey = "yuzhang.legal.acceptedPolicyVersion"
+
+    /// 是否需要向用户展示（首次启动，或政策版本变了）。
+    public static func needsNotice(acceptedVersion: String?, currentVersion: String = LegalText.privacyPolicyVersion) -> Bool {
+        acceptedVersion != currentVersion
+    }
+
+    /// 文案：区分"第一次"与"政策更新"，用户才知道为什么又弹出来。
+    public static func noticeReason(acceptedVersion: String?) -> String {
+        if let acceptedVersion, !acceptedVersion.isEmpty {
+            return "隐私政策已更新（\(acceptedVersion) → \(LegalText.privacyPolicyVersion)），请再花一分钟看一下变更。"
+        }
+        return "开始之前，花一分钟说明白我们怎么对待你的数据。"
+    }
+}

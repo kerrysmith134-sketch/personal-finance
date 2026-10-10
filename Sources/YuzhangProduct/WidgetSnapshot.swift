@@ -1,0 +1,135 @@
+import Foundation
+import YuzhangShared
+
+// 小组件共享快照：App 把「可放心使用」写到 App Group 容器，小组件只读这一份 JSON。
+//
+// 为什么只共享快照、不共享数据库：
+//   1) 小组件的读时限极短，开 SQLite + 重放账本会超时；快照是 O(1)；
+//   2) 账本本体不出 App 沙盒（隐私承诺的最小暴露面）；
+//   3) 快照写失败不影响主链路（小组件显示上次的值或引导态）。
+//
+// 放在 Product（可测层）而不是 App 壳里的原因：这份数据的**过期判定与向前兼容**
+// 是纯逻辑，必须能被测试覆盖——小组件最忌讳的是"显示一个早就过期的数字，
+// 用户以为那就是现在的余额"。
+
+public struct WidgetSnapshot: Codable, Sendable, Equatable {
+    /// 快照结构版本：**加字段时必须递增**，并保证旧版本仍能解码（见 decode）。
+    public static let currentSchemaVersion = 1
+
+    public let schemaVersion: Int
+    public let safeToSpendText: String
+    public let monthSpentText: String
+    public let monthProgressPercent: Int
+    public let healthText: String
+    public let updatedAt: Date
+    /// 预算偏快/超支的一句话（无则 nil）——小组件上最有行动价值的信息
+    public let budgetAlert: String?
+
+    public static let fileName = "widget-snapshot.json"
+
+    public init(
+        safeToSpendText: String, monthSpentText: String, monthProgressPercent: Int,
+        healthText: String, updatedAt: Date, budgetAlert: String?,
+        schemaVersion: Int = WidgetSnapshot.currentSchemaVersion
+    ) {
+        self.schemaVersion = schemaVersion
+        self.safeToSpendText = safeToSpendText
+        self.monthSpentText = monthSpentText
+        self.monthProgressPercent = monthProgressPercent
+        self.healthText = healthText
+        self.updatedAt = updatedAt
+        self.budgetAlert = budgetAlert
+    }
+
+    /// **向前兼容**：缺 `schemaVersion` 的旧快照按 1 处理；
+    /// 其余字段缺失则解码失败（宁可显示引导态，也不显示半截数字）。
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try container.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1
+        safeToSpendText = try container.decode(String.self, forKey: .safeToSpendText)
+        monthSpentText = try container.decode(String.self, forKey: .monthSpentText)
+        monthProgressPercent = try container.decode(Int.self, forKey: .monthProgressPercent)
+        healthText = try container.decode(String.self, forKey: .healthText)
+        updatedAt = try container.decode(Date.self, forKey: .updatedAt)
+        budgetAlert = try container.decodeIfPresent(String.self, forKey: .budgetAlert)
+    }
+}
+
+/// 小组件读到的结果——把"有没有数据、是不是过期"变成**显式状态**，
+/// 让界面能如实表达，而不是把过期数字当现值显示。
+public enum WidgetSnapshotReadResult: Sendable, Equatable {
+    case missing                                  // 从未写过（或容器不可用）
+    case fresh(WidgetSnapshot)                    // 可用
+    case stale(WidgetSnapshot, age: TimeInterval) // 过了保鲜期，应标注"数据较旧"
+
+    public var snapshot: WidgetSnapshot? {
+        switch self {
+        case .missing: return nil
+        case .fresh(let s), .stale(let s, _): return s
+        }
+    }
+
+    public var needsRefreshHint: Bool {
+        switch self {
+        case .missing: return true
+        case .stale: return true
+        case .fresh: return false
+        }
+    }
+}
+
+public enum WidgetSnapshotStore {
+    public static let appGroup = "group.app.yuzhang.shared"
+    /// 保鲜期：超过就标注"数据较旧"。
+    /// 6 小时的理由：小组件展示的是"本月可放心花"，半天前的值与现在的差别通常不足以误导；
+    /// 再旧就该提示用户打开 App 同步。
+    public static let freshnessWindow: TimeInterval = 6 * 3_600
+
+    public static var containerURL: URL? {
+        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroup)
+    }
+
+    public static var fileURL: URL? {
+        containerURL?.appending(path: WidgetSnapshot.fileName)
+    }
+
+    /// App 侧：刷新/退后台时写快照。
+    /// App Group 不可用时（未配置签名、或未在开发者后台创建该 Group）跳过并留日志——
+    /// 小组件显示引导态，问题在日志里可见，而不是"悄悄没有数据"。
+    @discardableResult
+    public static func write(_ snapshot: WidgetSnapshot, to directory: URL? = nil) -> Bool {
+        guard let url = directory.map({ $0.appending(path: WidgetSnapshot.fileName) }) ?? fileURL else {
+            YuzhangLog.info("App Group 容器不可用（\(appGroup)）——小组件快照未写入")
+            return false
+        }
+        do {
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .iso8601
+            try encoder.encode(snapshot).write(to: url, options: .atomic)
+            return true
+        } catch {
+            // 增强能力，失败不影响记账主链路——但要可诊断（别静默成谜）
+            YuzhangLog.info("小组件快照写入失败：\(error)")
+            return false
+        }
+    }
+
+    /// 小组件侧：读快照并判定新鲜度。
+    public static func read(
+        now: Date = Date(),
+        from directory: URL? = nil,
+        freshnessWindow: TimeInterval = WidgetSnapshotStore.freshnessWindow
+    ) -> WidgetSnapshotReadResult {
+        let url = directory.map { $0.appending(path: WidgetSnapshot.fileName) } ?? fileURL
+        guard let url, let data = try? Data(contentsOf: url) else { return .missing }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        guard let snapshot = try? decoder.decode(WidgetSnapshot.self, from: data) else {
+            // 解不出来就当没有（宁可引导用户打开 App，也不显示半截数据）
+            return .missing
+        }
+        let age = now.timeIntervalSince(snapshot.updatedAt)
+        // 时间倒流（用户改过系统时间）也算"旧"，否则会永远显示为最新
+        return age <= freshnessWindow && age >= 0 ? .fresh(snapshot) : .stale(snapshot, age: age)
+    }
+}

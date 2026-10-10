@@ -177,6 +177,23 @@ final class AppModel {
     var evidenceTitle: String?
 
     @MainActor
+    /// 已接受的隐私政策版本（只存版本号，不存任何个人信息）。
+    var acceptedPolicyVersion: String? {
+        UserDefaults.standard.string(forKey: LegalConsent.acceptedPolicyVersionKey)
+    }
+
+    /// 记住用户已阅读当前版本的政策（政策更新后会再次告知）。
+    func recordLegalConsent() {
+        UserDefaults.standard.set(LegalText.privacyPolicyVersion, forKey: LegalConsent.acceptedPolicyVersionKey)
+    }
+
+    /// 政策有实质性变更时，回到 App 也再告知一次。
+    nonisolated var needsPrivacyNotice: Bool {
+        LegalConsent.needsNotice(
+            acceptedVersion: UserDefaults.standard.string(forKey: LegalConsent.acceptedPolicyVersionKey)
+        )
+    }
+
     func completeOnboarding() {
         UserDefaults.standard.set(true, forKey: "yuzhang.onboarding.done")
         onboardingDone = true
@@ -690,6 +707,9 @@ final class AppModel {
         ledgerVersion = version
         await buildIntelligenceSnapshot()
         homeState = makeHomeState(version: version)
+        // 小组件共享快照：**每次刷新后写一次**（此前这份写入从未被调用过，
+        // 于是即使小组件存在也只会显示"无数据"）。失败不影响主链路。
+        writeWidgetSnapshot()
         if eventsLoaded { sheet = balanceSheet() }   // 已加载过事件表时同步刷新资产负债表
         await maybeNotifyPrimaryInsight()
     }
@@ -1364,7 +1384,46 @@ final class AppModel {
     @MainActor
     func persistOnBackground() async {
         guard let store else { return }
+        // 退后台是写快照的最佳时机（用户刚记完账就切走的情况最常见）
+        writeWidgetSnapshot()
         await store.checkpoint()
+    }
+
+    /// 把当前"可放心使用"等摘要写给小组件。
+    /// 只写展示文本，不写账本本体——这是隐私承诺下的最小暴露面。
+    @MainActor
+    func writeWidgetSnapshot() {
+        guard let state = homeState else { return }
+        let safeText: String
+        switch state.safeToSpend {
+        case .exact(let minor), .approximate(let minor):
+            safeText = YZMoney.format(minor: minor, approximate: true)
+        case .unavailable:
+            safeText = "—"
+        }
+        // 预算预警：超支优先于偏快（小组件上最有行动价值的一句话）
+        let alert: String? = {
+            if let over = budgetStatuses.first(where: { $0.pace == .over }) {
+                return "「\(over.categoryName)」已超预算"
+            }
+            if let watch = budgetStatuses.first(where: { $0.pace == .watch }) {
+                return "「\(watch.categoryName)」花得偏快"
+            }
+            return nil
+        }()
+        // 月内进度按日历算（此前写成恒 0 的占位，等于没写）
+        let day = appCalendar.component(.day, from: clock.now())
+        let daysInMonth = appCalendar.range(of: .day, in: .month, for: clock.now())?.count ?? 30
+        let progress = Int((Double(day) / Double(daysInMonth) * 100).rounded())
+        let snapshot = WidgetSnapshot(
+            safeToSpendText: safeText,
+            monthSpentText: YZMoney.format(minor: state.monthSpentMinor),
+            monthProgressPercent: progress,
+            healthText: sheet == nil ? "数据不足" : "净值 " + YZMoney.format(minor: sheet!.netWorthMinor),
+            updatedAt: clock.now(),
+            budgetAlert: alert
+        )
+        WidgetSnapshotStore.write(snapshot)
     }
 
     /// 存储占用（诊断/隐私页可展示）。
@@ -2224,7 +2283,7 @@ struct RootView: View {
                         }
                         .disabled(modelRef.isScanningReceipt)
                         .accessibilityLabel("识别小票记账")
-                        .popoverTip(ScanReceiptTip())
+                        .tipIfEnabled(model.onboardingDone, ScanReceiptTip())
                         // 选中图片后自动识别（task(id:) 语义比 onChange 更贴切：一次选择 = 一次处理）
                         .task(id: receiptPickerItem) {
                             guard let item = receiptPickerItem else { return }
@@ -2234,7 +2293,7 @@ struct RootView: View {
                             receiptPickerItem = nil
                         }
                     }
-                    .popoverTip(VoiceRecordTip())
+                    .tipIfEnabled(model.onboardingDone, VoiceRecordTip())
 
                     // 票据识别的依据 + 识别原文（可展开自查：识别不准时用户能立刻看出读到了什么）
                     if let note = model.receiptScanNote {
@@ -3425,4 +3484,20 @@ extension DateFormatter {
         return f
     }()
     static func shortString(_ date: Date) -> String { short.string(from: date) }
+}
+
+/// 只在启用时挂载 TipKit 提示。
+///
+/// 为什么需要：引导页是盖在首页之上的 sheet，而提示气泡锚定在**下层的首页视图**上——
+/// 结果引导还没结束，气泡就从下层穿透上来（截图里抓到的真实问题）。
+/// 引导期间不该有任何引导气泡。
+extension View {
+    @ViewBuilder
+    func tipIfEnabled<T: Tip>(_ enabled: Bool, _ tip: T) -> some View {
+        if enabled {
+            self.popoverTip(tip)
+        } else {
+            self
+        }
+    }
 }
