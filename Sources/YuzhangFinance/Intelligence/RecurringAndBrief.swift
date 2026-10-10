@@ -167,7 +167,7 @@ public enum BriefEngine {
                 candidates.append(BriefItem(
                     tier: .primary, category: .spending,
                     headline: "支出比平时高 \(String(format: "%.0f", comparison.deltaPercent))%",
-                    detail: "折算后比基线多 ¥\(minor(comparison.deltaMinor))，\(top)。"
+                    detail: "折算后比基线多 \(money(comparison.deltaMinor))，\(top)。"
                 ))
             }
             // 预测：仅当已存在超速信号时提示（值得知道，不需要每次都报预测）
@@ -178,8 +178,8 @@ public enum BriefEngine {
                ) {
                 candidates.append(BriefItem(
                     tier: .secondary, category: .forecast,
-                    headline: "按当前速度，未来 30 天预计支出约 ¥\(minor(forecast.p50Minor))",
-                    detail: "区间 ¥\(minor(forecast.p10Minor)) ~ ¥\(minor(forecast.p90Minor))。"
+                    headline: "按当前速度，未来 30 天预计支出约 \(money(forecast.p50Minor))",
+                    detail: "区间 \(money(forecast.p10Minor)) ~ \(money(forecast.p90Minor))。"
                 ))
             }
         }
@@ -192,7 +192,7 @@ public enum BriefEngine {
                 candidates.append(BriefItem(
                     tier: .primary, category: .goal,
                     headline: "「\(goal.name)」目标进度落后",
-                    detail: "已存 ¥\(minor(progress.savedMinor)) / ¥\(minor(progress.goal.targetMinor))，按当前速度需要每月 ¥\(minor(progress.projectedNetPaceMonthlyMinor ?? 0))，达标还差一些。"
+                    detail: "已存 \(money(progress.savedMinor)) / \(money(progress.goal.targetMinor))，按当前速度需要每月 \(money(progress.projectedNetPaceMonthlyMinor ?? 0))，达标还差一些。"
                 ))
             case .atRisk:
                 candidates.append(BriefItem(
@@ -204,7 +204,7 @@ public enum BriefEngine {
                 candidates.append(BriefItem(
                     tier: .secondary, category: .goal,
                     headline: "🎉「\(goal.name)」目标达成",
-                    detail: "存满 ¥\(minor(progress.goal.targetMinor))。"
+                    detail: "存满 \(money(progress.goal.targetMinor))。"
                 ))
             default:
                 break
@@ -220,7 +220,7 @@ public enum BriefEngine {
             if daysToNext >= 0 && daysToNext <= policy.upcomingDays {
                 candidates.append(BriefItem(
                     tier: .secondary, category: .subscription,
-                    headline: "订阅「\(daysToNext == 0 ? "今天" : "\(daysToNext) 天后")」可能扣费约 ¥\(minor(series.medianAmountMinor))",
+                    headline: "订阅「\(daysToNext == 0 ? "今天" : "\(daysToNext) 天后")」可能扣费约 \(money(series.medianAmountMinor))",
                     detail: "该商户近 \(series.occurrences) 笔金额相近、间隔约 \(series.intervalDays) 天。"
                 ))
             }
@@ -232,6 +232,4 @@ public enum BriefEngine {
         return Brief(items: primaries + secondaries, calculations: calculations)
     }
 
-    /// 金额展示统一走 Shared 的 MoneyText（唯一实现）
-    static func minor(_ v: Int64) -> String { MoneyText.format(minor: v) }
 }

@@ -974,8 +974,19 @@ struct MeScreen: View {
                 }
 
                 Section(header: Label("数据与换机", systemImage: "square.and.arrow.up.on.square")) {
-                    Button { showExportShare = true } label: { itemRow("导出 CSV", icon: "tablecells", tint: .teal) }
-                    Button { Task { await model.exportBackup() } } label: { itemRow("导出 JSON 备份", icon: "shippingbox.fill", tint: .indigo) }
+                    // 两个按钮都要**先产出文件再弹面板**：
+                    // 此前「导出 CSV」只开 sheet 不生成内容（sheet 里是空的），
+                    // 「导出 JSON 备份」写完不提示——都属于"点了没反应"。
+                    Button {
+                        model.exportCSV()
+                        if model.exportFileURL != nil { showExportShare = true }
+                    } label: { itemRow("导出 CSV", icon: "tablecells", tint: .teal) }
+                    Button {
+                        Task {
+                            await model.exportBackup()
+                            if model.exportFileURL != nil { showExportShare = true }
+                        }
+                    } label: { itemRow("导出 JSON 备份", icon: "shippingbox.fill", tint: .indigo) }
                     Button { showBackupImporter = true } label: { itemRow("从 JSON 备份恢复", icon: "arrow.counterclockwise.circle.fill", tint: .green) }
                     Button { showBillImporter = true } label: { itemRow("导入支付宝/微信账单", icon: "arrow.down.doc.fill", tint: .orange) }
                     Text("换手机或重装前先导出备份；在新设备上选择「从 JSON 备份恢复」即可迁移。恢复只补齐缺失记录，不覆盖已有数据。")
@@ -1164,9 +1175,9 @@ struct MeScreen: View {
             } message: {
                 Text("这笔钱永远不会被建议花掉")
             }
-            .sheet(isPresented: $showExportShare) {
-                if let csv = model.csvExport {
-                    ShareSheet(items: [csv])
+            .sheet(isPresented: $showExportShare, onDismiss: { model.exportFileURL = nil }) {
+                if let url = model.exportFileURL {
+                    ShareSheet(items: [url])
                 }
             }
             .fileImporter(isPresented: $showBillImporter, allowedContentTypes: [.data]) { result in
@@ -1801,6 +1812,9 @@ struct AllTransactionsScreen: View {
     @State private var groups: [TransactionDayGroup] = []
     @State private var expenseTotalMinor: Int64 = 0
     @State private var matchCount = 0
+    /// 从哪一行点进了明细。编辑一笔会让账本版本变化、列表整体重建——
+    /// 没有这个锚点，用户改完一笔就被扔回列表顶部，在长历史里等于"又要重新翻一遍"。
+    @State private var openedFromID: YuzhangDomain.TransactionID?
 
     private struct ComputeKey: Equatable {
         let query: String
@@ -1813,6 +1827,22 @@ struct AllTransactionsScreen: View {
     }
 
     var body: some View {
+        ScrollViewReader { proxy in
+            transactionList
+                .task(id: computeKey) {
+                    await recompute()
+                    // 重建后回到刚才那一行（若它还在列表里；被删了就什么都不做）。
+                    guard let target = openedFromID else { return }
+                    openedFromID = nil
+                    guard groups.contains(where: { $0.transactions.contains { $0.id == target } }) else { return }
+                    // 让 SwiftUI 先把新内容布局出来，再定位。
+                    try? await Task.sleep(for: .milliseconds(60))
+                    proxy.scrollTo(target, anchor: .center)
+                }
+        }
+    }
+
+    private var transactionList: some View {
         List {
             Section {
                 HStack {
@@ -1829,6 +1859,7 @@ struct AllTransactionsScreen: View {
                 Section(Self.dayTitle(group.day)) {
                     ForEach(group.transactions, id: \.id) { tx in
                         Button {
+                            openedFromID = tx.id
                             model.detailTransaction = tx
                         } label: {
                             HStack(spacing: 12) {
@@ -1865,9 +1896,13 @@ struct AllTransactionsScreen: View {
                             .frame(minHeight: 44)
                         }
                         .buttonStyle(.plain)
+                        .id(tx.id)
                         // 左滑直达编辑：改错一笔不该先"点进详情再找按钮"
                         .swipeActions(edge: .trailing) {
-                            Button { model.detailTransaction = tx } label: {
+                            Button {
+                                openedFromID = tx.id
+                                model.detailTransaction = tx
+                            } label: {
                                 Label("编辑", systemImage: "pencil")
                             }
                             .tint(.accentColor)
@@ -1885,7 +1920,6 @@ struct AllTransactionsScreen: View {
             }
         }
         .navigationTitle("全部交易")
-        .task(id: computeKey) { await recompute() }
         .overlay {
             if model.transactions.isEmpty {
                 ContentUnavailableView("还没有账目", systemImage: "tray", description: Text("回首页说一句「咖啡 35」"))
@@ -1903,7 +1937,10 @@ struct AllTransactionsScreen: View {
         )
         matchCount = matched.count
         expenseTotalMinor = TransactionListBuilder.expenseTotal(matched)
-        groups = TransactionListBuilder.groups(matched)
+        let next = TransactionListBuilder.groups(matched)
+        // 内容没变就别换数组：换掉就是给 List 换身份，滚动位置会莫名其妙回到顶部
+        // （后台快照/刷新也会 bump 账本版本，用户什么都没做却被弹回顶部）。
+        if next != groups { groups = next }
     }
 
     static func label(for tx: YuzhangDomain.Transaction, model: AppModel) -> String {

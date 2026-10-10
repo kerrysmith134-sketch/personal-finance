@@ -151,4 +151,70 @@ final class SourceHygieneTests: XCTestCase {
         XCTAssertTrue(offenders.isEmpty,
                       "transactions 的插入语句出现多份实现（加字段时极易漏改一处）：\n" + offenders.joined(separator: "\n"))
     }
+
+    /// 金额嵌进文案时不能再手写 ¥：`money(...)` 自带货币符号。
+    /// 缺陷来源：屏幕上真的出现了「本月已支出 ¥¥169.10」——28 处调用点都这么写。
+    func testNoDoubleCurrencySymbolInInterpolations() throws {
+        var offenders: [String] = []
+        for file in swiftFiles(under: "Sources") + swiftFiles(under: "App") {
+            let relative = file.path.replacingOccurrences(of: repositoryRoot.path + "/", with: "")
+            let text = try String(contentsOf: file, encoding: String.Encoding.utf8)
+            for (index, line) in text.components(separatedBy: .newlines).enumerated() {
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.hasPrefix("//") { continue }
+                // ¥\(money( → 双符号；¥\(MoneyText. / ¥\(YZMoney. 同理。
+                for symbolBearing in ["\\(money(", "\\(MoneyText.", "\\(YZMoney."] where line.contains("¥" + symbolBearing) {
+                    offenders.append("\(relative):\(index + 1)  \(trimmed)")
+                }
+            }
+        }
+        XCTAssertTrue(offenders.isEmpty,
+                      "又给自带货币符号的金额加了一次 ¥（会出现 ¥¥）：\n" + offenders.joined(separator: "\n"))
+    }
+
+    /// 带符号的金额 helper 只能有一份（`money(_:)`，在 Intelligence/AnswerMoney.swift）。
+    func testMoneyHelperIsDefinedOnce() throws {
+        var definitions: [String] = []
+        for file in swiftFiles(under: "Sources/YuzhangFinance") {
+            let relative = file.path.replacingOccurrences(of: repositoryRoot.path + "/", with: "")
+            let text = try String(contentsOf: file, encoding: String.Encoding.utf8)
+            for (index, line) in text.components(separatedBy: .newlines).enumerated() {
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.hasPrefix("//") { continue }
+                // 只认返回 String 的（排除 BillImportAdapters 里 String→Int64? 的解析器）。
+                let declares = trimmed.hasPrefix("func money(")
+                    || trimmed.hasPrefix("static func money(")
+                    || trimmed.hasPrefix("private func money(")
+                if declares, trimmed.contains("-> String") {
+                    definitions.append("\(relative):\(index + 1)")
+                }
+            }
+        }
+        XCTAssertEqual(definitions.count, 1,
+                       "带 ¥ 的金额 helper 应该只有一份（AnswerMoney.swift）：\(definitions)")
+    }
+
+    /// 币种代码不能自己拼进金额串：会写出「CNY 88.00」而界面别处写「¥88」。
+    /// 币种呈现只有 `MoneyText.format(minor:currencyCode:)` 一处（含 Domain 的 debug description）。
+    func testCurrencyCodeIsNotInterpolatedIntoMoneyStrings() throws {
+        let allowed: Set<String> = [
+            "Sources/YuzhangShared/YuzhangShared.swift",   // MoneyText 唯一定义
+            "Sources/YuzhangDomain/Money.swift",          // CustomStringConvertible（调试用）
+        ]
+        var offenders: [String] = []
+        for file in swiftFiles(under: "Sources") + swiftFiles(under: "App") {
+            let relative = file.path.replacingOccurrences(of: repositoryRoot.path + "/", with: "")
+            if allowed.contains(relative) { continue }
+            let text = try String(contentsOf: file, encoding: String.Encoding.utf8)
+            for (index, line) in text.components(separatedBy: .newlines).enumerated() {
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.hasPrefix("//") { continue }
+                if line.contains("\\(currency.rawValue)") || line.contains("\\(currency)") {
+                    offenders.append("\(relative):\(index + 1)  \(trimmed)")
+                }
+            }
+        }
+        XCTAssertTrue(offenders.isEmpty,
+                      "币种代码被自己拼进了金额串，请改用 MoneyText.format(minor:currencyCode:)：\n" + offenders.joined(separator: "\n"))
+    }
 }

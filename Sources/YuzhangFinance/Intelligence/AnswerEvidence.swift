@@ -1,5 +1,6 @@
 import Foundation
 import YuzhangDomain
+import YuzhangShared
 import YuzhangTrust
 
 // Grounded Answer：把确定性引擎的答案接上 Trust Plane。
@@ -96,13 +97,9 @@ public enum AnswerGrounding {
         )
     }
 
+    /// 金额呈现只有一处实现（`MoneyText`）：此前这里又写了一份 NumberFormatter，
+    /// 于是证据链上写的是「CNY 88.00」，而卡片标题写的是「¥88」——同一笔钱两种写法。
     static func formatMinor(_ minor: Int64, _ currency: CurrencyCode) -> String {
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .decimal
-        formatter.minimumFractionDigits = 2
-        formatter.maximumFractionDigits = 2
-        formatter.groupingSeparator = ","
-        let amount = formatter.string(from: NSNumber(value: Double(minor) / 100)) ?? "\(minor)"
-        return "\(currency.rawValue) \(amount)"
+        MoneyText.format(minor: minor, currencyCode: currency.rawValue)
     }
 }

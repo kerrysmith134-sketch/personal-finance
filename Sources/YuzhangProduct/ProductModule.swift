@@ -125,3 +125,43 @@ public enum SecretMigration {
         return true
     }
 }
+
+// MARK: - 导出文件名（可测，且必须能一眼看出是什么、什么时候导的）
+
+public enum ExportKind: String, Sendable {
+    case transactionsCSV = "账目"
+    case fullBackup = "完整备份"
+
+    public var fileExtension: String {
+        switch self {
+        case .transactionsCSV: return "csv"
+        case .fullBackup: return "json"
+        }
+    }
+}
+
+public enum ExportNaming {
+    /// `语账-账目-2026-10-10.csv`：带日期是为了**多份导出能共存**，
+    /// 也为了用户日后在「文件」里一眼认出来（此前是固定名 yuzhang-backup.json，导出两次互相覆盖）。
+    public static func fileName(kind: ExportKind, date: Date, calendar: Calendar = .current) -> String {
+        let components = calendar.dateComponents([.year, .month, .day], from: date)
+        let year = components.year ?? 0
+        let month = components.month ?? 0
+        let day = components.day ?? 0
+        return String(format: "语账-%@-%04d-%02d-%02d.%@", kind.rawValue, year, month, day, kind.fileExtension)
+    }
+
+    /// 写入导出文件，返回**文件 URL**（分享文件而不是分享字符串：
+    /// 字符串在分享面板里只能复制文本，存不成 .csv，也打不开 Numbers/Excel）。
+    public static func write(
+        _ contents: Data,
+        kind: ExportKind,
+        date: Date = Date(),
+        directory: URL? = nil
+    ) throws -> URL {
+        let base = directory ?? FileManager.default.temporaryDirectory
+        let url = base.appending(path: fileName(kind: kind, date: date))
+        try contents.write(to: url, options: .atomic)
+        return url
+    }
+}

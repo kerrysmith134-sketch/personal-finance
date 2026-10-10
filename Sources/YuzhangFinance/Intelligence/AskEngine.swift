@@ -205,7 +205,7 @@ public enum AskEngine {
         }
         return FinancialAnswer(
             intent: .safeToSpend,
-            headline: "本月还能放心花约 ¥\(minor(value))。",
+            headline: "本月还能放心花约 \(money(value))。",
             keyMetrics: [AskMetric(label: "本月还能放心花", valueMinor: value, currency: context.currency)],
             evidence: ["与首页「可放心使用」卡上的数字一致（同一处计算，不重复算）"],
             calculations: ["用你设置的最低现金底线，从可用现金里扣掉月底前的预估支出"],
@@ -259,7 +259,7 @@ public enum AskEngine {
         case .howMuchIncome:
             return FinancialAnswer(
                 intent: intent,
-                headline: "本月收入 ¥\(minor(flow.incomeMinor))。",
+                headline: "本月收入 \(money(flow.incomeMinor))。",
                 keyMetrics: [AskMetric(label: "本月收入", valueMinor: flow.incomeMinor, currency: context.currency)],
                 evidence: ["区间：\(monthStart) 起"],
                 calculations: ["统计本月所有收入", "转账不算收入；退款只冲减支出、不算收入"],
@@ -271,7 +271,7 @@ public enum AskEngine {
         case .netFlow:
             return FinancialAnswer(
                 intent: intent,
-                headline: "本月结余 ¥\(minor(flow.netMinor))（收入 ¥\(minor(flow.incomeMinor)) − 支出 ¥\(minor(flow.expenseMinor))）。",
+                headline: "本月结余 \(money(flow.netMinor))（收入 \(money(flow.incomeMinor)) − 支出 \(money(flow.expenseMinor))）。",
                 keyMetrics: [
                     AskMetric(label: "结余", valueMinor: flow.netMinor, currency: context.currency),
                     AskMetric(label: "收入", valueMinor: flow.incomeMinor, currency: context.currency),
@@ -286,10 +286,10 @@ public enum AskEngine {
                 transactions: context.transactions, categories: context.categories,
                 period: period, currency: context.currency
             )
-            let top = slices.prefix(3).map { "\($0.categoryName) ¥\(minor($0.totalMinor))" }
+            let top = slices.prefix(3).map { "\($0.categoryName) \(money($0.totalMinor))" }
             return FinancialAnswer(
                 intent: intent,
-                headline: "本月已支出 ¥\(minor(flow.expenseMinor))" + (top.isEmpty ? "。" : "，主要在：" + top.joined(separator: "、") + "。"),
+                headline: "本月已支出 \(money(flow.expenseMinor))" + (top.isEmpty ? "。" : "，主要在：" + top.joined(separator: "、") + "。"),
                 keyMetrics: [AskMetric(label: "本月支出", valueMinor: flow.expenseMinor, currency: context.currency)],
                 evidence: top.map { "分类：\($0)" },
                 calculations: ["按分类汇总本月支出，退款会冲减对应分类"],
@@ -351,10 +351,10 @@ public enum AskEngine {
                 AskMetric(label: "过去三月平均（折算）", valueMinor: comparison.baselineMinor, currency: context.currency),
                 AskMetric(label: "折算差值", valueMinor: comparison.deltaMinor, currency: context.currency),
             ],
-            evidence: contributions.map { "\($0.categoryName)：+¥\(minor($0.deltaMinor))，贡献 \(String(format: "%.0f", $0.sharePercent))%" },
+            evidence: contributions.map { "\($0.categoryName)：+\(money($0.deltaMinor))，贡献 \(String(format: "%.0f", $0.sharePercent))%" },
             calculations: [
-                "当前区间 \(comparison.currentDays) 天 × 支出 ¥\(minor(comparison.currentMinor))",
-                "基线区间 \(comparison.baselineDays) 天 × 支出 ¥\(minor(comparison.baselineMinor))",
+                "当前区间 \(comparison.currentDays) 天 × 支出 \(money(comparison.currentMinor))",
+                "基线区间 \(comparison.baselineDays) 天 × 支出 \(money(comparison.baselineMinor))",
                 "过去 3 个月的日均支出作为基线，再按本月实际天数折算后对比（避免拿不完整的月份与整月直接相减）",
             ],
             caveats: ["这是相关性归因（哪类支出贡献了增量），不构成因果判断"]
@@ -369,6 +369,4 @@ public enum AskEngine {
         )
     }
 
-    /// 金额展示统一走 Shared 的 MoneyText（唯一实现）
-    static func minor(_ v: Int64) -> String { MoneyText.format(minor: v) }
 }

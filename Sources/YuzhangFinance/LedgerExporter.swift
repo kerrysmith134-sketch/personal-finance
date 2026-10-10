@@ -16,11 +16,7 @@ public enum LedgerExporter {
         // 列要与"用户能把数据带走"的预期对齐：**转账的对方账户**（否则转账导出后不知道转给谁）、
         // **原始输入**（否则无法追溯这句账是怎么来的）、小票图片文件名。
         // 新字段只在 CSV 里有意义（JSON 备份是完整对象，天然带着）。
-        var rows: [[String]] = [[
-            "id", "type", "amount", "currency", "occurred_at",
-            "merchant", "category", "note", "source", "financial_status", "workflow_status",
-            "account", "destination_account", "raw_input", "receipt_path",
-        ]]
+        var rows: [[String]] = [LedgerExporterCSVHeader.columns]
         for t in transactions.sorted(by: { $0.occurredAt < $1.occurredAt }) {
             rows.append([
                 t.id.rawValue.uuidString,
@@ -99,4 +95,18 @@ enum ISO8601Format {
         fractional.timeZone = TimeZone(identifier: "UTC")!
         return fractional.date(from: string)
     }
+}
+
+/// CSV 列（**唯一一份**定义）：表头与每行字段的顺序都由它决定，测试也读它。
+/// 列口径要能兑现"用户能把数据带走"：转账对方账户、原始输入、小票图缺一不可。
+public enum LedgerExporterCSVHeader {
+    public static var columns: [String] {
+        [
+            "id", "type", "amount", "currency", "occurred_at",
+            "merchant", "category", "note", "source", "financial_status", "workflow_status",
+            "account", "destination_account", "raw_input", "receipt_path",
+        ]
+    }
+
+    public static var value: String { columns.joined(separator: ",") }
 }

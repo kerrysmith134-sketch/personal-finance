@@ -74,6 +74,18 @@ public enum MoneyText {
         format(minor: Int64((yuan * 100).rounded()), approximate: approximate)
     }
 
+    /// 带币种的金额：本位币（CNY）用 ¥（与全 App 一致），其他币种用三位 ISO 代码前缀
+    /// （"USD 12.34"）——多币种下符号更容易认错，代码不会。
+    /// 参数收 `code: String` 而不是 `CurrencyCode`：Shared 不依赖 Domain（依赖方向不能倒过来）。
+    public static func format(minor: Int64, currencyCode: String) -> String {
+        let code = currencyCode.uppercased()
+        // 空码视为本位币（旧数据可能没有币种），不要渲染成 " 12.34"。
+        if code.isEmpty || code == "CNY" { return format(minor: minor) }
+        let sign = minor < 0 ? "-" : ""
+        let magnitude = format(minor: minor < 0 ? -minor : minor)
+        return sign + code + " " + magnitude.dropFirst()   // 去掉 ¥，换成币种代码
+    }
+
     /// 千分位（**手写，不用 NumberFormatter**）。
     ///
     /// 为什么：NumberFormatter 每次实例化都很贵，而金额格式化在列表/搜索里是**每笔都要调用**的。

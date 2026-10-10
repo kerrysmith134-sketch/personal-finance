@@ -59,4 +59,28 @@ final class ExporterTests: XCTestCase {
         XCTAssertEqual(backup.transactions.first?.amount.minorUnits, 2_500)
         XCTAssertEqual(backup.events.first?.effects.first?.direction, .decrease)
     }
+
+    /// 表头必须是**唯一一份**定义，且与每行字段数一致（列错位是导出的经典事故：
+    /// 用户拿去表格打开，金额跑到备注列）。同时必须带齐"能追溯"的列。
+    func testHeaderMatchesRowWidthAndCarriesTraceabilityColumns() {
+        let tx = Transaction(
+            accountID: AccountID(),
+            type: .expense,
+            amount: Money(unchecked: 1_234, currency: cny),
+            occurredAt: Date(timeIntervalSince1970: 1_760_000_000),
+            source: .manual
+        )
+        let csv = LedgerExporter.csv(transactions: [tx])
+        let lines = csv.split(separator: "\n").map(String.init)
+        let header = lines[0].split(separator: ",", omittingEmptySubsequences: false).count
+        XCTAssertEqual(header, LedgerExporterCSVHeader.columns.count)
+        XCTAssertEqual(lines[1].split(separator: ",", omittingEmptySubsequences: false).count, header,
+                       "数据行列数与表头不一致，导出会错位")
+        for column in LedgerExporterCSVHeader.columns {
+            XCTAssertTrue(LedgerExporterCSVHeader.value.contains(column))
+        }
+        for column in ["account", "destination_account", "raw_input", "receipt_path"] {
+            XCTAssertTrue(LedgerExporterCSVHeader.columns.contains(column), "缺少可追溯列 \(column)")
+        }
+    }
 }

@@ -160,7 +160,9 @@ final class AppModel {
     }
     private(set) var bootstrapError: String?
     private(set) var ledgerVersion: Int64 = 0
-    private(set) var csvExport: String?
+    /// 导出产物（文件 URL）。分享**文件**而不是字符串：字符串在分享面板里只能复制文本，
+    /// 存不成 .csv，也打不开 Numbers/Excel。
+    var exportFileURL: URL?
     var importMessage: String?
     private(set) var recentAIRuns: [AIRun] = []
     private(set) var onboardingDone: Bool = UserDefaults.standard.bool(forKey: "yuzhang.onboarding.done")
@@ -1613,14 +1615,30 @@ final class AppModel {
     }
 
     /// CSV 导出。性能：原实现逐笔查商户（O(n) 次往返），改用已缓存的 merchantNames 一次完成。
+    ///
+    /// 修掉的缺陷：这个函数原先**从未被调用**——按钮只把 sheet 打开，
+    /// 而 sheet 里读的是始终为 nil 的 `csvExport`，于是「导出 CSV」点了什么都不发生。
     @MainActor
     func exportCSV() {
-        csvExport = LedgerExporter.csv(
+        let csv = LedgerExporter.csv(
             transactions: transactions,
             merchantNames: merchantNames,
-            categoryNames: Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0.name) })
+            categoryNames: categoryNamesForExport
         )
+        guard !csv.isEmpty else {
+            notice("还没有账目可以导出", isError: true)
+            return
+        }
+        do {
+            exportFileURL = try ExportNaming.write(Data(csv.utf8), kind: .transactionsCSV, date: clock.now())
+        } catch {
+            notice("导出失败：\(error.localizedDescription)", isError: true)
+        }
     }
+
+    /// 分类 id→名（导出用；复用刷新时建好的表，避免每次重算）
+    @MainActor
+    var categoryNamesForExport: [CategoryID: String] { categoryNameByID }
 
     /// 账单文件导入（升级 2：支付宝/微信账单自动探测解析）。
     @MainActor
@@ -1640,16 +1658,24 @@ final class AppModel {
         }
     }
 
+    /// JSON 备份导出。
+    ///
+    /// 修掉的缺陷：原先它把文件写进临时目录就结束了——**界面上没有任何反馈**，
+    /// 用户点完不知道发生了没有、文件在哪；而且文件名固定，导出两次互相覆盖。
+    /// 现在：写日期化文件名 → 直接弹出分享面板（可存到「文件」/AirDrop）→ 失败要说清。
     @MainActor
     func exportBackup() {
         guard let store else { return }
-        Task {
-            guard let accounts = try? await store.fetchAccounts(),
-                  let events = try? await store.fetchEvents() else { return }
-            let data = try? LedgerExporter.jsonBackup(accounts: accounts, transactions: transactions, events: events, exportedAt: Date())
-            if let data {
-                let url = FileManager.default.temporaryDirectory.appending(path: "yuzhang-backup.json")
-                try? data.write(to: url)
+        Task { @MainActor in
+            do {
+                let accounts = try await store.fetchAccounts()
+                let events = try await store.fetchEvents()
+                let data = try LedgerExporter.jsonBackup(
+                    accounts: accounts, transactions: transactions, events: events, exportedAt: clock.now()
+                )
+                exportFileURL = try ExportNaming.write(data, kind: .fullBackup, date: clock.now())
+            } catch {
+                notice("备份导出失败：\(error.localizedDescription)", isError: true)
             }
         }
     }
@@ -2140,6 +2166,9 @@ struct RootView: View {
         return tab >= 0 ? tab : nil
     }
     @State private var selectedTab: Int = RootView.debugTabOverride ?? 0
+    /// QA/截图：把证据链默认展开（`yuzhang.debugExpandEvidence`）。
+    /// 证据链藏在折叠里是刻意的，但要核验它渲染成什么样，就得先能看到它。
+    @State private var evidenceChainExpanded = UserDefaults.standard.bool(forKey: "yuzhang.debugExpandEvidence")
 
     /// 选择绑定：debugTab 存在时 getter 恒返回目标 Tab。
     /// 这样即便系统在首帧后恢复了上次的 Tab，视图也不会跟随（QA/截图专用；正常用户走系统恢复）。
@@ -2695,15 +2724,6 @@ struct RootView: View {
                         .font(YZTypography.meta).foregroundStyle(.secondary)
                 }
             }
-            // Agentic 轨迹：本次回答调用了哪些确定性工具（AI 在做什么，看得见）
-            if !model.lastAgentTools.isEmpty {
-                HStack(spacing: 6) {
-                    Image(systemName: "wrench.and.screwdriver.fill")
-                        .font(YZTypography.meta).foregroundStyle(Color.accentColor)
-                    Text("AI 查询了 " + model.lastAgentTools.map { Self.toolLabel($0) }.joined(separator: "、"))
-                        .font(YZTypography.meta).foregroundStyle(.secondary)
-                }
-            }
             // 解释层（可选）：措辞由 AI 组织，数字一律来自工具输出（超出即被防火墙拦下）
             if model.lastExplanationIsAI, let explained = model.lastExplanation {
                 HStack(alignment: .top, spacing: 6) {
@@ -2712,40 +2732,58 @@ struct RootView: View {
                 }
                 .padding(.vertical, 4)
             }
+            // 证据行：**只有真有去处才给箭头**。此前不管能不能下钻都画箭头，
+            // 于是「区间：…」「分类：…」这类行点开是一张空列表——会点没反应比不能点更糟。
+            let knownCategories = Set(model.categories.map(\.name))
             ForEach(answer.evidence, id: \.self) { line in
-                // 证据下钻（INV-16）：点击查看该分类的交易明细
-                Button {
-                    if let name = Self.categoryName(fromEvidence: line) {
+                let link = AskEvidenceLink.resolve(line, knownCategories: knownCategories)
+                switch link {
+                case .category(let name):
+                    Button {
                         Task { await model.loadEvidence(categoryName: name) }
+                    } label: {
+                        HStack {
+                            Text("· \(line)").font(YZTypography.meta)
+                            Spacer()
+                            Image(systemName: "chevron.right").font(YZTypography.meta).foregroundStyle(.tertiary)
+                        }
+                        .contentShape(Rectangle())
                     }
-                } label: {
-                    HStack {
-                        Text("· \(line)").font(YZTypography.meta)
-                        Spacer()
-                        Image(systemName: "chevron.right").font(YZTypography.meta).foregroundStyle(.tertiary)
-                    }
+                    .buttonStyle(.plain)
+                case .none:
+                    Text("· \(line)").font(YZTypography.meta)
                 }
-                .buttonStyle(.plain)
             }
             if let grounded = proof, !grounded.chain.nodes.isEmpty {
-                DisclosureGroup {
+                DisclosureGroup(isExpanded: $evidenceChainExpanded) {
                     VStack(alignment: .leading, spacing: 6) {
                         ForEach(grounded.chain.nodes, id: \.id) { node in
-                            HStack(alignment: .top, spacing: 8) {
-                                Image(systemName: evidenceSymbol(node.type))
-                                    .font(YZTypography.meta).foregroundStyle(authorityTint(node.authority))
-                                    .frame(width: 14)
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(node.label).font(YZTypography.meta)
-                                    Text("\(node.sourceID.prefix(8))… · 账本 v\(node.ledgerVersion.map(String.init) ?? "-")")
-                                        .font(.system(size: 11)).foregroundStyle(.tertiary)
-                                }
-                            }
+                            chainNodeRow(node)
                         }
                     }
                     .padding(.top, 4)
                 } label: {
                     Label("证据链（\(grounded.chain.nodes.count) 条，可回溯到原始交易）", systemImage: "checkmark.seal")
+                        .font(YZTypography.meta)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            // AI 侧的"做了什么"是管道，不是答案：收到折叠里，别把结论挤到屏幕外。
+            if !model.lastAgentTools.isEmpty || model.lastExplanationIsAI {
+                DisclosureGroup {
+                    VStack(alignment: .leading, spacing: 6) {
+                        if !model.lastAgentTools.isEmpty {
+                            Text("只读工具：" + model.lastAgentTools.map { Self.toolLabel($0) }.joined(separator: "、"))
+                                .font(YZTypography.meta).foregroundStyle(.secondary)
+                        }
+                        Text(model.lastExplanationIsAI
+                             ? "措辞由云端 AI 组织；数字全部来自工具输出，越界会被防火墙拦下。"
+                             : "本次没有使用云端 AI，下面的数字全部来自确定性引擎。")
+                            .font(YZTypography.meta).foregroundStyle(.secondary)
+                    }
+                    .padding(.top, 4)
+                } label: {
+                    Label("这次 AI 做了什么", systemImage: "wrench.and.screwdriver")
                         .font(YZTypography.meta)
                         .foregroundStyle(.secondary)
                 }
@@ -2758,6 +2796,52 @@ struct RootView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(YZSpacing.large)
         .background(.background.secondary, in: RoundedRectangle(cornerRadius: YZRadius.card))
+    }
+
+    /// 证据链节点：账本事实节点**点得开**才回到原始交易（INV-16 ≤3 次点击）；
+    /// 点不开的（交易已不在加载窗口内）就如实平铺，不给箭头。
+    @ViewBuilder
+    private func chainNodeRow(_ node: Evidence) -> some View {
+        let original = node.type == .transaction
+            ? LedgerTraceLink.transaction(sourceID: node.sourceID, in: model.transactions)
+            : nil
+        let body = HStack(alignment: .top, spacing: 8) {
+            Image(systemName: evidenceSymbol(node.type))
+                .font(YZTypography.meta).foregroundStyle(authorityTint(node.authority))
+                .frame(width: 14)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(node.label).font(YZTypography.meta)
+                // 副标题只写用户看得懂的东西：此前显示的是 UUID 前缀（A1B2C3D4…）。
+                Text(Self.chainNodeDetail(node, original: original))
+                    .font(.system(size: 11)).foregroundStyle(.tertiary)
+            }
+            Spacer(minLength: 0)
+            if original != nil {
+                Image(systemName: "chevron.right").font(.system(size: 11)).foregroundStyle(.tertiary)
+            }
+        }
+        if let original {
+            Button { model.detailTransaction = original } label: { body.contentShape(Rectangle()) }
+                .buttonStyle(.plain)
+        } else {
+            body
+        }
+    }
+
+    /// 证据节点副标题：能对上原始交易的显示商户与日期（人话），否则退回引擎名/账本版本。
+    static func chainNodeDetail(_ node: Evidence, original: YuzhangDomain.Transaction?) -> String {
+        if let original {
+            // label 已经写了类型与金额，这里补上"是哪一天的那笔"。
+            return "原始交易 · \(shortDateLabel(original.occurredAt))"
+        }
+        var parts: [String] = []
+        // UUID 形状的 sourceID 对用户没有意义，不显示；引擎名则是有信息量的。
+        if !LedgerTraceLink.isUUIDLike(node.sourceID), !node.sourceID.isEmpty {
+            parts.append(node.sourceID)
+        }
+        if let version = node.ledgerVersion { parts.append("账本 v\(version)") }
+        parts.append(shortDateLabel(node.observedAt))
+        return parts.joined(separator: " · ")
     }
 
     private func authorityTint(_ authority: TruthAuthority) -> Color {
@@ -3459,13 +3543,6 @@ struct RootView: View {
         case .transfer: return .blue
         case .refund: return .orange
         }
-    }
-
-    /// 「餐饮：+¥420，贡献 66%」→ 餐饮
-    static func categoryName(fromEvidence line: String) -> String? {
-        guard let colon = line.firstIndex(of: "：") ?? line.firstIndex(of: ":") else { return nil }
-        let name = String(line[line.startIndex..<colon]).trimmingCharacters(in: .whitespaces)
-        return name.isEmpty ? nil : name
     }
 }
 

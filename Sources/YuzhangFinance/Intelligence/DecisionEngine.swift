@@ -173,10 +173,10 @@ public enum DecisionEngine {
         let buyable = availableCash - buffer - obligations - routinePace - amount.minorUnits
 
         let calculations = [
-            "可用现金（现金类账户 + 本月净流）= ¥\(minor(availableCash))",
-            "硬约束缓冲（宪法）= ¥\(minor(buffer))",
-            "未来 30 天义务 ≈ 周期扣费 ¥\(minor(obligations)) + 日常节奏 ¥\(minor(routinePace))",
-            "买后剩余 = ¥\(minor(availableCash)) − ¥\(minor(buffer)) − ¥\(minor(obligations + routinePace)) − ¥\(minor(amount.minorUnits)) = ¥\(minor(buyable))",
+            "可用现金（现金类账户 + 本月净流）= \(money(availableCash))",
+            "硬约束缓冲（宪法）= \(money(buffer))",
+            "未来 30 天义务 ≈ 周期扣费 \(money(obligations)) + 日常节奏 \(money(routinePace))",
+            "买后剩余 = \(money(availableCash)) − \(money(buffer)) − \(money(obligations + routinePace)) − \(money(amount.minorUnits)) = \(money(buyable))",
         ]
 
         // Minimum Cash Path：未来 30 天逐日推演（Scenario 隔离——只读计算，不写任何状态）
@@ -196,7 +196,7 @@ public enum DecisionEngine {
             ObjectiveCheck(
                 level: .o2HardConstraint,
                 passed: buffer == 0 || buyNowPath.minimum >= buffer,
-                reason: buffer == 0 ? "未设置最低现金缓冲" : "30 天最低现金 \(minor(buyNowPath.minimum)) \(buyNowPath.minimum >= buffer ? "≥" : "<") 缓冲 \(minor(buffer))"
+                reason: buffer == 0 ? "未设置最低现金缓冲" : "30 天最低现金 \(money(buyNowPath.minimum)) \(buyNowPath.minimum >= buffer ? "≥" : "<") 缓冲 \(money(buffer))"
             ),
             ObjectiveCheck(
                 level: .o3Liquidity,
@@ -206,7 +206,7 @@ public enum DecisionEngine {
             ObjectiveCheck(
                 level: .o8Optimization,
                 passed: buyable >= 0,
-                reason: buyable >= 0 ? "有 \(minor(buyable)) 余量" : "超出预算 \(minor(-buyable))"
+                reason: buyable >= 0 ? "有 \(money(buyable)) 余量" : "超出预算 \(money(-buyable))"
             ),
         ]
         let hardGate = ObjectiveGate.evaluate(buyNowChecks)
@@ -218,10 +218,10 @@ public enum DecisionEngine {
 
         if buyable >= 0 {
             options.append(DecisionOption(
-                label: "现在买 ¥\(minor(amount.minorUnits))",
+                label: "现在买 \(money(amount.minorUnits))",
                 isNoAction: false, verdict: .feasible,
                 minimumCashAfterMinor: buyNowMin,
-                impact: "买后 30 天最低现金约 ¥\(minor(buyNowMin))，仍在缓冲线之上。",
+                impact: "买后 30 天最低现金约 \(money(buyNowMin))，仍在缓冲线之上。",
                 minimumCashDate: buyNowPath.minimumDate, recoveryDate: buyNowPath.recoveryDate,
                 objectiveChecks: buyNowChecks
             ))
@@ -232,15 +232,15 @@ public enum DecisionEngine {
                 impact: "保持现金充裕；30 天后若仍想要，余量会更充足。",
                 minimumCashDate: noActionPath.minimumDate, recoveryDate: noActionPath.recoveryDate
             ))
-            headline = "买得起，但不一定划算。可用余量 ¥\(minor(buyable))。"
-            whatWouldChange = ["若价格降到 ¥\(minor(amount.minorUnits - min(amount.minorUnits, buyable / 2))) 以下，余量明显更从容"]
+            headline = "买得起，但不一定划算。可用余量 \(money(buyable))。"
+            whatWouldChange = ["若价格降到 \(money(amount.minorUnits - min(amount.minorUnits, buyable / 2))) 以下，余量明显更从容"]
         } else {
             let shortfall = -buyable
             options.append(DecisionOption(
-                label: "现在买 ¥\(minor(amount.minorUnits))",
+                label: "现在买 \(money(amount.minorUnits))",
                 isNoAction: false, verdict: .infeasible,
                 minimumCashAfterMinor: buyNowMin,
-                impact: "会击穿你的最低现金缓冲：买后最低点 ¥\(minor(buyNowMin)) < 缓冲 ¥\(minor(buffer))。"
+                impact: "会击穿你的最低现金缓冲：买后最低点 \(money(buyNowMin)) < 缓冲 \(money(buffer))。"
                     + (buyNowPath.recoveryDate.map { "预计 \(Self.shortDate($0, calendar: calendar(for: timeZone))) 回到缓冲线之上。" } ?? "30 天内不会自然恢复。"),
                 minimumCashDate: buyNowPath.minimumDate, recoveryDate: buyNowPath.recoveryDate,
                 objectiveChecks: buyNowChecks
@@ -253,10 +253,10 @@ public enum DecisionEngine {
                 impact: daysToAfford > 0 ? "按你一半的日常结余速度，约 \(max(7, daysToAfford)) 天后可达标。" : "需要先减少日常支出。",
                 minimumCashDate: noActionPath.minimumDate, recoveryDate: noActionPath.recoveryDate
             ))
-            headline = "现在不建议买：会击穿你的最低现金缓冲，缺口 ¥\(minor(shortfall))。"
+            headline = "现在不建议买：会击穿你的最低现金缓冲，缺口 \(money(shortfall))。"
             whatWouldChange = [
-                "若现金缓冲要求从 ¥\(minor(buffer)) 降到 ¥\(minor(max(0, buffer - shortfall)))，结论会改变",
-                "若额外存入 ¥\(minor(shortfall))，结论会改变",
+                "若现金缓冲要求从 \(money(buffer)) 降到 \(money(max(0, buffer - shortfall)))，结论会改变",
+                "若额外存入 \(money(shortfall))，结论会改变",
             ]
         }
         // INV-13：No-Action 必须存在且进入同一评估框架
@@ -265,7 +265,7 @@ public enum DecisionEngine {
             isNoAction: true,
             verdict: buyable >= 0 ? .neutral : .recommended,
             minimumCashAfterMinor: noActionMin,
-            impact: "维持现状，30 天最低现金 ¥\(minor(noActionMin))。永远保留「不买」这个选项。",
+            impact: "维持现状，30 天最低现金 \(money(noActionMin))。永远保留「不买」这个选项。",
             minimumCashDate: noActionPath.minimumDate, recoveryDate: noActionPath.recoveryDate
         ))
 
@@ -360,4 +360,3 @@ public struct CashPath: Hashable, Sendable {
     public let recoveryDate: Date?
 }
 
-private func minor(_ v: Int64) -> String { MoneyText.format(minor: v) }
