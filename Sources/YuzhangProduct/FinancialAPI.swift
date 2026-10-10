@@ -19,16 +19,20 @@ public struct HomeState: Sendable {
     public let safeToSpend: EstimateDisplay
     public let headline: String?      // AI Brief 第一行（「一切正常」可为 nil 摘要）
     public let ledgerVersion: Int64
+    /// 额度被扣减项吃光的解释（结果 ≤0 时 UI 必须说明原因）
+    public let explanation: SafeToSpendEngine.Explanation?
 
     public init(
         monthSpentMinor: Int64, monthIncomeMinor: Int64,
-        safeToSpend: EstimateDisplay, headline: String?, ledgerVersion: Int64
+        safeToSpend: EstimateDisplay, headline: String?, ledgerVersion: Int64,
+        explanation: SafeToSpendEngine.Explanation? = nil
     ) {
         self.monthSpentMinor = monthSpentMinor
         self.monthIncomeMinor = monthIncomeMinor
         self.safeToSpend = safeToSpend
         self.headline = headline
         self.ledgerVersion = ledgerVersion
+        self.explanation = explanation
     }
 }
 

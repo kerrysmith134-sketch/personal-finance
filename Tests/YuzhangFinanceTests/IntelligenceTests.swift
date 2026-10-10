@@ -300,8 +300,28 @@ extension IntelligenceTests {
         )
         XCTAssertGreaterThan(input.availableCashMinor ?? 0, Int64(0), "可用现金（现金类账户 + 本月净流）")
         XCTAssertEqual(input.minimumCashBufferMinor ?? 0, Int64(500_000), "现金缓冲来自宪法")
-        XCTAssertNotNil(input.requiredGoalContributionMinor, "目标月供")
         XCTAssertNotNil(input.riskAdjustmentMinor, "风险调整（本月剩余天的日常消费）")
+        // 无截止日期的目标不产生"月供"（GoalEngine 只在有 deadline 时计算）——
+        // 这是刻意的：没有期限就不该编出一个每月要存多少
+        XCTAssertNil(input.requiredGoalContributionMinor, "无期限 → 无月供（不编造）")
+    }
+
+    /// 有期限的目标才产生月供，且会真实扣减可放心使用。
+    func testBuilderIncludesGoalMonthlyWhenDeadlineExists() throws {
+        let cash = Account(name: "现金", type: .cash, currency: cny, initialBalanceMinor: 3_000_000)
+        let goal = GoalDefinition(
+            name: "旅行", targetMinor: 1_200_000, currency: cny,
+            deadline: Date().addingTimeInterval(90 * 86_400),
+            createdAt: Date().addingTimeInterval(-30 * 86_400)
+        )
+        let input = SafeToSpendInputBuilder.build(
+            transactions: [], accounts: [cash], categories: [],
+            recurring: [], incomeModel: nil, goals: [goal],
+            bufferMinor: nil, reference: Date(), currency: cny
+        )
+        let monthly = try XCTUnwrap(input.requiredGoalContributionMinor)
+        XCTAssertGreaterThan(monthly, 0, "有期限 → 月供为正")
+        XCTAssertEqual(monthly, 400_000, accuracy: 20_000, "¥12,000 / 3 个月 ≈ ¥4,000/月")
     }
 
     /// 无收入数据时不得凭空给出"可靠预期收入"。
@@ -315,5 +335,47 @@ extension IntelligenceTests {
         XCTAssertNil(input.reliableExpectedIncomeMinor)
         XCTAssertNil(input.expectedObligationsMinor)
         XCTAssertNil(input.riskAdjustmentMinor, "没有消费记录时不做风险调整（不假精确）")
+    }
+}
+
+// MARK: Safe-to-Spend 解释（结果为 0/负时必须说明原因）
+
+extension IntelligenceTests {
+    /// 被扣减项吃光时必须能说清"是什么吃掉了额度"（否则净值与额度看起来矛盾）。
+    func testExplanationNamesDeductionsWhenClamped() throws {
+        let input = SafeToSpendInput(
+            availableCashMinor: 1_747_350,          // ¥17,473.50
+            reliableExpectedIncomeMinor: nil,
+            expectedObligationsMinor: nil,
+            requiredGoalContributionMinor: 1_208_900,  // ¥12,089 目标月供
+            minimumCashBufferMinor: 1_000_000,        // ¥10,000 现金底线
+            riskAdjustmentMinor: 121_280              // ¥1,212.80 本月剩余日常
+        )
+        let explanation = SafeToSpendEngine.explain(input)
+        XCTAssertTrue(explanation.isClamped, "原始值为负 → 被截断")
+        XCTAssertLessThan(explanation.rawMinor, 0)
+        XCTAssertEqual(explanation.deductions.count, 3)
+        XCTAssertEqual(explanation.largest?.label, "目标月供", "最大扣减项应排第一")
+        XCTAssertEqual(explanation.largest?.minor, 1_208_900)
+    }
+
+    /// 额度充足时不应触发"已优先留出"提示。
+    func testExplanationNotClampedWhenAffordable() throws {
+        let input = SafeToSpendInput(
+            availableCashMinor: 10_000_000, reliableExpectedIncomeMinor: 1_500_000,
+            expectedObligationsMinor: 300_000, requiredGoalContributionMinor: 500_000,
+            minimumCashBufferMinor: 1_000_000, riskAdjustmentMinor: 200_000
+        )
+        let explanation = SafeToSpendEngine.explain(input)
+        XCTAssertFalse(explanation.isClamped)
+        XCTAssertGreaterThan(explanation.rawMinor, 0)
+        XCTAssertEqual(explanation.deductions.count, 4, "扣减项照旧列出（供解释），只是未被截断")
+    }
+
+    /// 零值扣减项不列出（不制造"留出了 ¥0"这种噪音）。
+    func testExplanationOmitsZeroDeductions() {
+        let input = SafeToSpendInput(availableCashMinor: 5_000_000, minimumCashBufferMinor: 0)
+        let explanation = SafeToSpendEngine.explain(input)
+        XCTAssertTrue(explanation.deductions.isEmpty)
     }
 }

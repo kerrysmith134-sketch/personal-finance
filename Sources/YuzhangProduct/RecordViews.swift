@@ -403,6 +403,16 @@ public struct SafeToSpendCard: View {
             Text("本月已支出 \(YZMoney.format(minor: state.monthSpentMinor)) · 收入 \(YZMoney.format(minor: state.monthIncomeMinor))")
                 .font(YZTypography.caption)
                 .foregroundStyle(.secondary)
+            // 结果被截断为 0 时必须说明"是什么吃掉了额度"——
+            // 否则「净值 2 万多却可放心使用 ¥0」看起来就是坏了
+            if let explanation = state.explanation, explanation.isClamped {
+                let top = explanation.deductions.prefix(2)
+                    .map { "\($0.label) \(YZMoney.format(minor: $0.minor, approximate: true))" }
+                    .joined(separator: " · ")
+                Text("已优先留出：\(top)")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(YZSpacing.large)

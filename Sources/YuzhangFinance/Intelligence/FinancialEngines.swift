@@ -223,6 +223,54 @@ public enum SafeToSpendEngine {
         // 缺 ≥1 项但现金已知 → 近似（缺省项按 0 处理并展示「约」）
         return .approximate(raw)
     }
+
+    // MARK: - 解释（结果被截断为 0 时必须说明"是什么吃掉了额度"）
+
+    public struct Explanation: Hashable, Sendable {
+        /// 原始结果为负（被下限截断为 0）。
+        public let isClamped: Bool
+        public let rawMinor: Int64
+        /// 各项扣减（金额降序，不含 0）——用于向用户解释"钱去哪了"。
+        public let deductions: [(label: String, minor: Int64)]
+        public var largest: (label: String, minor: Int64)? { deductions.first }
+
+        public init(isClamped: Bool, rawMinor: Int64, deductions: [(label: String, minor: Int64)]) {
+            self.isClamped = isClamped
+            self.rawMinor = rawMinor
+            self.deductions = deductions
+        }
+
+        public static func == (lhs: Explanation, rhs: Explanation) -> Bool {
+            lhs.isClamped == rhs.isClamped && lhs.rawMinor == rhs.rawMinor
+                && lhs.deductions.map(\.label) == rhs.deductions.map(\.label)
+                && lhs.deductions.map(\.minor) == rhs.deductions.map(\.minor)
+        }
+
+        public func hash(into hasher: inout Hasher) {
+            hasher.combine(isClamped); hasher.combine(rawMinor)
+            hasher.combine(deductions.map(\.label)); hasher.combine(deductions.map(\.minor))
+        }
+    }
+
+    /// 为什么是这个数：列出扣减项。结果 ≤0 时**必须**给用户一个说法，
+    /// 否则「净值 2.4 万却显示可放心使用 ¥0」看起来就是坏了。
+    public static func explain(_ input: SafeToSpendInput) -> Explanation {
+        func safe(_ v: Int64?) -> Int64 { v ?? 0 }
+        let cash = safe(input.availableCashMinor)
+        let raw = cash
+            + safe(input.reliableExpectedIncomeMinor)
+            - safe(input.expectedObligationsMinor)
+            - safe(input.requiredGoalContributionMinor)
+            - safe(input.minimumCashBufferMinor)
+            - safe(input.riskAdjustmentMinor)
+        var deductions: [(label: String, minor: Int64)] = []
+        if let v = input.requiredGoalContributionMinor, v > 0 { deductions.append(("目标月供", v)) }
+        if let v = input.minimumCashBufferMinor, v > 0 { deductions.append(("现金底线", v)) }
+        if let v = input.riskAdjustmentMinor, v > 0 { deductions.append(("本月剩余日常支出", v)) }
+        if let v = input.expectedObligationsMinor, v > 0 { deductions.append(("未来 30 天固定扣费", v)) }
+        deductions.sort { $0.minor > $1.minor }
+        return Explanation(isClamped: raw <= 0, rawMinor: raw, deductions: deductions)
+    }
 }
 
 // MARK: - Forecast（30/90 天支出预测，P10/P50/P90）

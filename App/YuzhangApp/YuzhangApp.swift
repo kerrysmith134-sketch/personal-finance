@@ -58,6 +58,10 @@ struct YuzhangApp: App {
             .displayFrequency(.immediate),
             .datastoreLocation(.applicationDefault),
         ])
+        // QA/截图：隐藏全部引导气泡（TipKit 官方测试接口），避免遮挡被截内容
+        if UserDefaults.standard.bool(forKey: "yuzhang.debugHideTips") {
+            Tips.hideAllTipsForTesting()
+        }
     }
 
     var body: some Scene {
@@ -619,7 +623,8 @@ final class AppModel {
             monthIncomeMinor: flow.incomeMinor,
             safeToSpend: display,
             headline: primaryHeadline,
-            ledgerVersion: version
+            ledgerVersion: version,
+            explanation: SafeToSpendEngine.explain(input)
         )
     }
 

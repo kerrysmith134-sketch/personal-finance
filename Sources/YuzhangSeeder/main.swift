@@ -85,7 +85,10 @@ for (index, sample) in samples.enumerated() {
 }
 
 // 演示目标（走 ActionKernel 授权链，可触发目标卡/计划/队列）
-let kernel = ActionKernel(goals: store, reminders: nil, clock: SystemClock())
+// 目标创建时间**回填到 60 天前**：与上面回填的历史交易对齐，否则进度会算成
+// 「建目标以来一分没存」（GoalEngine 的 saved 是"创建以来的净现金流"），
+// 进而把目标月供算得极高、把可放心使用压到 0 —— 演示数据必须自洽。
+let kernel = ActionKernel(goals: store, reminders: nil, clock: FixedClock(now.addingTimeInterval(-60 * 86_400)))
 let goalAction = CreateGoalAction(
     idempotencyKey: IdempotencyKey("seed-goal-trip"),
     name: "旅行基金", targetMinor: 3_000_000, currency: .cny,
