@@ -962,6 +962,12 @@ struct MeScreen: View {
                 DisclosureGroup {
                     LabeledContent("版本", value: "0.1.0 (架构冻结 v1.0)")
                     LabeledContent("Ledger 版本", value: "\(model.ledgerVersion)")
+                    // 冷启动实测（真机验证性能用——不必翻容器就能读到）
+                    LabeledContent("上次冷启动",
+                                   value: LaunchMetrics.lastLaunchMs.map { "\($0) ms" } ?? "未记录")
+                    if let stages = LaunchMetrics.lastStagesSummary {
+                        Text(stages).font(.caption2).foregroundStyle(.secondary)
+                    }
                 } label: {
                     Label("关于", systemImage: "info.circle")
                 }

@@ -45,6 +45,25 @@ enum LaunchMetrics {
     static var lastLaunchMs: Int? {
         UserDefaults.standard.object(forKey: "yuzhang.lastLaunchMs") as? Int
     }
+
+    /// 各阶段耗时摘要（供「我的 → 关于」展示；真机验证时不用翻容器）。
+    static var lastStagesSummary: String? {
+        guard let stages = UserDefaults.standard.dictionary(forKey: "yuzhang.lastLaunchStages") as? [String: Int],
+              !stages.isEmpty else { return nil }
+        let order = ["store-open", "categories-seeded", "refresh-done", "home-first-frame"]
+        let parts = order.compactMap { key in stages[key].map { "\(label(key)) \($0)ms" } }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private static func label(_ key: String) -> String {
+        switch key {
+        case "store-open": return "打开账本"
+        case "categories-seeded": return "预置分类"
+        case "refresh-done": return "数据就绪"
+        case "home-first-frame": return "首帧"
+        default: return key
+        }
+    }
 }
 
 @main
