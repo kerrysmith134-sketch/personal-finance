@@ -23,8 +23,12 @@ targets:
           - YuzhangData
           - YuzhangProduct
           - YuzhangShared
-    entitlements:
-      path: YuzhangApp/YuzhangApp.entitlements
+    # App Groups entitlement 暂不启用：Personal Team（免费账号）不支持该能力，
+    # 带上它真机签名会直接失败。小组件尚未实现，它当前没有任何功能作用。
+    # 升级付费账号并实现小组件时，取消下面两行注释，并在开发者后台创建
+    # group.app.yuzhang.shared（步骤见 docs/16）。
+    # entitlements:
+    #   path: YuzhangApp/YuzhangApp.entitlements
     info:
       path: YuzhangApp/Info.plist
       properties:

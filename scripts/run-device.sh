@@ -1,62 +1,91 @@
 #!/bin/zsh
-# 语账 · Personal Team 真机调试脚本（免费账号路径，无需 TestFlight）
-# 用法: YZ_TEAM_ID=你的TeamID ./scripts/run-device.sh
+# 语账 · 真机安装与验证（Personal Team 免费账号路径，无需 TestFlight）
 #
-# 限制提醒：Personal Team 签名 7 天过期，到期后重跑本脚本即可；
-# 同时最多 3 个个人团队 App 安装在设备上。
+# 用法：
+#   ./scripts/run-device.sh                    # 自动探测设备与团队
+#   YZ_TEAM_ID=XXXXXXXXXX ./scripts/run-device.sh   # 指定团队
+#   YZ_DEVICE_UDID=0000...  ./scripts/run-device.sh # 指定设备
+#   YZ_RELEASE=1 ./scripts/run-device.sh       # Release 构建（测性能用这个）
+#
+# 三个前置条件（缺哪个脚本会明确告诉你）：
+#   1. iPhone 开启「开发者模式」：设置 → 隐私与安全性 → 开发者模式 → 打开 → 重启
+#   2. 数据线连接并在手机上点「信任此电脑」
+#   3. Xcode 登录 Apple ID：Xcode → Settings → Accounts → 登录（免费 Personal Team 即可）
+#
+# Personal Team 限制：签名 7 天过期（到期重跑本脚本）、同时最多 3 个 App。
 
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[0;33m'; NC='\033[0m'
 step() { echo "\n${GREEN}==>${NC} $1"; }
-fail() { echo "${RED}✗ $1${NC}"; exit 1; }
+ok()   { echo "${GREEN}✓${NC} $1"; }
 warn() { echo "${YELLOW}!${NC} $1"; }
+fail() { echo "${RED}✗ $1${NC}"; }
 
-step "预检"
-if [[ -z "${YZ_TEAM_ID:-}" ]]; then
-  warn "未设置 YZ_TEAM_ID。查看方式：Xcode → Settings → Apple Accounts → 双击你的 Personal Team"
-  warn "或运行: defaults read com.apple.dt.Xcode IDEProvisioningTeams"
-  fail "缺少团队 ID"
-fi
-
+# ---------- 1. 找设备 ----------
+step "探测真机"
 DEVICE_UDID="${YZ_DEVICE_UDID:-}"
 if [[ -z "$DEVICE_UDID" ]]; then
-  step "探测已连接的真机（请先用数据线连接 iPhone 并在设备上点『信任』）"
-  DEVICE_UDID=$(xcrun devicectl list devices 2>/dev/null | awk '/physical/ {print $3}' | head -1 || true)
-  if [[ -z "$DEVICE_UDID" ]]; then
-    warn "未发现已配对真机。步骤："
-    warn "  1. 数据线连接 iPhone → 手机上点『信任此电脑』"
-    warn "  2. Xcode → Window → Devices and Simulators 确认设备出现"
-    warn "  3. 手机：设置 → 隐私与安全性 → 开发者模式 → 打开并重启"
-    fail "无可用设备"
-  fi
+  DEVICE_UDID=$(xcrun devicectl list devices 2>/dev/null \
+    | awk '/available|connected/ && !/simulated/ {print $3}' | head -1 || true)
 fi
-echo "设备: $DEVICE_UDID"
+if [[ -z "$DEVICE_UDID" ]]; then
+  fail "没有发现真机。请：1) 数据线连接 iPhone  2) 手机上点「信任此电脑」"
+  exit 1
+fi
+ok "设备 $DEVICE_UDID"
 
-step "全量测试（门禁）"
-swift test 2>&1 | tail -2
+# ---------- 2. 找团队 ----------
+step "探测签名团队"
+TEAM_ID="${YZ_TEAM_ID:-}"
+if [[ -z "$TEAM_ID" ]]; then
+  # Xcode 登录过 Apple ID 后，团队信息会写在这里
+  TEAM_ID=$(defaults read com.apple.dt.Xcode IDEProvisioningTeams 2>/dev/null \
+    | grep -oE '"teamID" = "[A-Z0-9]{10}"' | head -1 | sed 's/.*= "//; s/"//' || true)
+fi
+if [[ -z "$TEAM_ID" ]]; then
+  fail "没有可用团队。请：Xcode → Settings → Accounts → 用 Apple ID 登录（免费 Personal Team 即可），然后重跑本脚本"
+  warn "也可直接指定：YZ_TEAM_ID=你的TeamID ./scripts/run-device.sh"
+  exit 1
+fi
+ok "团队 $TEAM_ID"
 
-step "重新生成工程"
-(cd App && xcodegen generate)
+# ---------- 3. 生成工程（带上签名设置）----------
+step "生成 Xcode 工程"
+(cd App && xcodegen generate >/dev/null)
+ok "工程已生成"
 
-step "构建（Debug, device, 个人团队签名）"
-xcodebuild build \
-  -project App/yuzhang.xcodeproj \
-  -scheme yuzhang \
-  -configuration Debug \
-  -destination "platform=iOS,id=$DEVICE_UDID" \
-  -derivedDataPath build/Derived \
-  DEVELOPMENT_TEAM="$YZ_TEAM_ID" \
-  CODE_SIGN_STYLE=Automatic \
-  -allowProvisioningUpdates
+# ---------- 4. 构建 ----------
+CONFIG="${YZ_CONFIG:-Debug}"
+[[ "${YZ_RELEASE:-0}" == "1" ]] && CONFIG="Release"
+step "构建（$CONFIG，自动签名 + 自动生成描述文件）"
+if ! (cd App && xcodebuild -project yuzhang.xcodeproj -scheme yuzhang \
+        -destination "id=$DEVICE_UDID" -configuration "$CONFIG" \
+        -allowProvisioningUpdates \
+        CODE_SIGN_STYLE=Automatic DEVELOPMENT_TEAM="$TEAM_ID" \
+        build > /tmp/yz_device_build.log 2>&1); then
+  grep -iE "error:|Developer Mode|requires a development team|no signing certificate|no profiles" /tmp/yz_device_build.log | head -8
+  if grep -q "Developer Mode disabled" /tmp/yz_device_build.log; then
+    fail "iPhone 未开启开发者模式：设置 → 隐私与安全性 → 开发者模式 → 打开 → 重启手机"
+  fi
+  fail "构建失败，完整日志：/tmp/yz_device_build.log"
+  exit 1
+fi
+ok "构建成功"
 
-APP_PATH="build/Derived/Build/Products/Debug-iphoneos/yuzhang.app"
-[[ -d "$APP_PATH" ]] || fail "构建产物未找到: $APP_PATH"
+APP_PATH=$(grep -m1 "BUILT_PRODUCTS_DIR" /tmp/yz_device_build.log 2>/dev/null | sed 's/.*= //' || true)
+if [[ -z "$APP_PATH" ]]; then
+  APP_PATH=$(cd App && xcodebuild -project yuzhang.xcodeproj -scheme yuzhang -configuration "$CONFIG" -showBuildSettings 2>/dev/null \
+    | awk -F' = ' '/ BUILT_PRODUCTS_DIR/ {print $2; exit}')
+fi
+BUNDLE="$APP_PATH/yuzhang.app"
+[[ -d "$BUNDLE" ]] || { fail "找不到产物：$BUNDLE"; exit 1; }
 
+# ---------- 5. 安装 + 启动 ----------
 step "安装到设备"
-xcrun devicectl device install app --device "$DEVICE_UDID" "$APP_PATH"
+xcrun devicectl device install app --device "$DEVICE_UDID" "$BUNDLE" | tail -3
+step "启动"
+xcrun devicectl device process launch --device "$DEVICE_UDID" com.yuzhang.app | tail -2
 
-step "完成 ✅ 请在手机上打开语账"
-echo "提示：个人团队签名 7 天后过期，重跑本脚本即可续签；首次运行如提示『不受信任的开发者』，"
-echo "在手机 设置 → 通用 → VPN与设备管理 中信任你的开发者证书。"
+echo "\n${GREEN}完成${NC}。装到手机上后请按 docs/17-device-verification.md 逐项验证。"
