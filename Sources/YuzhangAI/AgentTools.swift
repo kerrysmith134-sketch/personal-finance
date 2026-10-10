@@ -187,6 +187,48 @@ public enum AgentTools {
             },
 
             AgentTool(
+                name: "calculate_debt",
+                description: "贷款/债务计算：月供、总利息；或提前还款可省利息。"
+
+                    + "参数 principal_yuan（贷款本金，元）、annual_rate_percent（年利率，如 4.1）、"
+                    + "months（期限，月数；30 年=360）、prepay_yuan（可选，提前还款额，元）",
+                arguments: ["principal_yuan", "annual_rate_percent", "months", "prepay_yuan"]
+            ) { args in
+                guard let principalYuan = Double(args["principal_yuan"] ?? ""),
+                      let rate = Double(args["annual_rate_percent"] ?? ""),
+                      let months = Int(args["months"] ?? "") else {
+                    return "{\"error\":\"需要 principal_yuan / annual_rate_percent / months\"}"
+                }
+                let principalMinor = Int64((principalYuan * 100).rounded())
+                guard let plan = DebtEngine.amortize(
+                    principalMinor: principalMinor, annualRatePercent: rate, months: months
+                ) else {
+                    return "{\"error\":\"参数不合法\"}"
+                }
+                if let prepayYuanText = args["prepay_yuan"], let prepayYuan = Double(prepayYuanText) {
+                    let prepayMinor = Int64((prepayYuan * 100).rounded())
+                    guard let outcome = DebtEngine.prepayment(
+                        principalMinor: principalMinor, annualRatePercent: rate,
+                        months: months, prepayMinor: prepayMinor, atMonth: min(12, max(1, months - 1))
+                    ) else {
+                        return "{\"error\":\"提前还款参数不合法\"}"
+                    }
+                    return """
+                    {"monthly_payment_minor":\(plan.monthlyPaymentMinor),\
+                    "baseline_total_interest_minor":\(plan.totalInterestMinor),\
+                    "interest_saved_minor":\(outcome.interestSavedMinor),\
+                    "months_saved":\(outcome.monthsSaved),\
+                    "assumption":"prepay at month 12, payment unchanged"}
+                    """
+                }
+                return """
+                {"monthly_payment_minor":\(plan.monthlyPaymentMinor),\
+                "total_interest_minor":\(plan.totalInterestMinor),\
+                "total_paid_minor":\(plan.totalPaidMinor),"months":\(plan.months)}
+                """
+            },
+
+            AgentTool(
                 name: "calculate_scenario",
                 description: "What-if 推演：每月支出变化 amount_yuan 元，30 天后的现金与结余变化（只推演，不改账本）",
                 arguments: ["amount_yuan（正=多花，负=少花）"]

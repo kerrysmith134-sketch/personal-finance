@@ -134,3 +134,19 @@ final class CategorizationCorpusTests: XCTestCase {
         }
     }
 }
+
+// MARK: 现实语料回归：利率/期限不应被当成金额（贷款问题特有）
+
+extension CategorizationCorpusTests {
+    func testLoanPhraseDoesNotMistakeRateOrTermAsAmount() {
+        // 「30 年」「4.1%」里的数字都不是金额：期限与利率有各自语义
+        let parsed = DebtEngine.parseLoanQuestion("房贷 100 万 30 年 4.1% 划算吗")
+        XCTAssertEqual(parsed?.months, 360)
+        XCTAssertEqual(parsed?.annualRatePercent ?? 0, 4.1, accuracy: 0.001)
+    }
+
+    func testRateAndTermAreNotAmountCandidates() {
+        let parsed = ChineseRuleParser.parse("房贷 30 年 4.1%")
+        XCTAssertNil(parsed.extraction.amount, "只有期限与利率时不应解析出金额")
+    }
+}

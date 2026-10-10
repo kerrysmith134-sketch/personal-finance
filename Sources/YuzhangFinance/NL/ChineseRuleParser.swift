@@ -234,7 +234,10 @@ public enum ChineseRuleParser {
             let after = Range(match.range, in: text).map { String(text[$0.upperBound...]) } ?? ""
             let trimmedAfter = after.drop { $0 == " " }
             if let first = trimmedAfter.first {
-                if "月日号点时分秒".contains(first) { continue }
+                // 「月日号点时分秒」= 日期/时间；「年」= 期限（30 年不是 ¥30）；
+                // 「%」= 利率（4.1% 不是 ¥4.1）——都是真实语料里踩出来的
+                if "月日号点时分秒年".contains(first) { continue }
+                if first == "%" || first == "％" { continue }
                 if let unitRegex = try? NSRegularExpression(pattern: "^(张|个|只|次|杯|瓶|盒|份|碗|盘|件|套|本|台|部|斤|克|升|米|双|条)"),
                    unitRegex.firstMatch(in: String(trimmedAfter), range: NSRange(String(trimmedAfter).startIndex..., in: String(trimmedAfter))) != nil {
                     continue

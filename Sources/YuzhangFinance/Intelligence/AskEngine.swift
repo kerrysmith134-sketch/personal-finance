@@ -66,7 +66,93 @@ public struct AskContext: Sendable {
 }
 
 public enum AskEngine {
-    // MARK: - 意图路由（关键词规则，AskIntent 无云端依赖）
+    /// 贷款/债务问题的确定性回答（离线可用；云端可用时由 Agent 调 calculate_debt 工具）。
+    /// 原则：参数不全就明说缺什么，绝不用假设值算出一个数字。
+    public static func debtAnswer(question: String) -> FinancialAnswer? {
+        guard let parsed = DebtEngine.parseLoanQuestion(question) else { return nil }
+        let isPrepayment = parsed.prepayMinor != nil
+        let principal = parsed.principalMinor
+        let months = parsed.months
+        let rate = parsed.annualRatePercent
+
+        // 参数不全：说清楚缺什么（而不是猜一个利率算出漂亮数字）
+        var missing: [String] = []
+        // 本金在任何情况下都必需：月供算不出、提前还款节省也依赖原贷款规模。
+        // （原实现在提前还款时不要求本金，随后却在 guard 里用 nil 直接返回——自相矛盾，
+        //   真实问题「房贷 100 万 30 年 4.1% 提前还 10 万」恰好命中这个洞。）
+        if principal == nil { missing.append("原贷款金额（如「100 万」）") }
+        if months == nil { missing.append("期限（如「30 年」）") }
+        if rate == nil { missing.append("年利率（如「4.1%」）") }
+        if !missing.isEmpty {
+            return FinancialAnswer(
+                intent: .unknown,
+                headline: "还需要你补一个信息：\(missing.joined(separator: "、"))。可以这样说「房贷 100 万 30 年 4.1%」。",
+                keyMetrics: [], evidence: [], calculations: [],
+                caveats: ["按揭计算依赖利率与期限，缺一项就无法给出可信数字。"]
+            )
+        }
+        guard let principalMinor = principal, let termMonths = months, let annualRate = rate else { return nil }
+
+        guard let plan = DebtEngine.amortize(
+            principalMinor: principalMinor, annualRatePercent: annualRate, months: termMonths
+        ) else { return nil }
+
+        let evidence = [
+            "本金 ¥\(yuan(principalMinor)) · 期限 \(termMonths / 12) 年 · 年利率 \(String(format: "%.2f", annualRate))%",
+            "等额本息逐期摊销（本金 + 利息）",
+        ]
+        let calculations = [
+            "月供 = P × r × (1+r)^n / ((1+r)^n − 1)，r = 年利率 ÷ 12",
+            "总利息 = 逐期利息之和 = ¥\(yuan(plan.totalInterestMinor))",
+        ]
+
+        if isPrepayment, let prepay = parsed.prepayMinor {
+            // 提前还款：需要原贷款参数。按「第 12 个月末提前还」估算（并如实写进说明）——
+            // 用户没说时间点时，用最常见的"满一年后提前还"作为口径，而不是拒绝回答。
+            guard let outcome = DebtEngine.prepayment(
+                principalMinor: principalMinor, annualRatePercent: annualRate,
+                months: termMonths, prepayMinor: prepay, atMonth: min(12, termMonths - 1)
+            ) else { return nil }
+            return FinancialAnswer(
+                intent: .unknown,
+                headline: "提前还 ¥\(yuan(prepay)) 可省利息约 ¥\(yuan(outcome.interestSavedMinor))，并缩短约 \(outcome.monthsSaved) 个月（月供不变）。",
+                keyMetrics: [
+                    AskMetric(label: "节省利息", valueMinor: outcome.interestSavedMinor, currency: .cny),
+                    AskMetric(label: "原总利息", valueMinor: outcome.baseline.totalInterestMinor, currency: .cny),
+                ],
+                evidence: [
+                    "原贷款：本金 ¥\(yuan(principalMinor)) · \(termMonths / 12) 年 · \(String(format: "%.2f", annualRate))%",
+                    "提前还款 ¥\(yuan(prepay))，月供保持不变（¥\(yuan(outcome.baseline.monthlyPaymentMinor))）",
+                ],
+                calculations: [
+                    "提前还款后按期摊销至结清：剩余期数 \(outcome.afterPrepayment.months) 期（原 \(outcome.baseline.months) 期）",
+                ],
+                caveats: ["按「第 12 个月末提前还、月供不变」估算；实际以银行为准，不构成贷款建议。"]
+            )
+        }
+
+        return FinancialAnswer(
+            intent: .unknown,
+            headline: "月供约 ¥\(yuan(plan.monthlyPaymentMinor))，30 年总利息约 ¥\(yuan(plan.totalInterestMinor))（本息合计 ¥\(yuan(plan.totalPaidMinor))）。",
+            keyMetrics: [
+                AskMetric(label: "月供", valueMinor: plan.monthlyPaymentMinor, currency: .cny),
+                AskMetric(label: "总利息", valueMinor: plan.totalInterestMinor, currency: .cny),
+            ],
+            evidence: evidence,
+            calculations: calculations,
+            caveats: ["按等额本息估算，未含手续费/保险/提前还款条款；不构成贷款建议。"]
+        )
+    }
+
+    static func yuan(_ minorUnits: Int64) -> String {
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        formatter.maximumFractionDigits = 0
+        formatter.groupingSeparator = ","
+        return formatter.string(from: NSNumber(value: Double(minorUnits) / 100)) ?? "0"
+    }
+
+    // MARK: - 意图路由（关键词规则，AskIntent 无云端依赖）    // MARK: - 意图路由（关键词规则，AskIntent 无云端依赖）
 
     public static func route(_ question: String) -> AskIntent {
         let q = question.lowercased()

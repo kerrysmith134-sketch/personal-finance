@@ -1220,6 +1220,18 @@ final class AppModel {
                 return
             }
         }
+        // 贷款/债务问题：确定性引擎直接答（离线可用；云端开启时 Agent 还会用 calculate_debt 工具复核）
+        if let debtAnswer = AskEngine.debtAnswer(question: question) {
+            lastGrounded = AnswerGrounding.ground(
+                debtAnswer, ledgerVersion: ledgerVersion, transactions: transactions, reference: Date(),
+                engine: "DebtEngine"
+            )
+            lastAskResult = .analysis(debtAnswer)
+            askHistory.append(AskExchange(question: question, result: .analysis(debtAnswer), grounded: lastGrounded, at: Date()))
+            await explainIfCloudEnabled(debtAnswer, question: question)
+            return
+        }
+
         if let api {
             let answer = api.ask(question, transactions: transactions, categories: categories)
             // Trust Plane：答案必须变成「主张 + 证据链」才允许离开引擎（INV-16，coverage 100%）
@@ -1228,6 +1240,14 @@ final class AppModel {
             )
             lastAskResult = .analysis(answer)
             askHistory.append(AskExchange(question: question, result: .analysis(answer), grounded: lastGrounded, at: Date()))
+            await explainIfCloudEnabled(answer, question: question)
+        }
+    }
+
+    /// 云端解释/Agentic 编排（确定性答案已产出后调用；未开启云端则不做任何事，INV-18）。
+    @MainActor
+    private func explainIfCloudEnabled(_ answer: FinancialAnswer, question: String) async {
+        do {
             // 解释层：确定性答案先出。开启云端 AI 时升级为 **Agentic 编排**——
             // LLM 决定查哪些确定性工具 → 工具执行（唯一数字来源）→ LLM 综合作答 →
             // 数字防火墙（工具结果之外的数字 = 整体拒绝）。任何失败都退回纯确定性路径（INV-18）。
@@ -1863,6 +1883,7 @@ struct RootView: View {
         case "get_cash_timeline": return "30 天现金流"
         case "get_profile": return "画像"
         case "calculate_scenario": return "情景推演"
+        case "calculate_debt": return "贷款计算"
         default: return name
         }
     }

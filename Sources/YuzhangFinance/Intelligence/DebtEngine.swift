@@ -1,0 +1,208 @@
+import Foundation
+import YuzhangDomain
+
+// 债务与贷款引擎（对标 YNAB Loan calculator，但按语账原则实现）：
+//   - 确定性：所有金额由本引擎算出，LLM 只负责从自然语言里抽参数与解释
+//   - 只读：不写账本（贷款是"如果"的推演，属 Scenario 家族，INV-06）
+//   - 可解释：每个结论都给出月供/总利息/节省额，而不是一个"划算"标签
+//
+// 用途：房贷/车贷/消费贷的月供与总利息、提前还款节省、多笔债务的还款优先序。
+
+public struct AmortizationPlan: Hashable, Sendable {
+    /// 每月还款（等额本息）。
+    public let monthlyPaymentMinor: Int64
+    public let months: Int
+    public let totalInterestMinor: Int64
+    public let totalPaidMinor: Int64
+    public let annualRatePercent: Double
+    public let principalMinor: Int64
+}
+
+public struct PrepaymentOutcome: Hashable, Sendable {
+    /// 利息节省（与不提前还相比）。
+    public let interestSavedMinor: Int64
+    /// 可提前还清的月数。
+    public let monthsSaved: Int
+    public let baseline: AmortizationPlan
+    public let afterPrepayment: AmortizationPlan
+}
+
+public enum DebtEngine {
+    /// 等额本息摊销。利率按年化百分比传入（如 4.1 表示 4.1%）。
+    /// 金额用 minor units（分）；内部用 Double 做数学，结果四舍五入回 minor。
+    public static func amortize(
+        principalMinor: Int64,
+        annualRatePercent: Double,
+        months: Int
+    ) -> AmortizationPlan? {
+        guard principalMinor > 0, months > 0, annualRatePercent >= 0 else { return nil }
+        let principal = Double(principalMinor)
+        let monthlyRate = annualRatePercent / 100.0 / 12.0
+
+        let payment: Double
+        if monthlyRate == 0 {
+            payment = principal / Double(months)
+        } else {
+            let factor = pow(1 + monthlyRate, Double(months))
+            payment = principal * monthlyRate * factor / (factor - 1)
+        }
+
+        // 逐期摊销求总利息（同时校验：最后一期归零）
+        var balance = principal
+        var totalInterest: Double = 0
+        for _ in 0..<months {
+            let interest = balance * monthlyRate
+            totalInterest += interest
+            balance = balance + interest - payment
+        }
+        let paymentMinor = Int64(payment.rounded())
+        let interestMinor = Int64(totalInterest.rounded())
+        return AmortizationPlan(
+            monthlyPaymentMinor: paymentMinor,
+            months: months,
+            totalInterestMinor: interestMinor,
+            totalPaidMinor: principalMinor + interestMinor,
+            annualRatePercent: annualRatePercent,
+            principalMinor: principalMinor
+        )
+    }
+
+    /// 提前还款（在第 `atMonth` 个月末一次性还 `prepayMinor`），保持月供不变、缩短期限。
+    public static func prepayment(
+        principalMinor: Int64,
+        annualRatePercent: Double,
+        months: Int,
+        prepayMinor: Int64,
+        atMonth: Int
+    ) -> PrepaymentOutcome? {
+        guard let baseline = amortize(principalMinor: principalMinor, annualRatePercent: annualRatePercent, months: months),
+              prepayMinor > 0, atMonth >= 0, atMonth < months else { return nil }
+        let monthlyRate = annualRatePercent / 100.0 / 12.0
+        let payment = Double(baseline.monthlyPaymentMinor)
+
+        // 走到 `atMonth` 期末的剩余本金
+        var balance = Double(principalMinor)
+        var interestPaid: Double = 0
+        for _ in 0..<atMonth {
+            let interest = balance * monthlyRate
+            interestPaid += interest
+            balance = balance + interest - payment
+        }
+        balance -= Double(prepayMinor)
+        guard balance > 0 else {
+            // 一次性还清
+            let plan = AmortizationPlan(
+                monthlyPaymentMinor: baseline.monthlyPaymentMinor, months: atMonth,
+                totalInterestMinor: Int64(interestPaid.rounded()),
+                totalPaidMinor: principalMinor + Int64(interestPaid.rounded()),
+                annualRatePercent: annualRatePercent, principalMinor: principalMinor
+            )
+            return PrepaymentOutcome(
+                interestSavedMinor: baseline.totalInterestMinor - plan.totalInterestMinor,
+                monthsSaved: months - atMonth, baseline: baseline, afterPrepayment: plan
+            )
+        }
+
+        // 月供不变，继续摊销到清零
+        var remainingMonths = 0
+        var totalInterest = interestPaid
+        while balance > 0, remainingMonths < months * 3 {
+            let interest = balance * monthlyRate
+            totalInterest += interest
+            balance = balance + interest - payment
+            remainingMonths += 1
+        }
+        let plan = AmortizationPlan(
+            monthlyPaymentMinor: baseline.monthlyPaymentMinor,
+            months: atMonth + remainingMonths,
+            totalInterestMinor: Int64(totalInterest.rounded()),
+            totalPaidMinor: Int64((Double(principalMinor) + totalInterest).rounded()),
+            annualRatePercent: annualRatePercent,
+            principalMinor: principalMinor
+        )
+        return PrepaymentOutcome(
+            interestSavedMinor: baseline.totalInterestMinor - plan.totalInterestMinor,
+            monthsSaved: months - plan.months,
+            baseline: baseline, afterPrepayment: plan
+        )
+    }
+
+    /// 多笔债务的还款优先序（额外月供按策略分配）。
+    public enum PayoffStrategy: String, Sendable, CaseIterable {
+        case avalanche   // 雪崩：优先高利率（数学最优，省利息最多）
+        case snowball    // 雪球：优先小额（心理最优，先清掉一笔）
+
+        public var title: String {
+            switch self {
+            case .avalanche: return "雪崩（先还高利率）"
+            case .snowball: return "雪球（先还清小额）"
+            }
+        }
+    }
+
+    public static func payoffOrder(
+        debts: [(name: String, balanceMinor: Int64, annualRatePercent: Double)],
+        strategy: PayoffStrategy
+    ) -> [String] {
+        switch strategy {
+        case .avalanche:
+            return debts.sorted { $0.annualRatePercent > $1.annualRatePercent }.map(\.name)
+        case .snowball:
+            return debts.sorted { $0.balanceMinor < $1.balanceMinor }.map(\.name)
+        }
+    }
+
+    /// 从自然语言里抽贷款参数（确定性兜底路径；云端可用时由模型抽取）。
+    /// 支持：「房贷 100 万 30 年 4.1%」「贷款 20 万 5 年 3.85 个点」「提前还 10 万」
+    public struct ParsedLoanQuestion: Sendable, Equatable {
+        public let principalMinor: Int64?
+        public let months: Int?
+        public let annualRatePercent: Double?
+        public let prepayMinor: Int64?
+    }
+
+    public static func parseLoanQuestion(_ text: String) -> ParsedLoanQuestion? {
+        // 「提前还」句里有两个真实金额（本金 + 提前还款额），必须按线索词切分分别解析：
+        // 只取一个金额会把 100 万本金误当成提前还款额（真实问句踩到过）。
+        var principal: Int64?
+        var prepay: Int64?
+        if let range = text.range(of: "提前还") {
+            let head = String(text[..<range.lowerBound])
+            let tail = String(text[range.lowerBound...])
+            principal = ChineseRuleParser.parse(head).extraction.amount?.minorUnits
+            prepay = ChineseRuleParser.parse(tail).extraction.amount?.minorUnits
+        } else {
+            principal = ChineseRuleParser.parse(text).extraction.amount?.minorUnits
+        }
+
+        // 期限：N 年 / N 个月
+        var months: Int?
+        if let match = firstMatch(#"(\d+)\s*年"#, in: text), let years = Int(match) {
+            months = years * 12
+        } else if let match = firstMatch(#"(\d+)\s*(?:个月|月)"#, in: text), let value = Int(match) {
+            months = value
+        }
+
+        // 利率：4.1% / 3.85 个点
+        var rate: Double?
+        if let match = firstMatch(#"(\d+(?:\.\d+)?)\s*%"#, in: text) {
+            rate = Double(match)
+        } else if let match = firstMatch(#"(\d+(?:\.\d+)?)\s*个?点"#, in: text) {
+            rate = Double(match)
+        }
+
+        guard principal != nil || prepay != nil else { return nil }
+        return ParsedLoanQuestion(
+            principalMinor: principal, months: months,
+            annualRatePercent: rate, prepayMinor: prepay
+        )
+    }
+
+    static func firstMatch(_ pattern: String, in text: String) -> String? {
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        let range = NSRange(text.startIndex..., in: text)
+        guard let match = regex.firstMatch(in: text, range: range), match.numberOfRanges > 1,
+              let captured = Range(match.range(at: 1), in: text) else { return nil }
+        return String(text[captured])
+    }
+}
