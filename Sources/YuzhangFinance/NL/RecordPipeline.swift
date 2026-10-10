@@ -162,7 +162,8 @@ public final class RecordPipeline: Sendable {
     public func confirm(
         _ draft: TransactionDraft,
         rawInput: String,
-        source: TransactionSource
+        source: TransactionSource,
+        receiptPath: String? = nil
     ) async throws -> Transaction {
         guard let amount = draft.resolvedAmount else { throw RecordPipelineError.missingAmount }
         guard let accountID = draft.resolvedAccountID else { throw RecordPipelineError.missingAccount }
@@ -187,6 +188,9 @@ public final class RecordPipeline: Sendable {
             merchantID: draft.resolvedMerchantID,
             categoryID: draft.resolvedCategoryID,
             note: draft.extraction.note,
+            // 原始输入落库：这是"事后能追溯、能修正"的前提
+            rawInput: rawInput.isEmpty ? nil : rawInput,
+            receiptPath: receiptPath,
             source: source
         )
         let transaction = try await ledger.record(command)

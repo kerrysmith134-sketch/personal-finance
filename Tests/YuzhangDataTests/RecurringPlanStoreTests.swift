@@ -34,7 +34,7 @@ final class RecurringPlanStoreTests: XCTestCase {
     }
 
     func testMigrationReachesLatestVersion() async throws {
-        XCTAssertGreaterThanOrEqual(Migrations.latestVersion, 10)
+        XCTAssertGreaterThanOrEqual(Migrations.latestVersion, 11)
         // 迁移跑完后表必须存在且可查（建表失败这里会直接抛错）
         let plans = try await store.fetchRecurringPlans()
         XCTAssertTrue(plans.isEmpty)
@@ -142,4 +142,69 @@ final class RecurringPlanStoreTests: XCTestCase {
         XCTAssertEqual(calendar.component(.month, from: loaded[0].nextDueAt), 8, "8/15 是下一期")
         XCTAssertEqual(loaded[0].generatedCount, 3)
     }
+}
+
+
+// MARK: - 迁移 011 的表重建（真实风险点：transactions 被 transaction_operations 外键引用）
+
+extension RecurringPlanStoreTests {
+    /// 011 要重建 `transactions`（去掉写死枚举的 source CHECK）。
+    /// 但 `transaction_operations.transaction_id` 外键指向它，且有子行——
+    /// 在**外键开启**的情况下 `DROP TABLE transactions` 会失败（SQLite 官方 12 步流程
+    /// 的第一步就是关掉外键）。这条用例专门锁住"老库带着数据升级"这个真实场景。
+    func testMigration011RebuildsTransactionsWithChildRows() async throws {
+        let path = FileManager.default.temporaryDirectory
+            .appendingPathComponent("yz-mig011-\(UUID().uuidString).sqlite")
+        defer { try? FileManager.default.removeItem(at: path) }
+
+        // 1) 先建到一个"旧版本"的库：直接用最新版建库后手工降版本会缺列，所以这里
+        //    走真实路径——第一次打开即完成全部迁移。
+        let store = try LedgerStore(path: path.path)
+        let account = try await store.ensureAccount(name: "现金", type: .cash, currency: .cny)
+        let transaction = try await store.record(LedgerRecordCommand(
+            idempotencyKey: IdempotencyKey("mig011"),
+            type: .expense,
+            amount: Money(unchecked: 1_000, currency: .cny),
+            accountID: account.id,
+            occurredAt: Date(),
+            source: .manual
+        ))
+        _ = try await store.record(LedgerRecordCommand(
+            idempotencyKey: IdempotencyKey("mig011-child"),
+            type: .expense, amount: Money(unchecked: 200, currency: .cny),
+            accountID: account.id, occurredAt: Date(), source: .manual
+        ))
+        let claimed = try await store.fetchTransactions()
+        XCTAssertEqual(claimed.count, 2)
+        XCTAssertNotNil(transaction.id)
+
+        // 2) **把版本压回 10** 再重开 —— 这才是真实场景：老库带着数据与子行升级到 11。
+        //    （只重开一次不会触发 011：迁移在上面建库时已经跑完了，
+        //     那样测不到"有子行的表重建"，等于没测。）
+        try rawExecute("PRAGMA user_version = 10", at: path.path)
+        let reopened = try LedgerStore(path: path.path)
+        let reloaded = try await reopened.fetchTransactions()
+        XCTAssertEqual(reloaded.count, 2, "重建表不能丢数据")
+        XCTAssertTrue(reloaded.allSatisfy { $0.rawInput == nil && $0.receiptPath == nil })
+
+        // 3) 新来源可写入（旧库的 CHECK 若还在，这里会失败）
+        let recurring = try await reopened.record(LedgerRecordCommand(
+            idempotencyKey: IdempotencyKey("mig011-recurring"),
+            type: .expense, amount: Money(unchecked: 300, currency: .cny),
+            accountID: account.id, occurredAt: Date(),
+            rawInput: "房贷还款 300 每月15号", source: .recurring
+        ))
+        XCTAssertEqual(recurring.source, .recurring)
+        XCTAssertEqual(recurring.rawInput, "房贷还款 300 每月15号")
+    }
+}
+
+/// 直接用 sqlite3 命令行改 user_version（模拟"老库"）。测试专用。
+private func rawExecute(_ sql: String, at path: String) throws {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/sqlite3")
+    process.arguments = [path, sql]
+    try process.run()
+    process.waitUntilExit()
+    XCTAssertEqual(process.terminationStatus, 0, "sqlite3 执行失败：\(sql)")
 }

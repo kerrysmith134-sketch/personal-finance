@@ -64,8 +64,13 @@ public final class FinancialAPI: Sendable {
         return try await pipeline.draft(fromResolved: extraction, rawInput: rawInput)
     }
 
-    public func confirm(_ draft: TransactionDraft, rawInput: String, source: TransactionSource) async throws -> Transaction {
-        try await pipeline.confirm(draft, rawInput: rawInput, source: source)
+    public func confirm(
+        _ draft: TransactionDraft,
+        rawInput: String,
+        source: TransactionSource,
+        receiptPath: String? = nil
+    ) async throws -> Transaction {
+        try await pipeline.confirm(draft, rawInput: rawInput, source: source, receiptPath: receiptPath)
     }
 
     // MARK: Home（State + Safe-to-Spend）

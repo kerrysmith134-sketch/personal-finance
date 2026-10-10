@@ -4,7 +4,7 @@ import Foundation
 // 001 基线对应 Migrations/001_initial.sql；两处必须同步维护（测试校验一致性）。
 
 enum Migrations {
-    static let latestVersion: Int64 = 10
+    static let latestVersion: Int64 = 11
 
     static let migration001 = """
     -- 语账 Ledger 基线（Truth 表族 + 版本表）
@@ -146,6 +146,10 @@ enum Migrations {
         if current < 10 {
             try applyStep(db, migration010RecurringPlans, toVersion: 10)
         }
+        if current < 11 {
+            // 011 要**重建 transactions 表**，必须走专用流程（见 applyTableRebuild）
+            try applyTableRebuild(db, migration011TransactionOrigin, toVersion: 11)
+        }
     }
 
     /// 单步迁移：独立事务 + 版本戳；失败整体回滚（docs/03 §4）。
@@ -160,6 +164,84 @@ enum Migrations {
             throw error
         }
     }
+
+    /// 重建表专用迁移：**先关外键**，再在一个事务里换表，最后做外键自检。
+    ///
+    /// 为什么不能用 applyStep：`transaction_operations.transaction_id` 外键指向 `transactions`，
+    /// 且已有子行。开着外键 `DROP TABLE transactions` 会直接以
+    /// `FOREIGN KEY constraint failed` 失败——**所有老用户的升级都会卡在这里**（实测踩到）。
+    /// SQLite 官方 12 步流程的第一步就是 `PRAGMA foreign_keys=OFF`；
+    /// 而且这个 PRAGMA **在事务内会被静默忽略**，所以必须在 BEGIN 之前设置。
+    private static func applyTableRebuild(_ db: SQLiteDatabase, _ sql: String, toVersion v: Int64) throws {
+        try db.execute("PRAGMA foreign_keys=OFF")
+        defer { try? db.execute("PRAGMA foreign_keys=ON") }
+
+        try db.execute("BEGIN IMMEDIATE")
+        do {
+            try db.execute(sql)
+            // 换表后必须自检：不能留下悬空引用（有任何违例就整体回滚，宁可升级失败也不留坏数据）
+            let violations = try db.rows("PRAGMA foreign_key_check")
+            guard violations.isEmpty else {
+                throw DatabaseError.executionFailed(
+                    sql: "PRAGMA foreign_key_check",
+                    message: "表重建后存在 \(violations.count) 处外键违例，已回滚"
+                )
+            }
+            try db.execute("PRAGMA user_version = \(v)")
+            try db.execute("COMMIT")
+        } catch {
+            try? db.execute("ROLLBACK")
+            throw error
+        }
+    }
+
+    /// 011：账目保留**原始输入**与**小票图片路径**。
+    ///
+    /// 用户反馈："点开也没保存原始的输入（语音和图片），做不到追溯和手动修正。"
+    /// 确实——`rawInput` 此前只用来算幂等键，没落库。没有它，用户看到金额不对时
+    /// 无从判断是识别错了还是当时说错了，也就谈不上修正。
+    /// 只存图片的**路径**不存二进制：账本库要保持小而快，图片放沙盒文件系统。
+    ///
+    /// 实现上必须**重建表**（而不是 ALTER ADD COLUMN）：`transactions.source` 上有一条
+    /// `CHECK (source IN ('voice','text','manual','siri','import'))` —— 它把领域枚举
+    /// 抄进了 schema，于是每加一个来源（这次的 receipt / recurring）都需要重建表。
+    /// 既然要重建，就把这条 CHECK **去掉**：来源的取值由领域层把关，
+    /// schema 不该成为每次扩展的绊脚石（其余约束原样保留）。
+    ///
+    /// 这是 SQLite 官方推荐的 12 步流程的紧凑写法，全程在一个迁移事务里。
+    static let migration011TransactionOrigin = """
+    CREATE TABLE transactions_new (
+        id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL REFERENCES accounts(id),
+        destination_account_id TEXT REFERENCES accounts(id),
+        type TEXT NOT NULL CHECK (type IN ('income','expense','transfer','refund')),
+        amount_minor INTEGER NOT NULL CHECK (amount_minor > 0),
+        currency_code TEXT NOT NULL,
+        occurred_at TEXT NOT NULL,
+        merchant_id TEXT REFERENCES merchants(id),
+        category_id TEXT REFERENCES categories(id),
+        note TEXT,
+        raw_input TEXT,
+        receipt_path TEXT,
+        source TEXT NOT NULL,
+        financial_status TEXT NOT NULL DEFAULT 'active' CHECK (financial_status IN ('active','deleted','reversed')),
+        workflow_status TEXT NOT NULL DEFAULT 'confirmed' CHECK (workflow_status IN ('draft','pendingConfirmation','confirmed','rejected')),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    INSERT INTO transactions_new
+        (id,account_id,destination_account_id,type,amount_minor,currency_code,occurred_at,
+         merchant_id,category_id,note,source,financial_status,workflow_status,created_at,updated_at)
+    SELECT id,account_id,destination_account_id,type,amount_minor,currency_code,occurred_at,
+           merchant_id,category_id,note,source,financial_status,workflow_status,created_at,updated_at
+    FROM transactions;
+    DROP TABLE transactions;
+    ALTER TABLE transactions_new RENAME TO transactions;
+    CREATE INDEX idx_transactions_occurred_at ON transactions(occurred_at);
+    CREATE INDEX idx_transactions_account ON transactions(account_id);
+    CREATE INDEX idx_transactions_category ON transactions(category_id);
+    CREATE INDEX idx_transactions_merchant ON transactions(merchant_id);
+    """
 
     /// 010：用户**声明**的重复记账计划（订阅/房贷/房租这类）。
     ///

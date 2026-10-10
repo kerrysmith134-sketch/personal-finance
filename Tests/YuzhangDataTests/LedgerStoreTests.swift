@@ -193,3 +193,51 @@ final class LedgerStoreTests: XCTestCase {
         XCTAssertEqual(events.first?.effects.count, 1)
     }
 }
+
+
+// MARK: - 原始输入可追溯（用户反馈"点开没保存原始输入，做不到追溯和修正"）
+
+extension LedgerStoreTests {
+    /// 记账时落库的**原始输入**与小票图片路径，必须能原样读回来。
+    /// 这是"事后能追溯、能手动修正"的前提——少了它，用户看到金额不对时无从判断错在哪。
+    func testRawInputAndReceiptPathSurviveRoundTrip() async throws {
+        let store = try LedgerStore(inMemory: true)
+        let account = try await store.ensureAccount(name: "现金", type: .cash, currency: .cny)
+        let transaction = try await store.record(LedgerRecordCommand(
+            idempotencyKey: IdempotencyKey("origin-test"),
+            type: .expense,
+            amount: Money(unchecked: 4_823, currency: .cny),
+            accountID: account.id,
+            occurredAt: Date(),
+            rawInput: "房贷还款 4823 每个月15号都还",
+            receiptPath: "abc-123.jpg",
+            source: .receipt
+        ))
+        XCTAssertEqual(transaction.rawInput, "房贷还款 4823 每个月15号都还")
+        XCTAssertEqual(transaction.receiptPath, "abc-123.jpg")
+        XCTAssertEqual(transaction.source, .receipt)
+
+        // 从库里重新读（确认不是只在内存对象上）
+        let reloaded = try await store.fetchTransactions().first { $0.id == transaction.id }
+        XCTAssertEqual(reloaded?.rawInput, "房贷还款 4823 每个月15号都还")
+        XCTAssertEqual(reloaded?.receiptPath, "abc-123.jpg")
+        XCTAssertEqual(reloaded?.source, .receipt, "来源也要留住，详情页据此说明『这笔怎么来的』")
+    }
+
+    /// 语音来源与按计划生成的来源都要能存下来。
+    func testAllTransactionSourcesRoundTrip() async throws {
+        let store = try LedgerStore(inMemory: true)
+        let account = try await store.ensureAccount(name: "现金", type: .cash, currency: .cny)
+        for (index, source) in TransactionSource.allCases.enumerated() {
+            let transaction = try await store.record(LedgerRecordCommand(
+                idempotencyKey: IdempotencyKey("src-\(index)"),
+                type: .expense,
+                amount: Money(unchecked: 100, currency: .cny),
+                accountID: account.id,
+                occurredAt: Date(),
+                source: source
+            ))
+            XCTAssertEqual(transaction.source, source)
+        }
+    }
+}

@@ -13,6 +13,10 @@ public enum TransactionSource: String, Codable, Sendable, CaseIterable {
     case text
     case manual
     case siri
+    /// 小票识别记的账。与 text 区分开，详情页才能说清"这笔是怎么来的"。
+    case receipt
+    /// 按重复计划自动生成的一期。用户看到"这笔是系统生成的"才能正确归因。
+    case recurring
     case importing = "import"
 }
 
@@ -43,6 +47,14 @@ public struct Transaction: Hashable, Codable, Sendable {
     public var merchantID: MerchantID?
     public var categoryID: CategoryID?
     public var note: String?
+    /// 这笔账的**原始输入**（用户说的那句话 / 小票的识别文本 / 导入行的原文）。
+    ///
+    /// 为什么要存：不存就无法追溯——用户看到金额不对时，需要知道"我当时说的是什么"
+    /// 才能判断是识别错了还是自己说错了，也才谈得上手动修正。
+    public var rawInput: String?
+    /// 小票图片在沙盒里的相对路径（仅 image 来源有）。存路径不存二进制，
+    /// 避免把几 MB 的图片塞进账本数据库。
+    public var receiptPath: String?
     public var source: TransactionSource
     public var financialStatus: FinancialStatus
     public var workflowStatus: WorkflowStatus
@@ -59,6 +71,8 @@ public struct Transaction: Hashable, Codable, Sendable {
         merchantID: MerchantID? = nil,
         categoryID: CategoryID? = nil,
         note: String? = nil,
+        rawInput: String? = nil,
+        receiptPath: String? = nil,
         source: TransactionSource,
         financialStatus: FinancialStatus = .active,
         workflowStatus: WorkflowStatus = .confirmed,
@@ -74,6 +88,8 @@ public struct Transaction: Hashable, Codable, Sendable {
         self.merchantID = merchantID
         self.categoryID = categoryID
         self.note = note
+        self.rawInput = rawInput
+        self.receiptPath = receiptPath
         self.source = source
         self.financialStatus = financialStatus
         self.workflowStatus = workflowStatus

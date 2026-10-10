@@ -255,6 +255,36 @@ final class AppModel {
 
     var detailTransaction: YuzhangDomain.Transaction?
 
+    /// 小票图片目录：Documents/receipts。
+    static func receiptsDirectory() -> URL? {
+        guard let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return nil }
+        let directory = documents.appendingPathComponent("receipts", isDirectory: true)
+        if !FileManager.default.fileExists(atPath: directory.path) {
+            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        return directory
+    }
+
+    /// 保存小票图片，返回**文件名**（不是绝对路径——App 更新会换容器目录，
+    /// 存绝对路径下次就打不开了）。
+    static func saveReceiptImage(_ data: Data) -> String? {
+        guard let directory = receiptsDirectory() else { return nil }
+        let name = UUID().uuidString + ".jpg"
+        do {
+            try data.write(to: directory.appendingPathComponent(name), options: .atomic)
+            return name
+        } catch {
+            return nil
+        }
+    }
+
+    /// 读取小票图片（详情页展示用）。读不到就返回 nil，界面如实降级。
+    static func receiptImageURL(named name: String) -> URL? {
+        guard let directory = receiptsDirectory() else { return nil }
+        let url = directory.appendingPathComponent(name)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
     /// 全局一次性提示（成功/失败）。改分类、改账户名这类动作发生在「我的」页，
     /// 而 RecordSession 的错误只渲染在首页输入条——在那儿报错等于没报。
     struct UserNotice: Identifiable, Equatable {
@@ -868,8 +898,13 @@ final class AppModel {
         }
         session.showDraft(draft)
         receiptRawText = ocr.text
+        // 小票图片落盘：只存文件不存库（库要保持小而快）。
+        // 存下来是为了"事后能追溯"——用户核对金额时要能重新看到那张原图。
+        let imageName = Self.saveReceiptImage(imageData)
         if !pendingDrafts.contains(where: { $0.draft == draft }) {   // 防重复：同一张票只入队一次
-            pendingDrafts.append(PendingDraft(draft: draft, raw: ocr.text))
+            pendingDrafts.append(PendingDraft(
+                draft: draft, raw: ocr.text, source: .receipt, receiptPath: imageName
+            ))
         }
         // 极端情况：连金额都没有 → 明确告诉用户怎么办
         if draft.resolvedAmount == nil {
@@ -1436,7 +1471,7 @@ final class AppModel {
     func confirmPendingDraft(_ id: UUID) async {
         guard let api, let entry = pendingDrafts.first(where: { $0.id == id }) else { return }
         do {
-            _ = try await api.confirm(entry.draft, rawInput: entry.raw, source: .text)
+            _ = try await api.confirm(entry.draft, rawInput: entry.raw, source: entry.source, receiptPath: entry.receiptPath)
             pendingDrafts.removeAll { $0.id == id }
             // 用户说过"每个月15号都还"→ 确认这一笔的同时把重复计划建起来，
             // 下个月就不用再打一遍。**只有用户显式表达过**才自动建（猜测的要手动开）。
@@ -1461,7 +1496,7 @@ final class AppModel {
         var reasons: [String] = []
         for entry in pendingDrafts {
             do {
-                _ = try await api.confirm(entry.draft, rawInput: entry.raw, source: .voice)
+                _ = try await api.confirm(entry.draft, rawInput: entry.raw, source: entry.source, receiptPath: entry.receiptPath)
                 // 与逐笔确认走同一条逻辑：否则"全部确认"会漏掉重复计划的建立
                 await establishRecurringPlanIfNeeded(for: entry)
             } catch {
@@ -1504,6 +1539,10 @@ final class AppModel {
         /// `recurring_occurrences.transaction_id` 补上，以及界面上标注「按计划生成」。
         var recurringPlanID: RecurringPlanID?
         var periodKey: String?
+        /// 这笔的来源（语音/文本/小票/按计划生成）——详情页据此说明"怎么来的"。
+        var source: TransactionSource = .text
+        /// 小票图片在沙盒 Documents 下的文件名（相对路径，避免容器路径变化失效）。
+        var receiptPath: String?
 
         var isFromPlan: Bool { recurringPlanID != nil }
     }
@@ -1632,7 +1671,8 @@ final class AppModel {
                 draft: draft,
                 raw: "\(occurrence.name) \(Double(occurrence.amountMinor) / 100)（按\(plans.first { $0.id == occurrence.planID }?.cadence.summary ?? "计划")自动生成）",
                 recurringPlanID: occurrence.planID,
-                periodKey: occurrence.periodKey
+                periodKey: occurrence.periodKey,
+                source: .recurring
             ))
         }
         // **逐期**落库并推进（每期一个事务）。即使草稿被用户丢弃，这一期也算"已生成"，
@@ -1970,6 +2010,9 @@ struct RootView: View {
         // 附件槽等 @escaping 闭包捕获不可变别名（Strict Concurrency：不捕获可变 @Bindable 局部变量）
         let modelRef = model
         return NavigationStack {
+            // ScrollViewReader 只为 QA 截图服务：yuzhang.debugScrollTo=recent-transactions
+            // 时自动滚到指定区块（首页很长，屏外的区块否则没法验收）。
+            ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: YZSpacing.large) {
                     // 第一屏：我现在能花多少 + 立即记账（最高频动作紧跟主卡）
@@ -2103,9 +2146,20 @@ struct RootView: View {
 
                     // 第五层：最近交易（明细归账本页，首页只留最近 5 笔）
                     recentTransactions
+                        .id("recent-transactions")
                         .padding(.horizontal, YZSpacing.large)
                 }
                 .padding(.vertical, YZSpacing.large)
+            }
+            .task {
+                // QA/截图：滚到指定区块（首页很长，屏外区块没法直接验收）。
+                // 用 .task + 延迟而不是 .onAppear：onAppear 触发时布局还没完成，
+                // scrollTo 会静默无效（实测第一次就是这么失败的）。
+                guard let target = UserDefaults.standard.string(forKey: "yuzhang.debugScrollTo"),
+                      !target.isEmpty else { return }
+                try? await Task.sleep(for: .seconds(1.2))
+                proxy.scrollTo(target, anchor: .top)
+            }
             }
             .navigationTitle("语账")
             .refreshable { await model.refresh() }
@@ -2516,13 +2570,11 @@ struct RootView: View {
                 ForEach(model.transactions.filter { $0.financialStatus == .active }.suffix(8).reversed(), id: \.id) { tx in
                     Button { model.detailTransaction = tx } label: {
                     HStack(spacing: 10) {
-                        Image(systemName: Self.typeSymbol(tx.type))
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 26, height: 26)
-                            .background(Self.typeTint(tx.type).gradient, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        // 显示**分类**而不是"支出/收入"：用户反馈"每次支出就只显示支出，
+                        // 没有直接分类"——类型是账本的记账口径，分类才是用户认得的语言。
+                        CategoryBadge(name: Self.rowTitle(tx, model: model))
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(Self.typeLabel(tx.type)).font(YZTypography.meta)
+                            Text(Self.rowTitle(tx, model: model)).font(YZTypography.meta)
                             Text(DateFormatter.shortString(tx.occurredAt))
                                 .font(YZTypography.meta).foregroundStyle(.secondary)
                         }
@@ -2608,6 +2660,20 @@ struct RootView: View {
             }
             .padding(.horizontal, YZSpacing.large)
         }
+    }
+
+    /// 列表里显示的名字：**分类优先**，没有分类才退到"支出/收入"。
+    /// 用户口中的"这是什么账"指的就是分类。
+    static func rowTitle(_ tx: YuzhangDomain.Transaction, model: AppModel) -> String {
+        if let categoryID = tx.categoryID,
+           let name = model.categories.first { $0.id == categoryID }?.name {
+            return name
+        }
+        if let merchantID = tx.merchantID,
+           let name = model.merchantNames[merchantID], !name.isEmpty {
+            return name
+        }
+        return typeLabel(tx.type)
     }
 
     static func typeLabel(_ type: TransactionType) -> String {

@@ -125,6 +125,8 @@ public actor LedgerStore {
                 merchantID: command.merchantID,
                 categoryID: command.categoryID,
                 note: command.note,
+                rawInput: command.rawInput,
+                receiptPath: command.receiptPath,
                 source: command.source,
                 createdAt: now,
                 updatedAt: now
@@ -234,8 +236,8 @@ public actor LedgerStore {
             """
             INSERT INTO transactions
             (id,account_id,destination_account_id,type,amount_minor,currency_code,occurred_at,
-             merchant_id,category_id,note,source,financial_status,workflow_status,created_at,updated_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+             merchant_id,category_id,note,raw_input,receipt_path,source,financial_status,workflow_status,created_at,updated_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """,
             [
                 .text(t.id.rawValue.uuidString), .text(t.accountID.rawValue.uuidString),
@@ -245,6 +247,8 @@ public actor LedgerStore {
                 t.merchantID.map { .text($0.rawValue.uuidString) } ?? .null,
                 t.categoryID.map { .text($0.rawValue.uuidString) } ?? .null,
                 t.note.map { .text($0) } ?? .null,
+                t.rawInput.map { .text($0) } ?? .null,
+                t.receiptPath.map { .text($0) } ?? .null,
                 .text(t.source.rawValue), .text(t.financialStatus.rawValue),
                 .text(t.workflowStatus.rawValue),
                 .text(ISO8601.string(from: t.createdAt)), .text(ISO8601.string(from: t.updatedAt)),
@@ -326,6 +330,8 @@ public actor LedgerStore {
             merchantID: row["merchant_id"]?.text.flatMap(UUID.init(uuidString:)).map(MerchantID.init),
             categoryID: row["category_id"]?.text.flatMap(UUID.init(uuidString:)).map(CategoryID.init),
             note: row["note"]?.text,
+            rawInput: row["raw_input"]?.text,
+            receiptPath: row["receipt_path"]?.text,
             source: TransactionSource(rawValue: row["source"]?.text ?? "") ?? .manual,
             financialStatus: FinancialStatus(rawValue: row["financial_status"]?.text ?? "") ?? .active,
             workflowStatus: WorkflowStatus(rawValue: row["workflow_status"]?.text ?? "") ?? .confirmed,

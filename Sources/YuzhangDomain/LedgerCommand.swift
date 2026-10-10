@@ -46,6 +46,9 @@ public struct LedgerRecordCommand: Sendable {
     public let merchantID: MerchantID?
     public let categoryID: CategoryID?
     public let note: String?
+    /// 原始输入与来源（见 Transaction.rawInput 的说明）——落库后详情页可追溯。
+    public let rawInput: String?
+    public let receiptPath: String?
     public let source: TransactionSource
 
     public init(
@@ -61,6 +64,8 @@ public struct LedgerRecordCommand: Sendable {
         merchantID: MerchantID? = nil,
         categoryID: CategoryID? = nil,
         note: String? = nil,
+        rawInput: String? = nil,
+        receiptPath: String? = nil,
         source: TransactionSource
     ) {
         self.id = id
@@ -75,6 +80,8 @@ public struct LedgerRecordCommand: Sendable {
         self.merchantID = merchantID
         self.categoryID = categoryID
         self.note = note
+        self.rawInput = rawInput
+        self.receiptPath = receiptPath
         self.source = source
     }
 

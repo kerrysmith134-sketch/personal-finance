@@ -1298,6 +1298,18 @@ struct TransactionDetailSheet: View {
     @State private var editDate: Date = Date()
     @State private var loaded = false
 
+    static func sourceLabel(_ source: TransactionSource) -> String {
+        switch source {
+        case .voice: return "语音"
+        case .text: return "文字"
+        case .manual: return "手动"
+        case .siri: return "Siri"
+        case .receipt: return "小票识别"
+        case .recurring: return "按重复计划生成"
+        case .importing: return "账单导入"
+        }
+    }
+
     static func typeLabel(_ type: TransactionType) -> String {
         switch type {
         case .expense: return "支出"
@@ -1363,6 +1375,39 @@ struct TransactionDetailSheet: View {
                 } footer: {
                     // 讲清"能改"与"怎么改"——账本历史不重写，但用户不必自己删了重记
                     Text("修改会保留原记录（冲销 + 按新值重记一笔），账本历史仍可追溯。")
+                }
+                // 溯源：这笔怎么来的、原话是什么、小票长什么样。
+                // 用户反馈"点开也没保存原始的输入（语音和图片），做不到追溯和手动修正"——
+                // 没有这一块，看到金额不对时无从判断是识别错了还是当时说错了。
+                Section {
+                    LabeledContent("来源", value: Self.sourceLabel(transaction.source))
+                    if let raw = transaction.rawInput, !raw.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("原始输入").font(YZTypography.meta).foregroundStyle(.secondary)
+                            Text(raw)
+                                .font(YZTypography.primary)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                    if let path = transaction.receiptPath,
+                       let url = AppModel.receiptImageURL(named: path),
+                       let image = UIImage(contentsOfFile: url.path) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("小票原图").font(YZTypography.meta).foregroundStyle(.secondary)
+                            Image(uiImage: image)
+                                .resizable()
+                                .scaledToFit()
+                                .frame(maxHeight: 220)
+                                .clipShape(RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
+                        }
+                    }
+                } header: {
+                    Text("这笔是怎么来的")
+                } footer: {
+                    if transaction.rawInput == nil, transaction.receiptPath == nil {
+                        Text("这笔没有留下原始输入（可能是早前版本记的或导入的账）。")
+                    }
                 }
                 Section("分类与备注") {
                     Picker("分类", selection: $categoryID) {
