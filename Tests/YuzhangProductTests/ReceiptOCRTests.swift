@@ -640,3 +640,42 @@ extension ReceiptOCRTests {
         XCTAssertTrue(configured.headline.contains("退回本地"), "要说明失败时的降级行为")
     }
 }
+
+// MARK: - 密钥存储搬迁（密钥不该躺在 UserDefaults 明文里）
+
+extension ReceiptOCRTests {
+    /// 搬迁：读到旧明文 → 写进安全存储 → **抹掉旧位置**（否则搬了等于没搬）。
+    func testMigratesLegacyKeyIntoSecureStoreAndRemovesPlaintext() throws {
+        let suiteName = "yz-secret-tests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        defaults.set("sk-legacy-secret", forKey: SecretMigration.defaultsKey)
+        let secure = InMemorySecretStore()
+
+        let migrated = SecretMigration.migrateToSecureStore(
+            key: SecretMigration.defaultsKey, secureStore: secure, defaults: defaults
+        )
+        XCTAssertTrue(migrated)
+        XCTAssertEqual(secure.read(SecretMigration.defaultsKey), "sk-legacy-secret", "密钥应进入安全存储")
+        XCTAssertNil(defaults.string(forKey: SecretMigration.defaultsKey), "明文位置必须被抹掉")
+    }
+
+    /// 幂等：没有旧值时不做事；重复调用不会把已有密钥弄丢。
+    func testMigrationIsIdempotentAndNonDestructive() throws {
+        let suiteName = "yz-secret-tests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let secure = InMemorySecretStore()
+
+        XCTAssertFalse(SecretMigration.migrateToSecureStore(
+            key: SecretMigration.defaultsKey, secureStore: secure, defaults: defaults
+        ), "没有旧值时不该报告搬迁")
+
+        secure.save("sk-already-there", for: SecretMigration.defaultsKey)
+        XCTAssertFalse(SecretMigration.migrateToSecureStore(
+            key: SecretMigration.defaultsKey, secureStore: secure, defaults: defaults
+        ))
+        XCTAssertEqual(secure.read(SecretMigration.defaultsKey), "sk-already-there", "已有密钥不能被覆盖或清掉")
+    }
+}

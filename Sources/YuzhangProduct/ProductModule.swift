@@ -67,3 +67,61 @@ public enum YZMoney {
         return String(format: "%.0f", yuan)
     }
 }
+
+// MARK: - 密钥存储（API Key 不该躺在 UserDefaults 里）
+
+/// 密钥存取抽象。生产用 Keychain（见 App 的 `KeychainSecretStore`），
+/// 测试与降级用内存实现。
+public protocol SecretStoring: AnyObject, Sendable {
+    /// 返回是否写入成功。**失败必须能被上层看到**——密钥写不进安全存储时
+    /// 不能让用户以为"存好了"。
+    @discardableResult func save(_ value: String, for key: String) -> Bool
+    func read(_ key: String) -> String?
+    func delete(_ key: String)
+}
+
+/// 内存实现：测试用；也作为**无法访问 Keychain 时的降级**（此时必须如实告知）。
+public final class InMemorySecretStore: SecretStoring, @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [String: String] = [:]
+    public init() {}
+    @discardableResult
+    public func save(_ value: String, for key: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        storage[key] = value
+        return true
+    }
+    public func read(_ key: String) -> String? {
+        lock.lock(); defer { lock.unlock() }
+        return storage[key]
+    }
+    public func delete(_ key: String) {
+        lock.lock(); defer { lock.unlock() }
+        storage.removeValue(forKey: key)
+    }
+}
+
+/// 把历史版本的密钥从 UserDefaults 搬进安全存储。
+///
+/// 背景：云端 AI 的 API Key 原先存在 `UserDefaults` 里——那只是容器中的一个**明文 plist**，
+/// 任何能读到文件的人（越狱设备、备份提取）都能拿到。密钥属于钥匙串该管的东西。
+/// 这里做一次性搬迁：读到旧值 → 写进安全存储 → **把旧位置抹掉**（否则"搬了"没有意义）。
+public enum SecretMigration {
+    /// 云端 API Key 的存储键（历史上它在 UserDefaults 里，现在应在 Keychain）。
+    public static let defaultsKey = "yuzhang.cloudAI.key"
+
+    /// 返回是否发生了搬迁。
+    @discardableResult
+    public static func migrateToSecureStore(
+        key: String,
+        secureStore: SecretStoring,
+        defaults: UserDefaults = .standard
+    ) -> Bool {
+        guard let legacy = defaults.string(forKey: key), !legacy.isEmpty else { return false }
+        guard secureStore.save(legacy, for: key) else { return false }
+        // 只有确认安全存储里读得回来，才敢删旧值——否则就变成"两边都没了"
+        guard secureStore.read(key) == legacy else { return false }
+        defaults.removeObject(forKey: key)
+        return true
+    }
+}

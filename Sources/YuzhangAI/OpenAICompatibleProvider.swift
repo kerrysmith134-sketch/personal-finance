@@ -24,11 +24,17 @@ public final class OpenAICompatibleProvider: LLMGateway, @unchecked Sendable {
     private let config: OpenAICompatibleConfig
     private let session: URLSession
 
-    public init(config: OpenAICompatibleConfig) {
+    /// `session` 可注入：让超时 / 限流 / 返回乱码这些**一定会发生**的失败路径可被确定性测试
+    /// （默认仍是自己的 ephemeral 会话，生产行为不变）。
+    public init(config: OpenAICompatibleConfig, session: URLSession? = nil) {
         self.config = config
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = config.timeout
-        self.session = URLSession(configuration: configuration)
+        if let session {
+            self.session = session
+        } else {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.timeoutIntervalForRequest = config.timeout
+            self.session = URLSession(configuration: configuration)
+        }
     }
 
     private struct ChatRequest: Encodable {

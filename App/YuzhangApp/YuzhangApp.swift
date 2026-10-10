@@ -109,7 +109,11 @@ final class AppModel {
 
     // 云端 AI 设置（「不冻结」层：Provider 可换；Key 存 UserDefaults 属骨架级，正式版迁移 Keychain）
     var cloudAIEnabled: Bool = UserDefaults.standard.bool(forKey: "yuzhang.cloudAI.enabled")
-    var cloudAPIKey: String = UserDefaults.standard.string(forKey: "yuzhang.cloudAI.key") ?? ""
+    /// 密钥存取：Keychain 优先，并做一次性搬迁（旧版本存在 UserDefaults 里）。
+    nonisolated static let secrets: any SecretStoring = KeychainSecretStore()
+    static let legacyCloudKeyDefaultsKey = "yuzhang.cloudAI.key"
+
+    var cloudAPIKey: String = AppModel.loadCloudAPIKey()
     var cloudBaseURL: String = UserDefaults.standard.string(forKey: "yuzhang.cloudAI.baseURL") ?? "https://api.deepseek.com/v1"
     var cloudModel: String = UserDefaults.standard.string(forKey: "yuzhang.cloudAI.model") ?? "deepseek-chat"
 
@@ -490,11 +494,42 @@ final class AppModel {
         return RecordingLLMGateway(inner: provider, recorder: store)
     }
 
+    /// 读取云端 API Key：先看安全存储，再把历史遗留的 UserDefaults 明文搬迁过来。
+    /// 搬迁失败（例如 Keychain 不可用）时**保留旧值**——宁可暂时还在明文里，
+    /// 也不能让用户"密钥丢了"。
+    nonisolated static func loadCloudAPIKey() -> String {
+        if let existing = secrets.read(legacyCloudKeyDefaultsKey) {
+            YuzhangLog.info("cloud key: 从安全存储读取")
+            return existing
+        }
+        let migrated = SecretMigration.migrateToSecureStore(
+            key: legacyCloudKeyDefaultsKey, secureStore: secrets
+        )
+        let value = secrets.read(legacyCloudKeyDefaultsKey) ?? ""
+        // 搬迁结果要说清楚：Keychain 不可用时会保留明文（宁可这样也不能让密钥"丢了"），
+        // 但这件事不能悄悄发生——运维/排查时需要看得到。
+        YuzhangLog.info("cloud key: 搬迁=\(migrated) 读取到=\(value.isEmpty ? "空" : "有值")")
+        return value
+    }
+
     /// 保存云端 AI 设置并热重建 agent（无需重启）。
     @MainActor
     func saveCloudSettings() async {
         UserDefaults.standard.set(cloudAIEnabled, forKey: "yuzhang.cloudAI.enabled")
-        UserDefaults.standard.set(cloudAPIKey, forKey: "yuzhang.cloudAI.key")
+        // 密钥只进 Keychain；旧位置若还残留则一并抹掉（不留明文副本）
+        let trimmedKey = cloudAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedKey.isEmpty {
+            Self.secrets.delete(Self.legacyCloudKeyDefaultsKey)
+            UserDefaults.standard.removeObject(forKey: Self.legacyCloudKeyDefaultsKey)
+        } else if Self.secrets.save(trimmedKey, for: Self.legacyCloudKeyDefaultsKey) {
+            // 写进安全存储成功 → 抹掉可能存在的明文副本
+            UserDefaults.standard.removeObject(forKey: Self.legacyCloudKeyDefaultsKey)
+        } else {
+            // 安全存储不可用时**不能假装存好了**：保留一份本机明文保证 AI 仍能用，
+            // 但必须明确告诉用户"密钥存在本机、不是系统钥匙串"。
+            UserDefaults.standard.set(trimmedKey, forKey: Self.legacyCloudKeyDefaultsKey)
+            notice("系统钥匙串暂不可用，密钥已存在本机（仅此设备）。建议稍后在「我的」里重新保存一次。", isError: true)
+        }
         UserDefaults.standard.set(cloudBaseURL, forKey: "yuzhang.cloudAI.baseURL")
         UserDefaults.standard.set(cloudModel, forKey: "yuzhang.cloudAI.model")
         guard let pipeline else { return }
