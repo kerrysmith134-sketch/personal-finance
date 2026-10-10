@@ -466,6 +466,41 @@ final class AppModel {
             interventionIDs[record.episodeKey] = record.id
         }
 
+        // Learning Runtime：挖掘行为模式候选 → Learning Firewall → 记忆/拒绝留档。
+        // 已有生效记忆的 key 不重复评估（幂等）；写库只发生在新通过或新被拒时。
+        let learningInput = PersonalModelModulesBuilder.Input(
+            transactions: transactions, categories: categories, accounts: accounts,
+            balances: [:], goals: goalProgress, recurring: recurring,
+            monthlyIncomeMinor: incomeModel?.medianAmountMinor,
+            bufferTargetMinor: bufferMinor, sheet: sheet, profile: profile,
+            memories: memories,
+            interventionOutcomes: pastInterventions.map { (outcome: $0.outcome ?? "", at: $0.createdAt) },
+            forecastBacktest: nil, reference: Date(), timeZone: timeZone
+        )
+        _ = PersonalModelModulesBuilder.build(learningInput)   // 供 get_profile 工具与画像页（标签口径）
+        let learningCandidates = LearningRuntime.mineCandidates(
+            profile: profile, incomeModel: incomeModel, reference: Date()
+        )
+        let learningEvaluations = LearningRuntime.evaluate(
+            candidates: learningCandidates,
+            existingActiveKeys: Set(memories.filter(\.isActive).map(\.key)),
+            reference: Date(), now: Date()
+        )
+        for evaluation in learningEvaluations {
+            if let memory = evaluation.memory {
+                try? await store.saveMemoryItem(memory)
+            }
+            try? await store.logLearningVerdict(
+                key: evaluation.key, value: evaluation.candidate.value,
+                accepted: evaluation.accepted,
+                gates: evaluation.decision.results.map { ($0.gate.rawValue, $0.passed, $0.reason) },
+                confidence: evaluation.decision.confidence, at: Date()
+            )
+        }
+        if !learningEvaluations.isEmpty {
+            memories = (try? await store.fetchMemoryItems()) ?? []
+            learningLog = (try? await store.fetchLearningLog(limit: 12)) ?? []
+
         workQueue = tower.plans.filter { $0.channel != .silent }.map { plan in
             WorkItem(
                 id: plan.candidate.id,
@@ -501,6 +536,8 @@ final class AppModel {
 
         // Personal Financial Model（六层）：长期记忆 + 行为模式 + 偏好 + 决策/预测模型
         memories = (try? await store.fetchMemoryItems()) ?? []
+
+        }
         let model = PersonalModelEngine.build(
             transactions: transactions, accounts: accounts, goals: goals, recurring: recurring,
             incomeModel: incomeModel, forecast: forecast, profile: profile,
