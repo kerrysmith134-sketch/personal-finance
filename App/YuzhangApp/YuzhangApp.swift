@@ -205,31 +205,45 @@ final class AppModel {
         evidenceTransactions = transactions(categoryName: categoryName)
     }
     /// Evidence 下钻：按分类名过滤的交易（Ask 页点击证据行触发）。
+    /// 用户主动改的东西一律要让结果可见：成功给一行确认，失败说明原因。
+    /// 静默 try? 会造成"我明明改了啊"——这是被用户实际投诉过的一类问题。
     @MainActor
     func deleteCategory(_ category: CategoryRecord) async {
         guard let store else { return }
-        try? await store.deleteCategory(category.id)
+        do { try await store.deleteCategory(category.id) }
+        catch { notice("删除分类失败：\(error.localizedDescription)", isError: true); return }
+        notice("已删除「\(category.name)」")
         await refresh()
     }
 
     @MainActor
     func setDefaultAccount(_ account: Account) async {
         guard let store else { return }
-        try? await store.setDefaultAccount(account.id)
+        do { try await store.setDefaultAccount(account.id) }
+        catch { notice("设置默认账户失败：\(error.localizedDescription)", isError: true); return }
+        notice("默认账户已改为「\(account.name)」")
         await refresh()
     }
 
     @MainActor
     func renameCategory(_ category: CategoryRecord, to newName: String) async {
         guard let store else { return }
-        try? await store.renameCategory(category.id, to: newName)
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != category.name else { return }
+        do { try await store.renameCategory(category.id, to: trimmed) }
+        catch { notice("重命名失败：\(error.localizedDescription)", isError: true); return }
+        notice("已改名为「\(trimmed)」")
         await refresh()
     }
 
     @MainActor
     func renameAccount(_ account: Account, to newName: String) async {
         guard let store else { return }
-        try? await store.renameAccount(account.id, to: newName)
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != account.name else { return }
+        do { try await store.renameAccount(account.id, to: trimmed) }
+        catch { notice("重命名失败：\(error.localizedDescription)", isError: true); return }
+        notice("已改名为「\(trimmed)」")
         await refresh()
     }
 
@@ -240,6 +254,20 @@ final class AppModel {
     }
 
     var detailTransaction: YuzhangDomain.Transaction?
+
+    /// 全局一次性提示（成功/失败）。改分类、改账户名这类动作发生在「我的」页，
+    /// 而 RecordSession 的错误只渲染在首页输入条——在那儿报错等于没报。
+    struct UserNotice: Identifiable, Equatable {
+        let id = UUID()
+        let text: String
+        let isError: Bool
+    }
+    var userNotice: UserNotice?
+
+    @MainActor
+    func notice(_ text: String, isError: Bool = false) {
+        withAnimation(.snappy) { userNotice = UserNotice(text: text, isError: isError) }
+    }
 
     /// 单笔编辑（分类/备注）：金额不可改（改金额 = 删除重记，保不变量）。
     @MainActor
@@ -1537,6 +1565,25 @@ struct RootView: View {
             MeScreen()
                 .tabItem { Label { Text("我的") } icon: { BrandTabIcon(kind: .me) } }
                 .tag(3)
+        }
+        // 全局提示条：处处可见，2.6 秒自动消失；失败用琥珀色而不是红色（不制造恐慌）
+        .overlay(alignment: .top) {
+            if let notice = model.userNotice {
+                Label(notice.text, systemImage: notice.isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                    .font(YZTypography.meta.weight(.medium))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14).padding(.vertical, 10)
+                    .background(notice.isError ? AnyShapeStyle(Color.orange.gradient) : AnyShapeStyle(Color.accentColor.gradient),
+                                in: Capsule())
+                    .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
+                    .padding(.horizontal, YZSpacing.large)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .accessibilityAddTraits(.isStaticText)
+                    .task(id: notice.id) {
+                        try? await Task.sleep(for: .seconds(2.6))
+                        withAnimation(.snappy) { model.userNotice = nil }
+                    }
+            }
         }
         .onChange(of: selectedTab) { _, _ in
             Haptics.selection() // 切换触觉（iOS 原生手感）

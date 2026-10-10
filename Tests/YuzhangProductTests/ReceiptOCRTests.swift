@@ -133,12 +133,14 @@ extension ReceiptOCRTests {
     }
 
     /// 没有合计关键词时**不返回 nil**（旧行为会让调用方退回"取第一个数字"，
-    /// 正是真机上把第一道菜价当总价的根因）：改为取票面最大金额并标注需核对。
-    func testNoKeywordFallsBackToLargestWithLowConfidence() {
+    /// 正是真机上把第一道菜价当总价的根因）。
+    /// 现在的取值是明细行之和（比"取最大项"更接近真值：总价 = 各行之和）。
+    func testNoKeywordFallsBackToItemizedSum() {
         let total = ReceiptOCR.extractTotal(in: ["拿铁 32.00", "燕麦曲奇 18.00"])
-        XCTAssertEqual(total?.amountMinor, 3_200, "取较大者作为总价估计")
+        XCTAssertEqual(total?.amountMinor, 5_000, "无合计行时按明细求和（32+18）")
+        XCTAssertEqual(total?.keyword, "明细求和")
         XCTAssertEqual(total?.confidence, .low)
-        XCTAssertTrue(total?.mismatch == true)
+        XCTAssertTrue(total?.mismatch == true, "兜底结果必须标记为需核对")
     }
 
     /// 真机回归用的整张小票：应取到 45.00（此前会取错）。
@@ -151,21 +153,57 @@ extension ReceiptOCRTests {
     }
 }
 
+// MARK: 用户真机案例回归（10 道菜的小票）
+
+extension ReceiptOCRTests {
+    private var tenDishURL: URL {
+        URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "yz_receipt_ten_dish.png")
+    }
+    private var noTotalURL: URL {
+        URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "yz_receipt_no_total.png")
+    }
+
+    /// 用户报告：「一个小票包括我点的 10 个菜，每个菜不同的单价，现在只识别了第一个」
+    /// 端到端从图片跑：10 道菜、合计行用"小字标签 + 大字号金额"（考验行合并），
+    /// 结果必须是总额 260.00，而不是第一道菜的 38.00。
+    func testTenDishReceiptEndToEndGetsTotal() async throws {
+        try XCTSkipUnless(FileManager.default.fileExists(atPath: tenDishURL.path),
+                          "缺少 10 菜小票测试图（跑 scripts/make-receipt-fixture.py 生成）")
+        let data = try Data(contentsOf: tenDishURL)
+        let ocr = try await ReceiptOCR.recognize(imageData: data)
+        let total = try XCTUnwrap(ReceiptOCR.extractTotal(in: ocr.lines),
+                                 "应抽出金额；识别原文：\n\(ocr.text)")
+        XCTAssertEqual(total.amountMinor, 26_000, "10 道菜合计 260.00，实际：\(total.line)")
+    }
+
+    /// 整张票没有合计关键字时，也不能退化成"第一道菜"。
+    func testTenDishReceiptWithoutAnyTotalKeywordEndToEndGetsTotal() async throws {
+        try XCTSkipUnless(FileManager.default.fileExists(atPath: noTotalURL.path),
+                          "缺少无合计小票测试图（跑 scripts/make-receipt-fixture.py 生成）")
+        let data = try Data(contentsOf: noTotalURL)
+        let ocr = try await ReceiptOCR.recognize(imageData: data)
+        let total = try XCTUnwrap(ReceiptOCR.extractTotal(in: ocr.lines),
+                                 "应抽出金额；识别原文：\n\(ocr.text)")
+        XCTAssertEqual(total.amountMinor, 26_000, "明细求和也应为 260.00，实际：\(total.line)")
+        XCTAssertNotEqual(total.amountMinor, 3_800, "绝不能再取第一道菜的单价")
+    }
+}
+
 // MARK: 兜底取数（真实小票：10 道菜、OCR 没读出"合计"）
 
 extension ReceiptOCRTests {
-    /// 用户真机案例：一张有 10 道菜的票，OCR 没识别出合计行，
-    /// 之前会取**第一道菜**的单价（¥12），正确做法是取票面最大金额（总价）。
-    func testFallsBackToLargestAmountWhenNoTotalKeyword() {
+    /// 用户真机案例（原报告的核心问题）：一张有 10 道菜、单价各不相同的票，
+    /// OCR 没识别出合计行。之前取到的是**第一道菜**的单价（¥12，明显错），
+    /// 曾经改为"取票面最大金额"也只是个上界；现在按明细行求和得到真正的总额 ¥309。
+    func testTenDishReceiptWithoutTotalKeywordUsesItemizedSum() {
         let lines = [
             "湘菜馆", "小炒黄牛肉 68.00", "干锅花菜 32.00", "农家小炒肉 45.00",
             "剁椒鱼头 88.00", "清炒时蔬 22.00", "米饭 3.00", "茶位 5.00",
             "酸辣土豆丝 18.00", "紫菜蛋花汤 16.00", "拍黄瓜 12.00",
         ]
         let total = ReceiptOCR.extractTotal(in: lines)
-        XCTAssertEqual(total?.amountMinor, 8_800, "应取最大项（88）作为总价估计，而不是第一道菜 12")
-        XCTAssertEqual(total?.confidence, .low)
-        XCTAssertTrue(total?.mismatch == true, "兜底结果必须标记为需核对")
+        XCTAssertEqual(total?.amountMinor, 30_900, "10 道菜之和 = 309.00，而不是第一道菜 68 或最大项 88")
+        XCTAssertEqual(total?.keyword, "明细求和")
     }
 
     /// 有合计行时不受"最大金额"干扰（合计未必是票面最大值？也要以合计为准）。
@@ -174,5 +212,54 @@ extension ReceiptOCRTests {
         let total = ReceiptOCR.extractTotal(in: lines)
         XCTAssertEqual(total?.amountMinor, 9_800, "有合计就以合计为准")
         XCTAssertEqual(total?.keyword, "合计")
+    }
+
+    /// 明细求和无票面数字佐证时应标为 low 置信度并请用户核对；
+    /// 有合计行时则以合计为准（合计带了优惠/税费，行和只是近似）。
+    func testItemizedSumIsLowConfidenceWithoutPrintedTotal() {
+        let lines = [
+            "川味小馆", "宫保鸡丁 38.00", "水煮牛肉 68.00", "干煸四季豆 26.00",
+            "麻婆豆腐 22.00", "酸辣汤 18.00", "2026-10-10 19:32",
+        ]
+        let total = ReceiptOCR.extractTotal(in: lines)
+        XCTAssertEqual(total?.amountMinor, 17_200, "38+68+26+22+18 = 172.00")
+        XCTAssertEqual(total?.confidence, .low)
+        XCTAssertEqual(total?.mismatch, true)
+
+        // 同一张票若认出了合计行，合计优先（可能含优惠，行和会偏高）
+        let withTotal = lines + ["合计 168.00"]
+        XCTAssertEqual(ReceiptOCR.extractTotal(in: withTotal)?.amountMinor, 16_800)
+    }
+
+    /// 重复计数护栏：合计行被 OCR 读花了（没命中任何关键字），于是它被当成一行商品
+    /// 又加了一遍，行和变成总额的约 2 倍。此时应回落取最大金额，而不是把总额翻倍。
+    func testItemizedSumGuardsAgainstDoubleCountingUnreadTotalLine() {
+        // "合计"被 OCR 读花成"合什"——它仍是一行"带文字 + 一个金额"，会被当成商品行再加一遍
+        let lines = ["食堂", "红烧肉 30.00", "青菜 10.00", "紫菜蛋花汤 8.00", "合什 48.00"]
+        let total = ReceiptOCR.extractTotal(in: lines)
+        XCTAssertEqual(total?.amountMinor, 4_800, "行和 96 是重复计数，真值是 48")
+        XCTAssertEqual(total?.keyword, "最大金额", "重复计数时应回落取最大金额")
+        XCTAssertTrue(total?.mismatch == true)
+    }
+
+    /// 另一层保险：纯数字行（无文字）不算商品行，天然不会重复计数。
+    func testPureNumberLineIsNotTreatedAsItem() {
+        let lines = ["食堂", "红烧肉 30.00", "青菜 10.00", "40.00"]
+        let total = ReceiptOCR.extractTotal(in: lines)
+        XCTAssertEqual(total?.amountMinor, 4_000, "行和 40 与票面 40 一致")
+        XCTAssertEqual(total?.keyword, "明细求和")
+        XCTAssertEqual(total?.confidence, .medium, "行和与票面数字一致 → 可给中等置信度")
+    }
+
+    /// 优惠/折扣行不能把金额加成反向（parseAmounts 只取正数）。
+    func testItemizedSumExcludesDiscountLines() {
+        let lines = [
+            "便利店",
+            "牛奶 12.00",
+            "面包 8.00",
+            "优惠 -3.00",
+        ]
+        let total = ReceiptOCR.extractTotal(in: lines)
+        XCTAssertEqual(total?.amountMinor, 2_000, "优惠行不应被计入明细和")
     }
 }

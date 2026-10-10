@@ -77,22 +77,54 @@ public enum ReceiptOCR {
         }
         // y 从大到小 = 从上到下
         let sorted = fragments.sorted { $0.box.midY > $1.box.midY }
-        let tolerance = 0.015
         var rows: [[Fragment]] = []
+        // 同一行判定：垂直区间重叠 ≥ 较矮者的 50%。
+        // 不用"固定 midY 容差"——小票上「合计」是小字、金额是大字，两者 midY 能差出
+        // 半个行高，固定容差会把它们判成两行，导致关键字行读不到金额（真机上踩到过）。
+        var rowBounds: [CGRect] = []
         for fragment in sorted {
-            if var last = rows.last, let reference = last.first,
-               abs(reference.box.midY - fragment.box.midY) <= tolerance {
-                last.append(fragment)
-                rows[rows.count - 1] = last
+            if let index = rows.indices.last, overlaps(rowBounds[index], fragment.box) {
+                rows[index].append(fragment)
+                rowBounds[index] = rowBounds[index].union(fragment.box)
             } else {
                 rows.append([fragment])
+                rowBounds.append(fragment.box)
             }
         }
-        return rows.map { row in
+        var lines = rows.map { row in
             row.sorted { $0.box.minX < $1.box.minX }
                 .map(\.text)
                 .joined(separator: "  ")
         }
+        // 兜底拼接：OCR 有时把"合计"和金额拆成上下两行（尤其金额用大字号单独居中时）。
+        // 关键字行本身没有数字，而下一行是纯数字 → 认定为同一笔，拼起来。
+        let keywords = paidKeywords + sumKeywords + subtotalKeywords
+        var merged: [String] = []
+        var index = 0
+        while index < lines.count {
+            let current = lines[index]
+            let lower = current.lowercased()
+            let hasDigit = current.rangeOfCharacter(from: .decimalDigits) != nil
+            let isKeywordOnly = !hasDigit && keywords.contains { lower.contains($0.lowercased()) }
+            if isKeywordOnly, index + 1 < lines.count,
+               lines[index + 1].rangeOfCharacter(from: .letters) == nil,
+               lines[index + 1].rangeOfCharacter(from: .decimalDigits) != nil {
+                merged.append(current + "  " + lines[index + 1])
+                index += 2
+                continue
+            }
+            merged.append(current)
+            index += 1
+        }
+        return merged
+    }
+
+    /// 两个包围盒是否属于同一视觉行（垂直重叠足够）。
+    static func overlaps(_ a: CGRect, _ b: CGRect) -> Bool {
+        let overlap = min(a.maxY, b.maxY) - max(a.minY, b.minY)
+        guard overlap > 0 else { return false }
+        let shorter = min(a.height, b.height)
+        return shorter > 0 && overlap >= shorter * 0.5
     }
 
     /// 缩略图降采样（ImageIO 原生，跨平台且省内存）。
@@ -172,15 +204,53 @@ public enum ReceiptOCR {
             return ReceiptTotal(amountMinor: subtotal.amount, line: subtotal.line, keyword: subtotal.keyword,
                                 confidence: .low, mismatch: mismatch)
         }
-        // 兜底（真实小票踩到过）：整张票没有可识别的合计关键词（OCR 把"合计"读错、或版式特殊），
-        // 此时**绝不能取第一个数字**——那是一道菜的价格。消费小票的总金额一定 ≥ 任何单项，
-        // 因此取"票面最大合理金额"作为估计，并标注为最低置信度、请用户核对。
-        if let largest = maxPlausibleAmount(in: lines) {
+        // 兜底一（真实小票踩到过：10 个菜的小票，OCR 把"合计"读错或版式特殊，一个关键词都没命中）。
+        // 此时**绝不能取第一个数字**——那是一道菜的单价。列了明细的小票，总金额 = 各行金额之和，
+        // 所以先按明细行求和；再在票面上找与之吻合的数字（那几乎必然是合计行）。
+        let itemized = itemizedSum(in: lines)
+        let largest = maxPlausibleAmount(in: lines)
+        if itemized.lineCount >= 2 {
+            // 重复计数护栏：小票上若有一个"没被识别的合计行"，它会被当成商品行再加一遍，
+            // 于是行和约为最大金额的 2 倍。这种情况取最大金额才是总额。
+            if let largest, itemized.sumMinor >= largest.amount * 19 / 10, itemized.sumMinor <= largest.amount * 21 / 10 {
+                return ReceiptTotal(amountMinor: largest.amount, line: largest.line, keyword: "最大金额",
+                                    confidence: .low, mismatch: true)
+            }
+            let medium = itemized.sumMinor == largest?.amount
+            return ReceiptTotal(amountMinor: itemized.sumMinor, line: itemized.lastLine, keyword: "明细求和",
+                                confidence: medium ? .medium : .low, mismatch: !medium)
+        }
+        // 兜底二：连明细都认不出来，只能取"票面最大合理金额"。
+        // 消费小票的总金额一定 ≥ 任何单项，故它是可靠上界；标注最低置信度请用户核对。
+        if let largest {
             return ReceiptTotal(amountMinor: largest.amount, line: largest.line, keyword: "最大金额",
                                 confidence: .low, mismatch: true)
         }
         return nil
     }
+
+    /// 明细行金额求和。识别"像商品行"的行：含文字 + 恰有一个金额，
+    /// 且不是合计/支付行、不是优惠折扣行（parseAmounts 只取正数，优惠行会把钱加反）。
+    static func itemizedSum(in lines: [String]) -> (sumMinor: Int64, lineCount: Int, lastLine: String) {
+        let exclude = paidKeywords + sumKeywords + subtotalKeywords
+            + ["优惠", "折扣", "减免", "抹零", "折后", "找零", "账单", "单号", "订单", "电话", "会员", "桌号", "时间", "日期"]
+        var sum: Int64 = 0
+        var count = 0
+        var last = ""
+        for line in lines {
+            let lower = line.lowercased()
+            if exclude.contains(where: { lower.contains($0.lowercased()) }) { continue }
+            let amounts = parseAmounts(line)
+            guard amounts.count == 1, let amount = amounts.first, amount > 0 else { continue }
+            // 商品行必须带文字说明（纯数字行多半是编号/数量）
+            guard line.rangeOfCharacter(from: .letters) != nil else { continue }
+            sum += amount
+            count += 1
+            last = line
+        }
+        return (sum, count, last)
+    }
+
 
     /// 票面最大合理金额（排除日期时间与订单号/手机号）——总金额的可靠上界估计。
     static func maxPlausibleAmount(in lines: [String]) -> (amount: Int64, line: String)? {

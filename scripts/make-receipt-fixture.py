@@ -39,3 +39,39 @@ for text, f in lines:
     y += 78
 img.save(out)
 print(out)
+
+# MARK: 10 道菜的真实版式小票（用户真机报的问题：只识别出第一道菜）
+# 两个变体：
+#   yz_receipt_ten_dish.png   —— 有合计行，且合计用小字标签 + 大字号金额（考验行合并）
+#   yz_receipt_no_total.png   —— 完全没有合计关键字（考验明细求和兜底）
+
+def render(path, lines, title_big=True):
+    img = Image.new("RGB", (W, 90 + 78 * len(lines) + 40), "white")
+    d = ImageDraw.Draw(img)
+    y = 60
+    for text, f in lines:
+        d.text((60, y), text, fill="black", font=f)
+        y += 78
+    img.save(path)
+
+dishes = [
+    "宫保鸡丁", "水煮牛肉", "干煸四季豆", "麻婆豆腐", "酸辣汤",
+    "蒜泥白肉", "番茄炒蛋", "清炒时蔬", "米饭", "酸梅汤",
+]
+prices = ["38.00", "68.00", "26.00", "22.00", "18.00", "42.00", "16.00", "14.00", "4.00", "12.00"]
+total = sum(float(x) for x in prices)  # 260.00
+
+base = [("川味小馆（建国路店）", big), ("------------------------------", font)]
+base += [(f"{d}          {p}", font) for d, p in zip(dishes, prices)]
+
+tmp = tempfile.gettempdir()
+# 变体一：合计行 = 小字"合计" + 大字号金额（不同字号，考验行合并）
+render(os.path.join(tmp, "yz_receipt_ten_dish.png"),
+       base + [("合计", font), (f"{total:.2f}", big), ("2026-10-10 19:32", font)])
+# 变体二：整张票没有任何合计关键字
+render(os.path.join(tmp, "yz_receipt_no_total.png"),
+       base + [("2026-10-10 19:32", font), ("感谢光临", font)])
+print("已生成：")
+for name in ["yz_receipt_fixture.png", "yz_receipt_ten_dish.png", "yz_receipt_no_total.png"]:
+    path = os.path.join(tmp, name)
+    print(" -", path, os.path.exists(path))
