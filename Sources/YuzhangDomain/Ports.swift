@@ -41,6 +41,17 @@ public struct CategoryRecord: Hashable, Codable, Sendable {
     }
 }
 
+/// 月度预算设置端口（updateBudget 动作的承载；nil = 未设预算）。
+public protocol BudgetSettingPort: Sendable {
+    func setMonthlyBudget(minor: Int64?) async throws
+    func monthlyBudget() async throws -> Int64?
+}
+
+/// 记忆写入端口（updateMemory 动作的承载；写入仍须过 Learning Firewall）。
+public protocol MemoryWritingPort: Sendable {
+    func writeMemory(_ item: MemoryItem) async throws
+}
+
 /// Ledger 写入与读取端口（TransactionService 的下游）。
 public protocol LedgerPort: Sendable {
     func record(_ command: LedgerRecordCommand) async throws -> Transaction

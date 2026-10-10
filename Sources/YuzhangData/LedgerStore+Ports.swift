@@ -83,6 +83,33 @@ extension LedgerStore: AIRunRecordingPort {
     }
 }
 
+extension LedgerStore: BudgetSettingPort, MemoryWritingPort {
+    /// 月度预算（updateBudget 动作承载；nil = 未设）。
+    public func setMonthlyBudget(minor: Int64?) async throws {
+        if let minor {
+            try db.run(
+                """
+                INSERT INTO app_settings (key, value, updated_at) VALUES ('monthly_budget', ?, ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+                """,
+                [.text(String(minor)), .text(ISO8601.string(from: Date()))]
+            )
+        } else {
+            try db.run("DELETE FROM app_settings WHERE key = 'monthly_budget'")
+        }
+    }
+
+    public func monthlyBudget() async throws -> Int64? {
+        try db.rows("SELECT value FROM app_settings WHERE key = 'monthly_budget'")
+            .first?["value"]?.text.flatMap(Int64.init)
+    }
+
+    /// updateMemory 动作的写入通道（是否放行由 ActionKernel 的 Learning Firewall 判定）。
+    public func writeMemory(_ item: MemoryItem) async throws {
+        _ = try await saveMemoryItem(item)
+    }
+}
+
 extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory {
     // MARK: - MerchantDirectory
 

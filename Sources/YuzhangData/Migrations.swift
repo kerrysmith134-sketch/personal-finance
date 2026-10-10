@@ -4,7 +4,7 @@ import Foundation
 // 001 基线对应 Migrations/001_initial.sql；两处必须同步维护（测试校验一致性）。
 
 enum Migrations {
-    static let latestVersion: Int64 = 6
+    static let latestVersion: Int64 = 7
 
     static let migration001 = """
     -- 语帐 Ledger 基线（Truth 表族 + 版本表）
@@ -134,6 +134,9 @@ enum Migrations {
         if current < 6 {
             try applyStep(db, migration006IncomeCategories, toVersion: 6)
         }
+        if current < 7 {
+            try applyStep(db, migration007AppSettings, toVersion: 7)
+        }
     }
 
     /// 单步迁移：独立事务 + 版本戳；失败整体回滚（docs/03 §4）。
@@ -189,6 +192,15 @@ enum Migrations {
         created_at TEXT NOT NULL
     );
     CREATE INDEX idx_learning_log_created ON learning_log(created_at);
+    """
+
+    /// 007：应用设置 KV（月度预算等 updateBudget 类动作的持久化位置）。
+    static let migration007AppSettings = """
+    CREATE TABLE app_settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
     """
 
     /// 006：收入/支出分类分离（修数据缺陷：此前只有支出分类，收入被迫归入「其他」）。
