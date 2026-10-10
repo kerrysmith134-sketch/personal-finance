@@ -53,7 +53,9 @@ final class ExporterTests: XCTestCase {
         )
         let data = try LedgerExporter.jsonBackup(accounts: [account], transactions: [tx], events: [event], exportedAt: Date())
         let backup = try LedgerExporter.decodeBackup(data)
-        XCTAssertEqual(backup.schemaVersion, 1)
+        // v2：备份额外携带"分类/商户 ID→名字"，用于换机后重连引用。
+        // （老文件仍可解码：这两个字段是可选的，由 OldBackupWithoutNewFieldsStillDecodes 守着）
+        XCTAssertEqual(backup.schemaVersion, 2)
         XCTAssertEqual(backup.accounts.count, 1)
         XCTAssertEqual(backup.transactions.first?.id, tx.id)
         XCTAssertEqual(backup.transactions.first?.amount.minorUnits, 2_500)

@@ -687,6 +687,17 @@ public struct RestoreReport: Hashable, Sendable {
     public var eventsExisting = 0
     /// 账本一致性问题（恢复后重放校验发现的不一致，按 ID 记录）。
     public var inconsistencies: [String] = []
+    /// 恢复了多少笔账，但它们的分类在本机不存在（v1 备份没带分类名，无法重连）。
+    /// 必须**报出来**：否则用户看到的是"分类突然全变成未分类"，却不知道是迁移不完整。
+    public var danglingCategoryReferences = 0
+    /// 按备份里的分类名在本机新建的分类数（v2 备份会带上名字以重连引用）。
+    public var categoriesCreated = 0
+    /// 按名字匹配到本机已有分类、直接复用（没有重复创建）的数量。
+    public var categoriesReused = 0
+    /// 商户同理（v2 备份带商户名；否则只能清空该列并计数）。
+    public var merchantsCreated = 0
+    public var merchantsReused = 0
+    public var danglingMerchantReferences = 0
 
     public var insertedTotal: Int { accountsInserted + transactionsInserted + eventsInserted }
     public var skippedTotal: Int { accountsExisting + transactionsExisting + eventsExisting }
@@ -700,7 +711,9 @@ extension LedgerStore {
     public func restoreBackup(
         accounts: [Account],
         transactions: [Transaction],
-        events: [EconomicEvent]
+        events: [EconomicEvent],
+        categoryNames: [String: String] = [:],
+        merchantNames: [String: String] = [:]
     ) async throws -> RestoreReport {
         var report = RestoreReport()
         try db.execute("BEGIN IMMEDIATE")
@@ -725,10 +738,73 @@ extension LedgerStore {
                     report.accountsExisting += 1
                 }
             }
+            // 分类引用重连（v2 备份带分类名）：
+            // 备份里的分类 ID 是**旧设备的随机 UUID**，新库不可能相同。
+            // 名字是唯一能跨设备对齐的键——按名字找到/新建本机分类，再把交易指过去。
+            // 没有名字（v1 备份）时只能计数报告，不静默。
+            var remap: [String: CategoryID] = [:]
+            var localCategoryIDs = Set(
+                try db.rows("SELECT id FROM categories").compactMap { $0["id"]?.text }
+            )
+            for (oldID, name) in categoryNames {
+                if localCategoryIDs.contains(oldID) { continue }        // 同一台设备：ID 就是对的
+                if let existing = try? await findCategory(named: name) {
+                    remap[oldID] = existing.id
+                    report.categoriesReused += 1
+                } else if let created = try? await createCategory(name: name, kind: .expense) {
+                    remap[oldID] = created.id
+                    localCategoryIDs.insert(created.id.rawValue.uuidString)
+                    report.categoriesCreated += 1
+                }
+            }
+            // 商户同理：备份带名字就按名字重建（否则外键会直接拒绝整批插入）
+            var merchantRemap: [String: MerchantID] = [:]
+            var localMerchantIDs = Set(
+                try db.rows("SELECT id FROM merchants").compactMap { $0["id"]?.text }
+            )
+            for (oldID, name) in merchantNames {
+                if localMerchantIDs.contains(oldID) { continue }
+                if let existing = try? await findMerchant(normalizedName: MerchantNormalizer.normalize(name)) {
+                    merchantRemap[oldID] = existing.id
+                    report.merchantsReused += 1
+                } else if let created = try? await upsertMerchant(name: name, categoryID: nil) {
+                    merchantRemap[oldID] = created.id
+                    localMerchantIDs.insert(created.id.rawValue.uuidString)
+                    report.merchantsCreated += 1
+                }
+            }
+
             for t in transactions {
+                // 旧 ID → 本机 ID；既不在本机、又没有名字可对（v1 备份）时**清空该列**：
+                // 留悬空值会被外键拒绝（整批恢复失败），留 0 值同样是坏数据。
+                // 账本真值必须先完整落库，缺失的关联由报告如实说明。
+                var categoryResolution: ReferenceResolution = .keep
+                if let categoryID = t.categoryID {
+                    let key = categoryID.rawValue.uuidString
+                    if !localCategoryIDs.contains(key) {
+                        if let mapped = remap[key] {
+                            categoryResolution = .use(mapped.rawValue.uuidString)
+                        } else {
+                            categoryResolution = .use(nil)
+                            report.danglingCategoryReferences += 1
+                        }
+                    }
+                }
+                var merchantResolution: ReferenceResolution = .keep
+                if let merchantID = t.merchantID {
+                    let key = merchantID.rawValue.uuidString
+                    if !localMerchantIDs.contains(key) {
+                        if let mapped = merchantRemap[key] {
+                            merchantResolution = .use(mapped.rawValue.uuidString)
+                        } else {
+                            merchantResolution = .use(nil)
+                            report.danglingMerchantReferences += 1
+                        }
+                    }
+                }
                 let before = try db.rows("SELECT 1 FROM transactions WHERE id = ?", [.text(t.id.rawValue.uuidString)])
                 if before.isEmpty {
-                    try Self.insertTransactionRow(db, t)
+                    try Self.insertTransactionRow(db, t, category: categoryResolution, merchant: merchantResolution)
                     report.transactionsInserted += 1
                 } else {
                     report.transactionsExisting += 1
@@ -769,6 +845,12 @@ extension LedgerStore {
                 report.inconsistencies.append("事件 \(event.id.rawValue.uuidString) 引用了备份中不存在的账户")
             }
         }
+        // 分类悬空提示（备份只含账本，换机后分类设置不会跟过来）
+        if report.danglingCategoryReferences > 0 {
+            report.inconsistencies.append(
+                "\(report.danglingCategoryReferences) 笔账目的分类没能带过来（旧备份不含分类信息），已按未分类保存"
+            )
+        }
         // 去重（同一事件可能因多个原因被记两次）
         report.inconsistencies = Array(Set(report.inconsistencies)).sorted()
         return report
@@ -780,7 +862,26 @@ extension LedgerStore {
     /// 记账与"备份恢复"都走这里。此前是两份拷贝——加字段时只改了记账那份，
     /// 结果**恢复备份会静默丢掉新字段**（原始输入、小票图），换机后追溯能力就没了。
     /// 同一件事有两份实现，迟早会漂移；合成一份是根治。
-    static func insertTransactionRow(_ db: SQLiteDatabase, _ t: Transaction) throws {
+    /// 恢复备份时对外键列的处理。
+    ///
+    /// 为什么需要：备份只含 `accounts/transactions/events`，而 `transactions` 对
+    /// `categories`、`merchants` 都有外键（`PRAGMA foreign_keys=ON`）。
+    /// 直接按旧 ID 插入会 **FOREIGN KEY constraint failed → 整个恢复回滚**——
+    /// 也就是说带分类或商户的账目**根本恢复不了**（真实用户的备份必然如此）。
+    /// 处理方式：能在本机按名字找到/重建就连过去；确实没有就**清空该列**（NULL），
+    /// 让账本（真值）先完整落库，再由报告如实说明"这部分关联没带过来"。
+    enum ReferenceResolution: Equatable {
+        case keep
+        case use(String?)
+    }
+
+    /// `category` / `merchant`：恢复备份时用来把旧设备的 ID 换成本机重建后的 ID，或清空。
+    /// 只做替换、不另开一份 SQL —— "交易的插入路径只有一条"这条约束不能破。
+    static func insertTransactionRow(
+        _ db: SQLiteDatabase, _ t: Transaction,
+        category: ReferenceResolution = .keep,
+        merchant: ReferenceResolution = .keep
+    ) throws {
         try db.run(
             """
             INSERT INTO transactions
@@ -794,8 +895,8 @@ extension LedgerStore {
                 t.destinationAccountID.map { .text($0.rawValue.uuidString) } ?? .null,
                 .text(t.type.rawValue), .int(t.amount.minorUnits), .text(t.amount.currency.rawValue),
                 .text(ISO8601.string(from: t.occurredAt)),
-                t.merchantID.map { .text($0.rawValue.uuidString) } ?? .null,
-                t.categoryID.map { .text($0.rawValue.uuidString) } ?? .null,
+                Self.bindID(merchant, fallback: t.merchantID?.rawValue.uuidString),
+                Self.bindID(category, fallback: t.categoryID?.rawValue.uuidString),
                 t.note.map { .text($0) } ?? .null,
                 t.rawInput.map { .text($0) } ?? .null,
                 t.receiptPath.map { .text($0) } ?? .null,
@@ -803,6 +904,14 @@ extension LedgerStore {
                 .text(ISO8601.string(from: t.createdAt)), .text(ISO8601.string(from: t.updatedAt)),
             ]
         )
+    }
+
+    /// 解析外键绑定的实际取值。
+    private static func bindID(_ resolution: ReferenceResolution, fallback: String?) -> SQLiteValue {
+        switch resolution {
+        case .keep: return fallback.map { .text($0) } ?? .null
+        case .use(let value): return value.map { .text($0) } ?? .null
+        }
     }
 
     /// 经济事件 + 效应插入（供恢复复用）。

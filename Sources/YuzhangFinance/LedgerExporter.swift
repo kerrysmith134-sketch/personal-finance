@@ -56,12 +56,48 @@ public enum LedgerExporter {
         public let accounts: [Account]
         public let transactions: [Transaction]
         public let events: [EconomicEvent]
+        /// 分类 ID → 分类名（v2 新增，可选以兼容 v1 文件）。
+        ///
+        /// 为什么必须带上：分类 ID 是随机 UUID，换机后新库的同类分类**不是同一个 ID**，
+        /// 于是恢复出来的账目分类全部悬空（用户看到"分类怎么全乱了"）。
+        /// 名字是唯一能跨设备对齐的东西——恢复时按名字重建分类并重连引用。
+        public let categoryNames: [String: String]?
+        /// 商户 ID → 商户名（v2）。同分类：商户 ID 也是随机 UUID，
+        /// 不带名字换机后 `transactions.merchant_id` 满足不了外键。
+        public let merchantNames: [String: String]?
+
+        public init(
+            schemaVersion: Int, exportedAt: Date, accounts: [Account],
+            transactions: [Transaction], events: [EconomicEvent],
+            categoryNames: [String: String]? = nil,
+            merchantNames: [String: String]? = nil
+        ) {
+            self.schemaVersion = schemaVersion
+            self.exportedAt = exportedAt
+            self.accounts = accounts
+            self.transactions = transactions
+            self.events = events
+            self.categoryNames = categoryNames
+            self.merchantNames = merchantNames
+        }
     }
 
     public static func jsonBackup(
-        accounts: [Account], transactions: [Transaction], events: [EconomicEvent], exportedAt: Date
+        accounts: [Account], transactions: [Transaction], events: [EconomicEvent], exportedAt: Date,
+        categoryNames: [CategoryID: String] = [:],
+        merchantNames: [MerchantID: String] = [:]
     ) throws -> Data {
-        let backup = Backup(schemaVersion: 1, exportedAt: exportedAt, accounts: accounts, transactions: transactions, events: events)
+        let names = categoryNames.isEmpty
+            ? nil
+            : Dictionary(uniqueKeysWithValues: categoryNames.map { ($0.key.rawValue.uuidString, $0.value) })
+        let merchants = merchantNames.isEmpty
+            ? nil
+            : Dictionary(uniqueKeysWithValues: merchantNames.map { ($0.key.rawValue.uuidString, $0.value) })
+        let backup = Backup(
+            schemaVersion: 2, exportedAt: exportedAt, accounts: accounts,
+            transactions: transactions, events: events,
+            categoryNames: names, merchantNames: merchants
+        )
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]

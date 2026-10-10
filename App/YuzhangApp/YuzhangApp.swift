@@ -1395,7 +1395,9 @@ final class AppModel {
         do {
             let backup = try LedgerExporter.decodeBackup(data)
             let report = try await store.restoreBackup(
-                accounts: backup.accounts, transactions: backup.transactions, events: backup.events
+                accounts: backup.accounts, transactions: backup.transactions, events: backup.events,
+                categoryNames: backup.categoryNames ?? [:],
+                merchantNames: backup.merchantNames ?? [:]
             )
             await refresh()
             var message = "恢复完成：新增 \(report.insertedTotal) 条，已存在跳过 \(report.skippedTotal) 条"
@@ -1742,7 +1744,11 @@ final class AppModel {
                 let accounts = try await store.fetchAccounts()
                 let events = try await store.fetchEvents()
                 let data = try LedgerExporter.jsonBackup(
-                    accounts: accounts, transactions: transactions, events: events, exportedAt: clock.now()
+                    accounts: accounts, transactions: transactions, events: events, exportedAt: clock.now(),
+                    // 带上"分类 ID→名字"：换机后据此重建分类并重连引用，
+                    // 否则恢复出来的账目分类会全部悬空（用户看到"分类全乱了"）
+                    categoryNames: categoryNameByID,
+                    merchantNames: merchantNames
                 )
                 exportFileURL = try ExportNaming.write(data, kind: .fullBackup, date: clock.now())
             } catch {
