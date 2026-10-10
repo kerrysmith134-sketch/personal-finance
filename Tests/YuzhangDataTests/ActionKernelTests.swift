@@ -72,13 +72,22 @@ final class ActionKernelTests: XCTestCase {
         XCTAssertEqual(outcome.status, .unknownOutcome, "超时 ≠ 失败 ≠ 完成（INV-10）")
     }
 
-    /// 未实现的动作类型被显式标记（不静默假装支持）。
-    func testUnimplementedActionTypesDeclared() {
-        XCTAssertFalse(ActionType.prepareTransfer.isImplemented, "外部金融动作 P0 明确不实现")
-        XCTAssertFalse(ActionType.prepareSubscriptionCancellation.isImplemented)
-        XCTAssertFalse(ActionType.updateBudget.isImplemented)
-        XCTAssertTrue(ActionType.createGoal.isImplemented)
-        XCTAssertTrue(ActionType.createReminder.isImplemented)
+    /// 每类动作都有明确承载；外部金融动作只能"准备"、绝不可自动执行。
+    func testActionCarriersExplicitAndPrepareNeverAutoExecutes() {
+        // 承载归属
+        XCTAssertTrue(ActionType.prepareTransfer.executionCarrier.contains("ActionPreparer"))
+        XCTAssertTrue(ActionType.prepareSubscriptionCancellation.executionCarrier.contains("ActionPreparer"))
+        XCTAssertTrue(ActionType.updateBudget.executionCarrier.contains("ActionKernel"))
+        XCTAssertTrue(ActionType.createTransaction.executionCarrier.contains("记账管线"))
+        // 语义红线：外部副作用动作不可自动执行（准备 ≠ 执行）
+        XCTAssertFalse(ActionType.prepareTransfer.isExecutableAutomatically)
+        XCTAssertFalse(ActionType.preparePayment.isExecutableAutomatically)
+        XCTAssertFalse(ActionType.prepareSubscriptionCancellation.isExecutableAutomatically)
+        XCTAssertFalse(ActionType.createTransaction.isExecutableAutomatically,
+                       "记账必须经确认卡，不由动作直接落账")
+        // 本地可验证动作保持自动执行资格
+        XCTAssertTrue(ActionType.createGoal.isExecutableAutomatically)
+        XCTAssertTrue(ActionType.createReminder.isExecutableAutomatically)
     }
 
     /// 迁移 002：goals/actions/action_executions 表族就位（可重入）。

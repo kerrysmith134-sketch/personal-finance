@@ -185,8 +185,9 @@ final class IntelligenceTests: XCTestCase {
             transactions: transactions, reference: reference, lookbackDays: 30, days: 30, currency: cny
         )
         XCTAssertNotNil(forecast)
-        // p50 = 窗口总支出 × (30/30) = 20,000 元
-        XCTAssertEqual(forecast?.p50Minor ?? 0, 2_000_000, accuracy: 1)
+        // p50 ≈ 窗口日均 × 30 = 20,000 元（蒙特卡洛采样 + 截断偏差，容忍 ±10%；
+        // seed 由输入派生 → 同一账本每次运行结果完全一致，见 ForecastReplayTests）
+        XCTAssertEqual(forecast?.p50Minor ?? 0, 2_000_000, accuracy: 200_000)
         XCTAssertLessThanOrEqual(forecast!.p10Minor, forecast!.p50Minor)
         XCTAssertLessThanOrEqual(forecast!.p50Minor, forecast!.p90Minor)
     }
