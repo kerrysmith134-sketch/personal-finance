@@ -846,19 +846,24 @@ struct MeScreen: View {
                         .font(.caption2).foregroundStyle(.tertiary)
                 }
 
-                Section(header: Label("隐私", systemImage: "lock.shield")) {
+                // 次级区（两层披露的上限）：常看不点，但标签要让人知道里面有什么
+                DisclosureGroup {
                     HStack { itemRow("数据存储", icon: "internaldrive.fill", tint: .gray); Spacer(); Text("仅本机（SQLite）").foregroundStyle(.secondary) }
                     HStack { itemRow("追踪", icon: "eye.slash.fill", tint: .gray); Spacer(); Text("无").foregroundStyle(.secondary) }
                     HStack { itemRow("收集", icon: "hand.raised.fill", tint: .gray); Spacer(); Text("无").foregroundStyle(.secondary) }
+                } label: {
+                    Label("隐私：数据只在本机，不追踪、不收集", systemImage: "lock.shield")
                 }
 
-                Section(header: Label("自主授权", systemImage: "slider.horizontal.3")) {
+                DisclosureGroup {
                     ForEach(model.autonomySummary, id: \.0) { capability, level in
                         LabeledContent(capability, value: level)
                     }
+                } label: {
+                    Label("自主授权：语账能自己做什么", systemImage: "slider.horizontal.3")
                 }
 
-                Section(header: Label("云端 AI（可选增强）", systemImage: "cloud")) {
+                DisclosureGroup {
                     Toggle("开启云端 AI", isOn: Binding(
                         get: { model.cloudAIEnabled },
                         set: { model.cloudAIEnabled = $0 }
@@ -885,9 +890,11 @@ struct MeScreen: View {
                         Text("默认：本地规则 + 端侧 AI（免费/离线/私有）。云端仅在低置信度时补充。")
                             .font(.caption).foregroundStyle(.secondary)
                     }
+                } label: {
+                    Label("云端 AI（可选增强）", systemImage: "cloud")
                 }
 
-                Section(header: Label("AI 运行记录（审计链）", systemImage: "cpu")) {
+                DisclosureGroup {
                     if model.recentAIRuns.isEmpty {
                         Text("暂无记录（本地规则引擎调用不产生云端审计）").font(.caption).foregroundStyle(.secondary)
                     }
@@ -903,11 +910,15 @@ struct MeScreen: View {
                                 .font(.caption2).foregroundStyle(.secondary)
                         }
                     }
+                } label: {
+                    Label("AI 运行记录（审计链）", systemImage: "cpu")
                 }
 
-                Section(header: Label("关于", systemImage: "info.circle")) {
+                DisclosureGroup {
                     LabeledContent("版本", value: "0.1.0 (架构冻结 v1.0)")
                     LabeledContent("Ledger 版本", value: "\(model.ledgerVersion)")
+                } label: {
+                    Label("关于", systemImage: "info.circle")
                 }
             }
             .navigationTitle("我的")

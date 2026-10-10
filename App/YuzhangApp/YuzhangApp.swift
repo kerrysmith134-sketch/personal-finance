@@ -359,6 +359,9 @@ final class AppModel {
     }
 
     /// 引擎层 → 可见层：一次计算，供首页多卡片复用。
+    /// 顺序有依赖：画像/现金流 → 控制塔候选 → 仲裁留档 → Learning Runtime → 记忆与模型。
+    /// （此前这段被增量编辑破坏过：一段 if 少了大括号，导致 workQueue/画像/曲线
+    ///   全被关进 if 里，只在极少数情况下执行——症状是画像与曲线时有时无。）
     @MainActor
     private func buildIntelligenceSnapshot() async {
         guard let store else { return }
@@ -387,17 +390,37 @@ final class AppModel {
             }
         }
 
-        // 分类预算状态（账本页进度 + 控制塔候选 + Ask 的 get_budgets 工具共用）
+        // 分类预算（账本页进度 + 控制塔候选 + Ask 的 get_budgets 工具共用一份输出）
         let budgetRecords = (try? await store.fetchCategoryBudgets()) ?? []
+        categoryBudgets = budgetRecords
         budgetStatuses = BudgetEngine.statuses(
             transactions: transactions, categories: categories, budgets: budgetRecords,
             reference: Date(), currency: .cny, calendar: calendar
         )
-        categoryBudgets = budgetRecords
 
-        // 待关注队列：Control Tower 仲裁（优先级 + 注意力预算 + 通知门槛），Silent 也留档
+        // 个人财务画像（收入结构/固定支出/储蓄率/行为特征）——后续多个环节依赖它
+        let merchantNames = (try? await store.fetchMerchantNames()) ?? [:]
+        self.merchantNames = merchantNames
+        profile = PersonalProfileEngine.build(
+            transactions: transactions, merchantNames: merchantNames, recurring: recurring,
+            incomeModel: incomeModel, lookbackDays: 90, reference: Date(),
+            currency: .cny, timeZone: timeZone
+        )
+
+        // 30 天现金流轨迹（确定性推演：最低点 / 缓冲击穿日）
+        let expectedIncomeDue: Date? = incomeModel.flatMap { model in
+            let days = model.nextExpectedAt.timeIntervalSince(Date()) / 86_400
+            return (days >= -7 && days <= 30) ? model.nextExpectedAt : nil
+        }
+        cashTimeline = CashFlowTimelineEngine.project(
+            accounts: accounts, transactions: transactions, recurring: recurring,
+            expectedIncomeMinor: expectedIncome30d(), incomeDueDate: expectedIncomeDue,
+            bufferMinor: bufferMinor, days: 30, reference: Date(), currency: .cny, calendar: calendar
+        )
+
+        // 控制塔候选（全部来自确定性产物，按优先级分级；P0 只在真危险时出现）
         var candidates: [IntelligenceCandidate] = []
-        // 预算偏快/超支 → P2 候选（刻意不是 P0/P1：不碰硬约束，不该喊成紧急事故）
+        // 预算偏快/超支 → P2（刻意不碰 O2/O3 硬约束：不该把"餐饮超了"喊成"现金要击穿"）
         candidates.append(contentsOf: BudgetEngine.candidates(from: budgetStatuses))
         for (goal, _) in goalProgress {
             if let plan = goalPlans[goal.id], plan.driftLevel == .severe || plan.driftLevel == .constraintBreach {
@@ -432,7 +455,6 @@ final class AppModel {
                 ))
             }
         }
-        // 流动性击穿（来自现金流时间轴）→ P0
         if let timeline = cashTimeline, let breach = timeline.breachDate {
             candidates.append(IntelligenceCandidate(
                 source: "cashFlowTimeline", title: "现金可能击穿安全底线",
@@ -441,7 +463,8 @@ final class AppModel {
                 requiresAction: true, evidenceCount: 3, episodeKey: "buffer-breach"
             ))
         }
-        // 近期干预史：去重 + 结果回流的数据源
+
+        // 仲裁（优先级 + 注意力预算 + 通知门槛）+ 留档
         let pastInterventions = (try? await store.fetchInterventions(limit: 50)) ?? []
         let history = pastInterventions.map { (episodeKey: $0.episodeKey, at: $0.createdAt) }
         let tower = ControlTower.evaluate(
@@ -455,9 +478,7 @@ final class AppModel {
             now: Date(), calendar: calendar
         )
         controlTower = tower
-
-        // 留档：判决 + 干预（同话题冷却期内不重复写，避免每次刷新堆积）
-        for (index, plan) in tower.plans.enumerated() {
+        for plan in tower.plans {
             let decision = tower.decisions.first { $0.candidateID == plan.candidate.id }
             let seenRecently = history.contains {
                 $0.episodeKey == plan.candidate.episodeKey
@@ -477,15 +498,44 @@ final class AppModel {
                 )
                 interventionIDs[plan.candidate.episodeKey] = id
             }
-            _ = index
         }
-        // 冷却期内的重复话题沿用已存的干预 id（结果回流用）
         for record in pastInterventions where interventionIDs[record.episodeKey] == nil {
             interventionIDs[record.episodeKey] = record.id
         }
+        workQueue = tower.plans.filter { $0.channel != .silent }.map { plan in
+            WorkItem(
+                id: plan.candidate.id,
+                icon: Self.icon(for: plan.candidate.source),
+                tint: Self.tint(for: plan.priority),
+                title: plan.candidate.title,
+                detail: plan.candidate.detail,
+                priority: plan.priority.rawValue,
+                channel: plan.channel.rawValue,
+                episodeKey: plan.candidate.episodeKey
+            )
+        }
+        noActionHeadline = tower.noActionHeadline
 
-        // Learning Runtime：挖掘行为模式候选 → Learning Firewall → 记忆/拒绝留档。
-        // 已有生效记忆的 key 不重复评估（幂等）；写库只发生在新通过或新被拒时。
+        // 长期记忆与个人模型
+        memories = (try? await store.fetchMemoryItems()) ?? []
+        let personalModelValue = PersonalModelEngine.build(
+            transactions: transactions, accounts: accounts, goals: goals, recurring: recurring,
+            incomeModel: incomeModel, forecast: forecast, profile: profile,
+            memories: memories, ledgerVersion: ledgerVersion, reference: Date(),
+            currency: .cny, timeZone: timeZone
+        )
+        personalModel = personalModelValue
+        if lastSavedMaturity != personalModelValue.maturityStage {
+            try? await store.savePersonalModelSnapshot(
+                modelVersion: personalModelValue.predictive.modelVersion, ledgerVersion: ledgerVersion,
+                maturityStage: personalModelValue.maturityStage,
+                summaryJSON: "{\"patterns\":\(personalModelValue.patterns.count),\"preferences\":\(personalModelValue.preferences.count)}",
+                at: Date()
+            )
+            lastSavedMaturity = personalModelValue.maturityStage
+        }
+
+        // Learning Runtime：挖掘候选 → Learning Firewall → 记忆/拒绝留档（幂等：已有 key 不重复评估）
         let learningInput = PersonalModelModulesBuilder.Input(
             transactions: transactions, categories: categories, accounts: accounts,
             balances: [:], goals: goalProgress, recurring: recurring,
@@ -495,12 +545,9 @@ final class AppModel {
             interventionOutcomes: pastInterventions.map { (outcome: $0.outcome ?? "", at: $0.createdAt) },
             forecastBacktest: nil, reference: Date(), timeZone: timeZone
         )
-        _ = PersonalModelModulesBuilder.build(learningInput)   // 供 get_profile 工具与画像页（标签口径）
-        let learningCandidates = LearningRuntime.mineCandidates(
-            profile: profile, incomeModel: incomeModel, reference: Date()
-        )
+        _ = PersonalModelModulesBuilder.build(learningInput)   // 模块口径（供 get_profile 工具与画像页）
         let learningEvaluations = LearningRuntime.evaluate(
-            candidates: learningCandidates,
+            candidates: LearningRuntime.mineCandidates(profile: profile, incomeModel: incomeModel, reference: Date()),
             existingActiveKeys: Set(memories.filter(\.isActive).map(\.key)),
             reference: Date(), now: Date()
         )
@@ -517,75 +564,15 @@ final class AppModel {
         }
         if !learningEvaluations.isEmpty {
             memories = (try? await store.fetchMemoryItems()) ?? []
-            learningLog = (try? await store.fetchLearningLog(limit: 12)) ?? []
-
-        workQueue = tower.plans.filter { $0.channel != .silent }.map { plan in
-            WorkItem(
-                id: plan.candidate.id,
-                icon: Self.icon(for: plan.candidate.source),
-                tint: Self.tint(for: plan.priority),
-                title: plan.candidate.title,
-                detail: plan.candidate.detail,
-                priority: plan.priority.rawValue,
-                channel: plan.channel.rawValue,
-                episodeKey: plan.candidate.episodeKey
-            )
-        }
-        noActionHeadline = tower.noActionHeadline
-
-        // 30 天现金流轨迹（确定性推演，含最低点与缓冲击穿日）
-        cashTimeline = CashFlowTimelineEngine.project(
-            accounts: accounts, transactions: transactions, recurring: recurring,
-            expectedIncomeMinor: expectedIncome30d(), incomeDueDate: incomeModel.flatMap { model in
-                let days = model.nextExpectedAt.timeIntervalSince(Date()) / 86_400
-                return (days >= -7 && days <= 30) ? model.nextExpectedAt : nil
-            },
-            bufferMinor: bufferMinor, days: 30, reference: Date(), currency: .cny, calendar: calendar
-        )
-
-        // 个人财务画像（收入结构/固定支出/储蓄率/行为特征，确定性）
-        let merchantNames = (try? await store.fetchMerchantNames()) ?? [:]
-        self.merchantNames = merchantNames
-        profile = PersonalProfileEngine.build(
-            transactions: transactions, merchantNames: merchantNames, recurring: recurring,
-            incomeModel: incomeModel, lookbackDays: 90, reference: Date(),
-            currency: .cny, timeZone: timeZone
-        )
-
-        // Personal Financial Model（六层）：长期记忆 + 行为模式 + 偏好 + 决策/预测模型
-        memories = (try? await store.fetchMemoryItems()) ?? []
-
-        }
-        let model = PersonalModelEngine.build(
-            transactions: transactions, accounts: accounts, goals: goals, recurring: recurring,
-            incomeModel: incomeModel, forecast: forecast, profile: profile,
-            memories: memories, ledgerVersion: ledgerVersion, reference: Date(),
-            currency: .cny, timeZone: timeZone
-        )
-        personalModel = model
-        // 成熟阶段变化时留档（可重放：带模型版本与账本版本），避免每次刷新都写
-        if lastSavedMaturity != model.maturityStage {
-            try? await store.savePersonalModelSnapshot(
-                modelVersion: model.predictive.modelVersion, ledgerVersion: ledgerVersion,
-                maturityStage: model.maturityStage,
-                summaryJSON: "{\"patterns\":\(model.patterns.count),\"preferences\":\(model.preferences.count)}",
-                at: Date()
-            )
-            lastSavedMaturity = model.maturityStage
         }
 
-        // 学习防火墙日志（信任面：哪些学到、哪些被拒、为什么）
+        // 学习防火墙日志（信任面）+ 账面刷新 + Spotlight 索引 + 学习映射
         learningLog = (try? await store.fetchLearningLog(limit: 12)) ?? []
-        // 资产负债表依赖画像（流动性天数 = 流动性资产 ÷ 日均支出）：画像刚更新，同步刷新账面
         if eventsLoaded { sheet = balanceSheet() }
-
-        // Spotlight：让交易在系统搜索里可达（增强能力，失败不影响主链路）
         let categoryNames = Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0.name) })
         await SpotlightIndex.reindex(
             transactions: transactions, merchantNames: merchantNames, categoryNames: categoryNames
         )
-
-        // 学习映射（信任面：可见、可撤销）
         learnedMappings = (try? await store.fetchLearnedMappings()) ?? []
     }
 
@@ -634,6 +621,31 @@ final class AppModel {
             headline: primaryHeadline,
             ledgerVersion: version
         )
+    }
+
+    /// 票据识别记账：图片 → 设备端 OCR → 解析 → 草稿（等用户确认）。
+    /// 用户只做「选一张图」，OCR/解析/容错全部在设备端完成。
+    @MainActor
+    func submitReceipt(imageData: Data) async {
+        isScanningReceipt = true
+        receiptScanNote = nil
+        defer { isScanningReceipt = false }
+
+        guard let ocr = try? await ReceiptOCR.recognize(imageData: imageData), !ocr.text.isEmpty else {
+            session.fail("没读到文字。可以换一张更清晰的照片，或者直接说一句「咖啡 35」。")
+            return
+        }
+        // 优先用「合计行」做解析输入：小票里金额最多的一行往往是它
+        let totalLine = ReceiptOCR.likelyTotalLine(in: ocr.lines)
+        receiptScanNote = totalLine.map { "识别依据：\($0)" }
+        await submitRecord(totalLine ?? ocr.text)
+        // 规则解析失败（没抽出金额）→ 对整个文本再试一次，仍失败则给出可操作提示
+        if session.draft == nil {
+            await submitRecord(ocr.text)
+        }
+        if session.draft == nil {
+            session.fail("这张小票没解析出金额。可以说一句「小票 128」补上，或换更清楚的照片。")
+        }
     }
 
     /// 自然语言建目标（复用解析器 + ActionKernel 授权链）。
@@ -1419,14 +1431,13 @@ struct RootView: View {
                         .disabled(modelRef.isScanningReceipt)
                         .accessibilityLabel("识别小票记账")
                         .popoverTip(ScanReceiptTip())
-                        .onChange(of: receiptPickerItem) { _, item in
-                            guard let item else { return }
-                            Task { @MainActor in
-                                if let data = try? await item.loadTransferable(type: Data.self) {
-                                    await modelRef.submitReceipt(imageData: data)
-                                }
-                                receiptPickerItem = nil
+                        // 选中图片后自动识别（task(id:) 语义比 onChange 更贴切：一次选择 = 一次处理）
+                        .task(id: receiptPickerItem) {
+                            guard let item = receiptPickerItem else { return }
+                            if let data = try? await item.loadTransferable(type: Data.self) {
+                                await modelRef.submitReceipt(imageData: data)
                             }
+                            receiptPickerItem = nil
                         }
                     }
                     .popoverTip(VoiceRecordTip())
