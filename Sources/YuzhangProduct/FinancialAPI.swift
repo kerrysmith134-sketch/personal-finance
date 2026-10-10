@@ -145,3 +145,49 @@ public final class FinancialAPI: Sendable {
         return AskEngine.answer(question, context: context, reference: clock.now(), calendar: calendar)
     }
 }
+
+// MARK: - 失败原因讲人话
+
+/// 把底层错误翻成用户能看懂、且**能据此行动**的一句话。
+///
+/// 为什么需要：用户看到的是 `确认失败：transferRequiresDestination` 这种枚举名时，
+/// 既不知道发生了什么、也不知道该做什么。记账失败是高频路径，文案必须可操作。
+public enum RecordErrorCopy {
+    public static func message(for error: Error, input: String? = nil) -> String {
+        if let pipelineError = error as? RecordPipelineError {
+            switch pipelineError {
+            case .missingAmount:
+                return "没听出金额。可以说「咖啡 35」这样带金额的。"
+            case .missingAccount:
+                return "还没选账户。先在「我的」里加一个账户（比如「现金」）。"
+            case .accountHintNotFound(let hint):
+                return "没找到「\(hint)」这个账户。可以在「我的」里添加，或直接说默认账户。"
+            case .missingMerchantResolution:
+                return "这笔没解析出商户，请补一句说明（例如「星巴克咖啡 35」）。"
+            case .fxRateUnavailable(let from, let to):
+                return "暂时拿不到 \(from.rawValue) → \(to.rawValue) 的汇率（离线时会这样）。连上网再记一次，或先按本币记。"
+            }
+        }
+        return message(forDescription: String(describing: error))
+    }
+
+    /// 只有错误描述（例如批量记账时上游已经拍成了字符串）时的映射。
+    public static func message(forDescription text: String) -> String {
+        if text.contains("transferRequiresDestination") {
+            return "这笔是转账，但没说是转给谁。可以说「转给妈妈 500」。"
+        }
+        if text.contains("transferSourceEqualsDestination") {
+            return "转出和转入是同一个账户。取现/存钱需要在两类账户之间（比如「招商银行」和「现金」）。"
+        }
+        if text.contains("accountNotFound") {
+            return "这个账户不存在了，换一个账户再试。"
+        }
+        if text.contains("amountMustBePositive") || text.contains("invalidAmount") {
+            return "金额要大于 0。"
+        }
+        if text.contains("fxRateUnavailable") {
+            return "暂时拿不到汇率（离线时会这样）。连上网再记一次，或先按本币记。"
+        }
+        return "没能记上：\(text)"
+    }
+}

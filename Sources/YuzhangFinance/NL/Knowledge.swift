@@ -1,4 +1,5 @@
 import Foundation
+import YuzhangDomain
 
 // 中文记账领域知识库（本地规则引擎的一部分，全部确定性、可测试）。
 // 优先级链（docs/00 §6 裁决，覆盖冻结链中「商户规则 > 关键词」）：
@@ -116,6 +117,19 @@ enum Knowledge {
         "\\d{1,2}月\\d{1,2}[日号]",
         "(?:\\d{1,2}|[一二三四五六七八九十]{1,3})[日号]",
         "早上|上午|中午|下午|晚上|半夜",
+    ]
+
+    /// 转账的"隐含对方"：说法本身已经指明钱挪到哪个账户，不必再问用户。
+    /// 顺序即优先级（更长的短语先匹配：「还信用卡」优先于「信用卡」）。
+    static let transferDestinationSpecs: [(phrase: String, accountName: String, accountType: AccountType)] = [
+        ("还信用卡", "信用卡", .creditCard),
+        ("信用卡还款", "信用卡", .creditCard),
+        ("还花呗", "花呗", .creditCard),
+        ("还白条", "白条", .creditCard),
+        ("取现", "现金", .cash),
+        ("取钱", "现金", .cash),
+        ("存现金", "储蓄卡", .bank),
+        ("存钱", "储蓄卡", .bank),
     ]
 
     /// 周期性标记（不是日期，进 note）。

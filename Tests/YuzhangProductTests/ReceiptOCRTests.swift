@@ -590,3 +590,29 @@ extension ReceiptOCRTests {
         XCTAssertEqual(ReceiptOCR.parseAmounts("例138.00"), [13_800], "带小数的金额即使是紧贴单位也要认")
     }
 }
+
+// MARK: - 失败文案（用户看到的必须是"能照着做"的一句话）
+
+extension ReceiptOCRTests {
+    /// 底层错误翻成人话：不能说枚举名，要能照着做。
+    func testErrorCopyIsActionable() {
+        XCTAssertTrue(RecordErrorCopy.message(for: RecordPipelineError.missingAmount).contains("金额"))
+        XCTAssertTrue(RecordErrorCopy.message(for: RecordPipelineError.missingAccount).contains("账户"))
+
+        let transfer = RecordErrorCopy.message(forDescription: "transferRequiresDestination")
+        XCTAssertTrue(transfer.contains("转给谁"), "要告诉用户怎么说：\(transfer)")
+        XCTAssertTrue(transfer.contains("转给妈妈"), "最好给个例句")
+
+        let same = RecordErrorCopy.message(forDescription: "transferSourceEqualsDestination")
+        XCTAssertTrue(same.contains("同一个账户"))
+
+        let fx = RecordErrorCopy.message(for: RecordPipelineError.fxRateUnavailable(from: .usd, to: .cny))
+        XCTAssertTrue(fx.contains("汇率"))
+        XCTAssertTrue(fx.contains("连上网"), "离线是这个错的最常见原因，要说清怎么办")
+
+        // 未知错误也要有可读文案，不能只丢枚举名
+        let unknown = RecordErrorCopy.message(forDescription: "someWeirdInternalError")
+        XCTAssertFalse(unknown.isEmpty)
+        XCTAssertTrue(unknown.contains("没能记上") || unknown.contains("someWeirdInternalError"))
+    }
+}

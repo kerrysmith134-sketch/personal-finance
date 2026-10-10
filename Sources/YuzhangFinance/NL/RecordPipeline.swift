@@ -101,6 +101,39 @@ public final class RecordPipeline: Sendable {
         let resolvedAccount = resolveAccount(hint: extraction.accountHint, accounts: accounts)
         draft.resolvedAccountID = resolvedAccount?.id
 
+        // 转账的"隐含对方"：有些说法本身就是转账、但没说转给谁
+        // （「还信用卡 3200」= 把钱挪到信用卡）。此前这类会走到
+        // `transferRequiresDestination` 直接记账失败——用户看到的是一个报错，
+        // 而他说的这句话意思非常明确。这里补上确定的对方账户。
+        if draft.type == .transfer, draft.resolvedDestinationAccountID == nil,
+           extraction.destinationHint == nil,
+           let spec = Knowledge.transferDestinationSpecs.first(where: { rawInput.contains($0.phrase) }) {
+            let existing = accounts.first { MerchantNormalizer.normalize($0.name).contains(MerchantNormalizer.normalize(spec.accountName)) }
+            if let existing {
+                draft.resolvedDestinationAccountID = existing.id
+            } else {
+                // 「取现」的对方是现金账户，其余（信用卡/花呗）按信用卡建；
+                // 建出来的账户名要直白，用户一眼能认出来是自己没建过的
+                let created = try await ledger.ensureAccount(
+                    name: spec.accountName, type: spec.accountType,
+                    currency: resolvedAccount?.currency ?? parserConfig.defaultCurrency
+                )
+                draft.resolvedDestinationAccountID = created.id
+            }
+        }
+
+        // 「取现/存钱」的语义是"在现金与非现金账户之间挪"：若对方与来源恰好是同一个账户
+        // （例如默认账户就是现金），必须把**来源**换成另一类账户，否则就是"自己转给自己"。
+        // 没有另一类账户时不硬造：让账本的校验报错（比悄悄改资金来源更安全）。
+        if draft.type == .transfer,
+           let destinationID = draft.resolvedDestinationAccountID,
+           destinationID == draft.resolvedAccountID {
+            let current = accounts.first { $0.id == destinationID }
+            if let alternative = accounts.first(where: { $0.id != destinationID && $0.type != current?.type }) {
+                draft.resolvedAccountID = alternative.id
+            }
+        }
+
         // 转账对方解析（PRD §6.3）：按名字匹配已有账户；无 → 建「外部·X」占位账户
         if draft.type == .transfer, let hint = extraction.destinationHint {
             let normalized = MerchantNormalizer.normalize(hint)
@@ -142,7 +175,10 @@ public final class RecordPipeline: Sendable {
                 draft.resolvedCategoryID = created.id
             }
         }
-        if draft.resolvedCategoryID == nil {
+        // 兜底分类**只给收支**：转账没有"花在什么上"的概念，
+        // 给它塞「其他」会让列表把它显示成「其他」而不是「转账」，
+        // 也会污染分类选择器（压力测试扫出来的）。
+        if draft.resolvedCategoryID == nil, draft.type != .transfer {
             let fallback = try await categories.ensureCategory(named: Knowledge.fallbackCategory)
             draft.resolvedCategoryID = fallback.id
         }

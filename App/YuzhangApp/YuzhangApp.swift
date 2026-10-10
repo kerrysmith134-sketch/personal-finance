@@ -1483,7 +1483,7 @@ final class AppModel {
             }
             await refresh()
         } catch {
-            session.fail("确认失败：\(error)")
+            session.fail(RecordErrorCopy.message(for: error, input: entry.raw))
         }
     }
 
@@ -1510,7 +1510,7 @@ final class AppModel {
             session.markRecorded()
             receiptRawText = nil
         } else {
-            session.fail("有 \(failed.count) 笔未写入：" + (reasons.first ?? ""))
+            session.fail("有 \(failed.count) 笔没记上：" + RecordErrorCopy.message(forDescription: reasons.first ?? ""))
         }
         await refresh()
     }
