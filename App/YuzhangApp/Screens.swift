@@ -251,7 +251,7 @@ struct LedgerScreen: View {
                     AxisMarks(position: .leading) { value in
                         AxisGridLine().foregroundStyle(.quaternary)
                         AxisValueLabel {
-                            if let yuan = value.as(Double.self) { Text(YZMoney.compactYuan(yuan)).font(.system(size: 9)) }
+                            if let yuan = value.as(Double.self) { Text(YZMoney.compactYuan(yuan)).font(.system(size: 11)) }
                         }
                     }
                 }
@@ -259,7 +259,7 @@ struct LedgerScreen: View {
                     AxisMarks(values: .stride(by: .month)) { value in
                         AxisValueLabel {
                             if let date = value.as(Date.self) {
-                                Text("\(Calendar.current.component(.month, from: date))月").font(.system(size: 9))
+                                Text("\(Calendar.current.component(.month, from: date))月").font(.system(size: 11))
                             }
                         }
                     }
@@ -419,7 +419,7 @@ struct LedgerScreen: View {
                     AxisMarks(position: .leading) { value in
                         AxisGridLine().foregroundStyle(.quaternary)
                         AxisValueLabel {
-                            if let yuan = value.as(Double.self) { Text(YZMoney.compactYuan(yuan)).font(.system(size: 9)) }
+                            if let yuan = value.as(Double.self) { Text(YZMoney.compactYuan(yuan)).font(.system(size: 11)) }
                         }
                     }
                 }
@@ -428,7 +428,7 @@ struct LedgerScreen: View {
                         AxisValueLabel {
                             if let date = value.as(Date.self) {
                                 Text("\(Calendar.current.component(.month, from: date))/\(Calendar.current.component(.day, from: date))")
-                                    .font(.system(size: 9))
+                                    .font(.system(size: 11))
                             }
                         }
                     }
@@ -639,7 +639,7 @@ struct MeScreen: View {
                                     VStack(alignment: .leading, spacing: 1) {
                                         Text(pattern.statement).font(.caption)
                                         Text("\(pattern.evidenceCount) 次证据 · 置信 \(Int(pattern.confidence * 100))% · 近 \(pattern.scopeDays) 天")
-                                            .font(.system(size: 9)).foregroundStyle(.tertiary)
+                                            .font(.system(size: 11)).foregroundStyle(.tertiary)
                                     }
                                 }
                             }
@@ -665,7 +665,7 @@ struct MeScreen: View {
                                     Text(entry.value).font(.caption)
                                     Text(entry.accepted ? "已记入记忆（\(entry.key)）"
                                                         : entry.reasons.joined(separator: "；"))
-                                        .font(.system(size: 9)).foregroundStyle(.tertiary)
+                                        .font(.system(size: 11)).foregroundStyle(.tertiary)
                                 }
                             }
                         }

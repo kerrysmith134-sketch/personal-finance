@@ -4,6 +4,8 @@ import os
 import UIKit
 #endif
 import Charts
+import PhotosUI
+import TipKit
 import YuzhangShared
 import YuzhangDomain
 import YuzhangFinance
@@ -50,6 +52,11 @@ struct YuzhangApp: App {
 
     init() {
         LaunchMetrics.mark("app-init")
+        // TipKit：渐进引导（每条 tip 默认只显示一次；用户看过即消失，不骚扰）
+        try? Tips.configure([
+            .displayFrequency(.immediate),
+            .datastoreLocation(.applicationDefault),
+        ])
     }
 
     var body: some Scene {
@@ -646,6 +653,31 @@ final class AppModel {
         )
     }
 
+    /// 票据识别记账：图片 → 设备端 OCR → 解析 → 草稿（等用户确认）。
+    /// 用户只做「选一张图」，OCR/解析/容错全部在设备端完成。
+    @MainActor
+    func submitReceipt(imageData: Data) async {
+        isScanningReceipt = true
+        receiptScanNote = nil
+        defer { isScanningReceipt = false }
+
+        guard let ocr = try? await ReceiptOCR.recognize(imageData: imageData), !ocr.text.isEmpty else {
+            session.fail("没读到文字。可以换一张更清晰的照片，或者直接说一句「咖啡 35」。")
+            return
+        }
+        // 优先用「合计行」做解析输入：小票里金额最多的一行往往是它
+        let candidateInput = ReceiptOCR.likelyTotalLine(in: ocr.lines) ?? ocr.text
+        receiptScanNote = ReceiptOCR.likelyTotalLine(in: ocr.lines).map { "识别依据：\($0)" }
+        await submitRecord(candidateInput)
+        // 规则解析失败（没抽出金额）→ 对整个文本再试一次，仍失败则给出可操作提示
+        if session.draft == nil {
+            await submitRecord(ocr.text)
+        }
+        if session.draft == nil {
+            session.fail("这张小票没解析出金额。可以说一句「小票 128」补上，或换更清楚的照片。")
+        }
+    }
+
     /// 自然语言建目标（复用解析器 + ActionKernel 授权链）。
     @MainActor
     func createGoal(from text: String) async -> String {
@@ -1228,6 +1260,10 @@ final class AppModel {
     private(set) var lastExplanationIsAI = false
     /// 本次回答 Agent 实际调用的工具名（让「AI 在做什么」看得见）。
     private(set) var lastAgentTools: [String] = []
+    /// 票据识别：进行中（用于输入条的进度与禁用）
+    var isScanningReceipt = false
+    /// 票据识别：给用户的单行说明（识别依据，例如「读到合计行：合计 128.00」）
+    private(set) var receiptScanNote: String?
 
     /// 「如果每月少花 500」「每月多存 1000 会怎样」→（月度支出变化, 30 天）
     static func parseWhatIf(_ question: String) -> (Int64, Int)? {
@@ -1358,6 +1394,8 @@ struct RootView: View {
 
     private var homeTab: some View {
         @Bindable var model = model
+        // 附件槽等 @escaping 闭包捕获不可变别名（Strict Concurrency：不捕获可变 @Bindable 局部变量）
+        let modelRef = model
         return NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: YZSpacing.large) {
@@ -1369,6 +1407,40 @@ struct RootView: View {
 
                     RecordInputView(session: $model.session) { text in
                         Task { await model.submitRecord(text) }
+                    } accessory: {
+                        // 票据识别：用户只做「选一张图」，OCR/解析/容错在设备端完成
+                        PhotosPicker(selection: $receiptPickerItem, matching: .images, photoLibrary: .shared()) {
+                            Group {
+                                if modelRef.isScanningReceipt {
+                                    ProgressView().controlSize(.small)
+                                } else {
+                                    Image(systemName: "doc.text.viewfinder")
+                                        .font(.system(size: 16, weight: .semibold))
+                                        .foregroundStyle(Color.accentColor)
+                                }
+                            }
+                            .frame(width: 36, height: 36)
+                            .background(Color.accentColor.opacity(0.12), in: Circle())
+                        }
+                        .disabled(modelRef.isScanningReceipt)
+                        .accessibilityLabel("识别小票记账")
+                        .popoverTip(ScanReceiptTip())
+                        .onChange(of: receiptPickerItem) { _, item in
+                            guard let item else { return }
+                            Task { @MainActor in
+                                if let data = try? await item.loadTransferable(type: Data.self) {
+                                    await modelRef.submitReceipt(imageData: data)
+                                }
+                                receiptPickerItem = nil
+                            }
+                        }
+                    }
+                    .popoverTip(VoiceRecordTip())
+
+                    if let note = model.receiptScanNote {
+                        Label(note, systemImage: "doc.text.magnifyingglass")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .padding(.horizontal, YZSpacing.large)
                     }
 
                     ConfirmationCardView(
@@ -1410,6 +1482,9 @@ struct RootView: View {
             .navigationTitle("语账")
             .refreshable { await model.refresh() }
             .task { await model.ensureFinancialStateLoaded() }
+            // 触感分级（Apple 调性：成功一次轻脆反馈、失败一次错误反馈，不乱震）
+            .sensoryFeedback(.success, trigger: model.session.phase == .recorded)
+            .sensoryFeedback(.error, trigger: model.session.isFailed)
         }
     }
 
@@ -1428,6 +1503,7 @@ struct RootView: View {
                                 .padding(.top, 32)
                             Text("问我关于你的钱")
                                 .font(.title3.weight(.semibold))
+                                .popoverTip(AskAnythingTip())
                             Text("所有回答都基于你自己的账本，附计算口径")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
@@ -1500,7 +1576,8 @@ struct RootView: View {
                 Text(text).font(.subheadline.weight(.medium))
             }
             .padding(.horizontal, 16)
-            .padding(.vertical, 11)
+            .padding(.vertical, 12)
+            .frame(minHeight: 44)
             .background(Color.accentColor.opacity(0.12), in: Capsule())
             .overlay(Capsule().strokeBorder(Color.accentColor.opacity(0.18), lineWidth: 1))
         }
@@ -1728,7 +1805,7 @@ struct RootView: View {
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text(node.label).font(.caption2)
                                     Text("\(node.sourceID.prefix(8))… · 账本 v\(node.ledgerVersion.map(String.init) ?? "-")")
-                                        .font(.system(size: 9)).foregroundStyle(.tertiary)
+                                        .font(.system(size: 11)).foregroundStyle(.tertiary)
                                 }
                             }
                         }
@@ -1835,6 +1912,7 @@ struct RootView: View {
                 Spacer()
                 Button("本周回顾") { showWeeklyReview = true }
                     .font(YZTypography.caption)
+                    .frame(minHeight: 44)
             }
             if briefItems.isEmpty && queue.isEmpty {
                 HStack(spacing: 10) {
@@ -1915,18 +1993,22 @@ struct RootView: View {
                 Button {
                     Task { await model.respond(to: item, outcome: .acted) }
                 } label: {
-                    Label("知道了", systemImage: "checkmark").font(.caption2)
+                    Label("知道了", systemImage: "checkmark").font(.caption)
+                        .frame(minHeight: 44)   // Apple: 命中区 ≥44pt（视觉可小，命中区不可小）
                 }
                 .buttonStyle(.borderedProminent)
-                .controlSize(.mini)
+                .controlSize(.small)
+                .frame(minHeight: 44)
                 .tint(workTint(item.tint))
                 Button {
                     Task { await model.respond(to: item, outcome: .dismissed) }
                 } label: {
-                    Label("不用了", systemImage: "xmark").font(.caption2)
+                    Label("不用了", systemImage: "xmark").font(.caption)
+                        .frame(minHeight: 44)
                 }
                 .buttonStyle(.bordered)
-                .controlSize(.mini)
+                .controlSize(.small)
+                .frame(minHeight: 44)
                 Spacer()
             }
         }
@@ -1959,6 +2041,7 @@ struct RootView: View {
                 } label: {
                     Label("用一句话建目标", systemImage: "plus.circle.fill")
                         .font(YZTypography.caption)
+                        .frame(minHeight: 44)
                 }
             }
 
@@ -2009,6 +2092,9 @@ struct RootView: View {
 
     /// 30 天现金流轨迹曲线（嵌入财务状态卡内，避免两张卡各占半屏）。
     /// 曲线比孤立数字更能说明「中途会不会击穿」。纯只读推演（INV-06）。
+    /// 可交互：长按拖动查看任意一天的预计余额（数据"能摸"，是发现感的一部分）。
+    @State private var scrubbedDate: Date?
+    @State private var receiptPickerItem: PhotosPickerItem?
     @ViewBuilder
     private var cashFlowChart: some View {
         if let timeline = model.cashTimeline, timeline.points.count > 1 {
@@ -2020,6 +2106,7 @@ struct RootView: View {
                     Label("30 天现金流", systemImage: "chart.xyaxis.line")
                         .font(YZTypography.caption.weight(.semibold))
                         .foregroundStyle(.indigo)
+                        .popoverTip(ChartScrubTip())
                     Spacer()
                     if let breach = timeline.breachDate {
                         Label("预计 " + Self.shortDateLabel(breach) + " 触底", systemImage: "exclamationmark.triangle.fill")
@@ -2056,7 +2143,7 @@ struct RootView: View {
                             .foregroundStyle(.orange.opacity(0.7))
                             .lineStyle(StrokeStyle(lineWidth: 1, dash: [5, 3]))
                             .annotation(position: .top, alignment: .leading) {
-                                Text("安全底线").font(.system(size: 9)).foregroundStyle(.orange)
+                                Text("安全底线").font(.system(size: 11)).foregroundStyle(.orange)
                             }
                     }
                     PointMark(
@@ -2065,13 +2152,34 @@ struct RootView: View {
                     )
                     .foregroundStyle(minimum.balanceMinor < 0 ? .red : .indigo)
                     .symbolSize(38)
+
+                    if let scrubbed = scrubbedPoint(in: timeline) {
+                        RuleMark(x: .value("选中", scrubbed.date))
+                            .foregroundStyle(.secondary.opacity(0.5))
+                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 3]))
+                        PointMark(
+                            x: .value("选中日", scrubbed.date),
+                            y: .value("余额", Double(scrubbed.balanceMinor) / 100)
+                        )
+                        .foregroundStyle(Color.accentColor)
+                        .symbolSize(60)
+                        .annotation(position: .top, spacing: 4) {
+                            VStack(spacing: 1) {
+                                Text(Self.shortDateLabel(scrubbed.date)).font(.caption2).foregroundStyle(.secondary)
+                                Text(YZMoney.format(minor: scrubbed.balanceMinor))
+                                    .font(.caption.weight(.semibold)).monospacedDigit()
+                            }
+                        }
+                    }
                 }
+                .chartXSelection(value: $scrubbedDate)
+                .sensoryFeedback(.selection, trigger: scrubbedPoint(in: timeline)?.date)
                 .chartYAxis {
                     AxisMarks(position: .leading) { value in
                         AxisGridLine().foregroundStyle(.secondary.opacity(0.12))
                         AxisValueLabel {
                             if let yuan = value.as(Double.self) {
-                                Text(YZMoney.compactYuan(yuan)).font(.system(size: 9))
+                                Text(YZMoney.compactYuan(yuan)).font(.system(size: 11))
                             }
                         }
                     }
@@ -2080,7 +2188,7 @@ struct RootView: View {
                     AxisMarks(values: .stride(by: .day, count: 10)) { value in
                         AxisGridLine().foregroundStyle(.secondary.opacity(0.10))
                         AxisValueLabel(format: .dateTime.month(.defaultDigits).day())
-                            .font(.system(size: 9))
+                            .font(.system(size: 11))
                     }
                 }
                 .frame(height: 132)
@@ -2173,7 +2281,7 @@ struct RootView: View {
                                 AxisGridLine().foregroundStyle(.secondary.opacity(0.12))
                                 AxisValueLabel {
                                     if let yuan = value.as(Double.self) {
-                                        Text(YZMoney.compactYuan(yuan)).font(.system(size: 9))
+                                        Text(YZMoney.compactYuan(yuan)).font(.system(size: 11))
                                     }
                                 }
                             }
@@ -2183,7 +2291,7 @@ struct RootView: View {
                                 AxisValueLabel {
                                     if let date = value.as(Date.self) {
                                         Text("\(Calendar.current.component(.month, from: date))月")
-                                            .font(.system(size: 9))
+                                            .font(.system(size: 11))
                                     }
                                 }
                             }
@@ -2196,6 +2304,14 @@ struct RootView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(.background.secondary, in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
             .padding(.horizontal, YZSpacing.large)
+        }
+    }
+
+    /// 选中日期 → 曲线上最近的现金流点（长按拖动时用）。
+    private func scrubbedPoint(in timeline: CashFlowTimeline) -> CashFlowPoint? {
+        guard let target = scrubbedDate else { return nil }
+        return timeline.points.min {
+            abs($0.date.timeIntervalSince(target)) < abs($1.date.timeIntervalSince(target))
         }
     }
 

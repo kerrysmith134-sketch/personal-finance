@@ -67,6 +67,10 @@ let package = Package(
             dependencies: ["YuzhangData", "YuzhangFinance", "YuzhangAI", "YuzhangDomain", "YuzhangShared"]
         ),
         .testTarget(
+            name: "YuzhangProductTests",
+            dependencies: ["YuzhangProduct", "YuzhangFinance", "YuzhangDomain"]
+        ),
+        .testTarget(
             name: "YuzhangAITests",
             dependencies: ["YuzhangAI", "YuzhangFinance", "YuzhangDomain"]
         ),

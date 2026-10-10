@@ -45,6 +45,12 @@ public final class RecordSession {
     }
 
     public private(set) var phase: Phase = .idle
+
+    /// 触感反馈/动效用的便捷判断（UI 层据此给成功/失败反馈）。
+    public var isFailed: Bool {
+        if case .failed = phase { return true }
+        return false
+    }
     public private(set) var draft: TransactionDraft?
     public var editedAmountText: String = ""
     public private(set) var lastInput: String = ""
@@ -258,16 +264,23 @@ public struct ConfirmationCardView: View {
 
 // MARK: - 记账输入区（Tell）
 
-public struct RecordInputView: View {
+public struct RecordInputView<Accessory: View>: View {
     @Binding var session: RecordSession
     @State private var input: String = ""
     @State private var speech = SpeechInputService()
     @FocusState private var inputFocused: Bool
     let onSubmit: (String) -> Void
+    /// 附件槽：由 App 注入（如票据识别）。默认空，包内不依赖具体能力。
+    @ViewBuilder let accessory: () -> Accessory
 
-    public init(session: Binding<RecordSession>, onSubmit: @escaping (String) -> Void) {
+    public init(
+        session: Binding<RecordSession>,
+        onSubmit: @escaping (String) -> Void,
+        @ViewBuilder accessory: @escaping () -> Accessory = { EmptyView() }
+    ) {
         _session = session
         self.onSubmit = onSubmit
+        self.accessory = accessory
     }
 
     private var isListening: Bool {
@@ -297,6 +310,8 @@ public struct RecordInputView: View {
                     .symbolEffect(.variableColor.iterative, isActive: isListening)
             }
             .accessibilityLabel(isListening ? "停止聆听" : "按住说话")
+
+            accessory()
 
             if isListening {
                 Text(transcript.isEmpty ? "聆听中…" : transcript)
