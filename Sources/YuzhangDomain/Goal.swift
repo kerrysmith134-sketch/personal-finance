@@ -13,6 +13,10 @@ public enum GoalStatus: String, Codable, Sendable {
 /// 目标进度状态（GoalEngine 计算，非持久化枚举）。
 public enum GoalPaceStatus: String, Sendable {
     case onTrack, atRisk, offTrack, achieved, insufficientData
+    /// 截止日已过且未达成。
+    /// 单独一档而不是并进 `offTrack`：截止日没了，"每月需存多少"这个问题本身就不成立
+    /// （此前会按"剩余 ÷ 1/3 个月"算出一个 3 倍于剩余的荒唐数，还显示在目标卡上）。
+    case overdue
 }
 
 public struct GoalDefinition: Hashable, Codable, Sendable {

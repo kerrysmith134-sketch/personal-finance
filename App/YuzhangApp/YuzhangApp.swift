@@ -3585,6 +3585,7 @@ struct RootView: View {
             case .offTrack: return ("落后", .red)
             case .achieved: return ("已达成", .teal)
             case .insufficientData: return ("观察中", .gray)
+            case .overdue: return ("已过期", .gray)
             }
         }()
         return VStack(alignment: .leading, spacing: 7) {

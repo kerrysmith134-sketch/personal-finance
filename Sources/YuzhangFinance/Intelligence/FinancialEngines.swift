@@ -534,7 +534,11 @@ public enum GoalEngine {
         let flow = CashflowEngine.cashflow(transactions: transactions, period: interval, currency: goal.currency)
         let saved = max(0, flow.netMinor)
         let remaining = max(0, goal.targetMinor - saved)
-        let percent = goal.targetMinor > 0 ? Double(saved) / Double(goal.targetMinor) * 100 : 0
+        // 进度封顶 100%：超额的部分（存了 ¥2,000 / 目标 ¥1,000）会让百分比变成 200%，
+        // 界面上就是"进度条溢出的 200%"。真实金额在 savedMinor 里，不必靠百分比表达超额。
+        let percent = goal.targetMinor > 0
+            ? min(100, Double(saved) / Double(goal.targetMinor) * 100)
+            : 0
 
         var requiredMonthly: Int64?
         var projected: Int64?
@@ -542,15 +546,26 @@ public enum GoalEngine {
 
         let elapsedDays = max(1, interval.duration / 86_400)
         let netPace = Double(flow.netMinor) / Double(elapsedDays) * 30
-        projected = Int64(netPace.rounded())
 
-        if let deadline = goal.deadline {
+        // 观察不足 7 天就不给"月化"结论：把 1 天的净流乘 30 会得到荒唐的月节奏
+        // （与"日均消费"那次同源：窗口不足就别外推）。
+        if elapsedDays >= 7 {
+            projected = Int64(netPace.rounded())
+        } else {
+            projected = nil
+        }
+
+        // 截止日已过：不再回答"每月需存多少"（剩余 ÷ 1/3 个月 = 3 倍剩余，是荒唐数）
+        let deadlinePassed = goal.deadline.map { $0 < reference } ?? false
+        if let deadline = goal.deadline, !deadlinePassed {
             let monthsLeft = max(1.0 / 3.0, deadline.timeIntervalSince(reference) / (30.0 * 86_400))
             requiredMonthly = Int64((Double(remaining) / monthsLeft).rounded())
         }
 
         if saved >= goal.targetMinor {
             status = .achieved
+        } else if deadlinePassed {
+            status = .overdue
         } else if elapsedDays < 7 {
             status = .insufficientData // 冷启动 <7 天不下结论
         } else if let deadline = goal.deadline {

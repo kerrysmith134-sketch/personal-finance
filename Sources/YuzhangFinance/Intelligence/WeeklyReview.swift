@@ -94,6 +94,7 @@ public enum WeeklyReviewEngine {
         case .offTrack: return "落后"
         case .achieved: return "已达成"
         case .insufficientData: return "观察中"
+        case .overdue: return "已过期"
         }
     }
 
