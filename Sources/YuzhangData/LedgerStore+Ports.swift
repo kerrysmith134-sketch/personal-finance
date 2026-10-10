@@ -185,21 +185,41 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory {
                    [.text(newName), .text(id.rawValue.uuidString)])
     }
 
+    /// 删除分类的清理报告（界面据此如实告诉用户"顺带清掉了它的预算"）。
+    public struct CategoryDeletionReport: Sendable, Equatable {
+        public let transactionsMoved: Int
+        public let budgetRemoved: Bool
+    }
+
     /// 删除分类（PRD §7.3：该分类下交易移至「其他」）。
-    public func deleteCategory(_ id: CategoryID) async throws {
+    ///
+    /// 连带清理：**该分类的月度预算必须一起删掉**。
+    /// `category_budgets.category_id` 在 schema 里没有外键（裸 TEXT 主键），
+    /// 此前删分类会留下孤儿预算行——引擎照旧把那笔预算算进月度口径，
+    /// 而界面上已没有这个分类可显示，等于"一笔看不见的预算在吃你的额度"。
+    /// 预算不迁移到「其他」：那是用户对某个分类的意图，静默搬到别的分类是另一种失真。
+    @discardableResult
+    public func deleteCategory(_ id: CategoryID) async throws -> CategoryDeletionReport {
         guard let fallback = try await findCategory(named: CategoryFallback.name) else {
             // 此前这里复用 `accountNotFound(AccountID())` 并**现场造了一个随机账户 ID**——
             // 于是用户看到的是「删除分类失败：accountNotFound(386C2413-…)」：
             // 说的不是这件事，还带一串没人看得懂的 UUID。分类的问题就用分类的错误说。
             throw CategoryEditError.fallbackCategoryMissing
         }
-        if fallback.id == id { return } // 「其他」本身不可删
+        if fallback.id == id { return CategoryDeletionReport(transactionsMoved: 0, budgetRemoved: false) }
+        // scalarInt 不支持绑定参数，这里用 rows 取计数
+        let movedBefore = Int(try db.rows("SELECT COUNT(*) AS v FROM transactions WHERE category_id = ?",
+                                          [.text(id.rawValue.uuidString)]).first?["v"]?.int ?? 0)
+        let hadBudget = try !db.rows("SELECT 1 AS v FROM category_budgets WHERE category_id = ?",
+                                     [.text(id.rawValue.uuidString)]).isEmpty
         try db.execute("BEGIN IMMEDIATE")
         do {
             try db.run("UPDATE transactions SET category_id = ? WHERE category_id = ?",
                        [.text(fallback.id.rawValue.uuidString), .text(id.rawValue.uuidString)])
             try db.run("UPDATE merchants SET default_category_id = ? WHERE default_category_id = ?",
                        [.text(fallback.id.rawValue.uuidString), .text(id.rawValue.uuidString)])
+            try db.run("DELETE FROM category_budgets WHERE category_id = ?",
+                       [.text(id.rawValue.uuidString)])
             try db.run("DELETE FROM categories WHERE id = ?",
                        [.text(id.rawValue.uuidString)])
             try db.execute("COMMIT")
@@ -207,6 +227,7 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory {
             try? db.execute("ROLLBACK")
             throw error
         }
+        return CategoryDeletionReport(transactionsMoved: movedBefore, budgetRemoved: hadBudget)
     }
 
     /// 设默认账户：先清空其他默认，再置位（唯一默认不变量）。
@@ -821,6 +842,12 @@ extension LedgerStore: BudgetDirectory {
     public func setCategoryBudget(categoryID: CategoryID, monthlyMinor: Int64?) async throws {
         if let monthlyMinor {
             guard monthlyMinor > 0 else { throw LedgerError.invalidAmount }
+            // 先确认分类存在：此前可以给**不存在的分类**写预算，
+            // 直接造出孤儿行（引擎算它、界面没处显示）。删除路径已清理历史孤儿，
+            // 这里堵住新的入口。
+            guard try await findCategoryName(categoryID) != nil else {
+                throw CategoryEditError.unknownCategory
+            }
             try db.run(
                 """
                 INSERT INTO category_budgets (category_id, monthly_minor, updated_at) VALUES (?,?,?)

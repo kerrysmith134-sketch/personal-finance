@@ -40,12 +40,15 @@ public enum CategoryEditError: LocalizedError, Equatable, Sendable {
     case duplicateName(String)
     /// 兜底分类「其他」缺失（预置数据被破坏）——删除分类要把账目迁到它那里，没有就不能动手。
     case fallbackCategoryMissing
+    /// 分类不存在（多半已被删除）。用于拒绝对幽灵分类写设置。
+    case unknownCategory
 
     public var errorDescription: String? {
         switch self {
         case .emptyName: return "分类名不能为空"
         case .duplicateName(let name): return "已经有「\(name)」这个分类了"
         case .fallbackCategoryMissing: return "缺少兜底分类「其他」，无法安全迁移该分类下的账目"
+        case .unknownCategory: return "这个分类不存在（可能已经被删掉了）"
         }
     }
 }

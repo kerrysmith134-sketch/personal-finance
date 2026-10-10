@@ -166,6 +166,14 @@ public struct ConfirmationCardView: View {
                 Text(merchant).font(YZTypography.title)
             }
 
+            // 引擎的说明（例如"按你的自主授权设置，这次没替你分类"）。
+            // 调低自主授权后行为会变，**必须能解释为什么**——否则用户只会以为坏了。
+            ForEach(draft.notes, id: \.self) { note in
+                Label(note, systemImage: "info.circle")
+                    .font(YZTypography.meta)
+                    .foregroundStyle(.secondary)
+            }
+
             TextField("金额", text: $session.editedAmountText)
                 .font(YZTypography.amount)
                 .monospacedDigit()

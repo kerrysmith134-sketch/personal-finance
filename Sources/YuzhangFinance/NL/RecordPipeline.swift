@@ -46,6 +46,8 @@ public final class RecordPipeline: Sendable {
     public let timeZone: TimeZone
     public let parserConfig: NLParserConfig
     public let fx: any FXProvider
+    /// 执行闸门：决定"语账能不能不问就把事情做了"。默认 = 冻结档位。
+    public let autonomy: AutonomyGate
 
     public init(
         ledger: any LedgerPort,
@@ -54,7 +56,8 @@ public final class RecordPipeline: Sendable {
         clock: YuzhangClock = SystemClock(),
         timeZone: TimeZone = .current,
         parserConfig: NLParserConfig = .standard,
-        fx: any FXProvider = ConstantFXProvider()
+        fx: any FXProvider = ConstantFXProvider(),
+        autonomy: AutonomyGate = AutonomyGate()
     ) {
         self.ledger = ledger
         self.merchants = merchants
@@ -63,6 +66,7 @@ public final class RecordPipeline: Sendable {
         self.timeZone = timeZone
         self.parserConfig = parserConfig
         self.fx = fx
+        self.autonomy = autonomy
     }
 
     // MARK: - Draft
@@ -153,6 +157,9 @@ public final class RecordPipeline: Sendable {
             draft.resolvedAmount = extraction.amount.flatMap { Money(minorUnits: $0.minorUnits, currency: account.currency) }
         }
 
+        // 分类的"候选"（学习映射 或 内容关键词给出的那个）。**是否代填由自主授权决定**：
+        // 用户把「自动分类」调低之后，语账仍然可以"猜"，但必须把决定权交回去。
+        var candidate: (categoryID: CategoryID, why: String)?
         // 商户与分类解析：学习映射 > 内容关键词（extraction.category）> 其他
         if let merchantText = extraction.merchant {
             let normalized = MerchantNormalizer.normalize(merchantText)
@@ -162,19 +169,33 @@ public final class RecordPipeline: Sendable {
             if let learned = try await merchants.findMerchant(normalizedName: normalized) {
                 draft.resolvedMerchantID = learned.id
                 // 平台型商户即使历史上有默认分类也不套用：必须按本次购买内容归类
+                // 学到的分类先记成"候选"，**填不填由自主授权闸门决定**（见下方统一判定）。
                 if let learnedCategory = learned.defaultCategoryID, !isPlatform {
-                    draft.resolvedCategoryID = learnedCategory
+                    candidate = (learnedCategory, "你上次把它归到这一类")
                 }
             }
         }
-        if draft.resolvedCategoryID == nil, let hint = extraction.category {
+        if candidate == nil, let hint = extraction.category {
             if let category = try await categories.findCategory(named: hint) {
-                draft.resolvedCategoryID = category.id
+                candidate = (category.id, "按这句话的内容像是这一类")
             } else if hint != Knowledge.fallbackCategory {
                 let created = try await categories.ensureCategory(named: hint)
-                draft.resolvedCategoryID = created.id
+                candidate = (created.id, "按这句话的内容像是这一类")
             }
         }
+        // 闸门：**只有"自动分类"档位在 auto 及以上时，语账才替用户决定分类**。
+        // 调低之后不是"不给分类"，而是"不替你决定"——仍然给出候选与理由，
+        // 由确认卡上的人来定。这一条让「自主授权」从展示变成真的生效。
+        if draft.resolvedCategoryID == nil, let candidate {
+            if autonomy.mayActWithoutAsking(.categorization) {
+                draft.resolvedCategoryID = candidate.categoryID
+            } else {
+                draft.notes.append(
+                    "按你的「自主授权」设置，「自动分类」只给建议：" + candidate.why + "，请确认"
+                )
+            }
+        }
+
         // 兜底分类**只给收支**：转账没有"花在什么上"的概念，
         // 给它塞「其他」会让列表把它显示成「其他」而不是「转账」，
         // 也会污染分类选择器（压力测试扫出来的）。

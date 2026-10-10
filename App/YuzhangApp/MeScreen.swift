@@ -607,7 +607,11 @@ struct AutonomySettingsScreen: View {
                             .labelsHidden()
                             .pickerStyle(.menu)
                         }
-                        // 上限的原因要说出来，否则"为什么不能选自动"看起来像 bug
+                        // ① 当前这一档**是否真的改变行为**（不然用户会以为调了就收紧了权限）
+                        Text(AutonomySettings.effectDescription(for: capability))
+                            .font(YZTypography.micro)
+                            .foregroundStyle(AutonomySettings.takesEffect(capability) ? .secondary : .tertiary)
+                        // ② 上限的原因要说出来，否则"为什么不能选自动"看起来像 bug
                         if let reason = AutonomySettings.capReason(for: capability) {
                             Text(reason).font(YZTypography.micro).foregroundStyle(.tertiary)
                         }

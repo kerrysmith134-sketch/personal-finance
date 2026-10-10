@@ -132,6 +132,10 @@ public struct TransactionDraft: Hashable, Codable, Sendable {
     public var resolvedCategoryID: CategoryID?
     public var resolvedMerchantID: MerchantID?
     public var type: TransactionType
+    /// 引擎的说明（例如"按你的自主授权设置，这次没替你自动分类"）。
+    /// 存在的理由：自主授权把某项调低之后，行为会变，**必须能解释为什么**——
+    /// 否则用户看到"这次没自动填"只会以为坏了。
+    public var notes: [String]
 
     public init(
         extraction: TransactionExtraction = TransactionExtraction(),
@@ -141,7 +145,8 @@ public struct TransactionDraft: Hashable, Codable, Sendable {
         resolvedDestinationAccountID: AccountID? = nil,
         resolvedCategoryID: CategoryID? = nil,
         resolvedMerchantID: MerchantID? = nil,
-        type: TransactionType = .expense
+        type: TransactionType = .expense,
+        notes: [String] = []
     ) {
         self.extraction = extraction
         self.resolvedAmount = resolvedAmount
@@ -151,5 +156,6 @@ public struct TransactionDraft: Hashable, Codable, Sendable {
         self.resolvedCategoryID = resolvedCategoryID
         self.resolvedMerchantID = resolvedMerchantID
         self.type = type
+        self.notes = notes
     }
 }

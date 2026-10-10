@@ -226,9 +226,14 @@ final class AppModel {
     @MainActor
     func deleteCategory(_ category: CategoryRecord) async {
         guard let store else { return }
-        do { try await store.deleteCategory(category.id) }
+        let report: LedgerStore.CategoryDeletionReport
+        do { report = try await store.deleteCategory(category.id) }
         catch { notice("删除分类失败：\(error.localizedDescription)", isError: true); return }
-        notice("已删除「\(category.name)」")
+        // 连带清理要**说出来**：用户会关心"我那笔预算去哪了"
+        var message = "已删除「\(category.name)」"
+        if report.transactionsMoved > 0 { message += "，\(report.transactionsMoved) 笔账目归入「其他」" }
+        if report.budgetRemoved { message += "，该分类的月度预算一并取消" }
+        notice(message)
         await refresh()
     }
 
@@ -568,7 +573,10 @@ final class AppModel {
             }
             let pipeline = RecordPipeline(
                 ledger: store, merchants: store, categories: store,
-                clock: clock, timeZone: timeZone, fx: fx
+                clock: clock, timeZone: timeZone, fx: fx,
+                // 把用户在「自主授权」里的选择真正接到执行路径上；
+                // 不注入的话闸门会退回冻结档位，那个设置就还是假的。
+                autonomy: AutonomyGate(levels: UserChosenAutonomyLevels(settings: autonomy))
             )
             self.pipeline = pipeline
             LaunchMetrics.mark("pipeline-ready")

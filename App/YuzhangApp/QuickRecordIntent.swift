@@ -1,6 +1,7 @@
 import AppIntents
 import Foundation
 import YuzhangFinance
+import YuzhangProduct
 import YuzhangData
 import YuzhangShared
 
@@ -20,7 +21,11 @@ final class AppServices: @unchecked Sendable {
         guard let store = try? LedgerStore(path: docs.appending(path: "yuzhang.sqlite").path) else {
             return nil
         }
-        return RecordPipeline(ledger: store, merchants: store, categories: store)
+        return RecordPipeline(
+            ledger: store, merchants: store, categories: store,
+            // 与首页同一条闸门：不能让"同一句话走 Siri 就绕过你的授权设置"
+            autonomy: AutonomyGate(levels: UserChosenAutonomyLevels())
+        )
     }()
 
     /// 「还能花多少」的可播报摘要（Siri/快捷指令用）。

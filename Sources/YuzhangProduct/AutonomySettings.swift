@@ -96,4 +96,50 @@ public struct AutonomySettings {
     public func isBlockedBySafetyCap(_ level: AutonomyLevel, for capability: Capability) -> Bool {
         !Self.selectableLevels(for: capability).contains(level)
     }
+
+    /// 这一档**当前版本是否真的会改变行为**（界面据此如实标注）。
+    ///
+    /// 为什么必须写清楚：`AutonomyGate` 目前只在「自动分类」这条路径上生效。
+    /// 其余能力无论选哪档，引擎行为都一样（它们本来就只会"建议/生成待确认"）。
+    /// 让用户以为调低某项就收紧了权限，而实际没变，比不做这个设置更糟。
+    public static func takesEffect(_ capability: Capability) -> Bool {
+        switch capability {
+        case .categorization:
+            return true          // 决定记一笔时语账会不会替你选分类
+        case .reminder, .insight, .goalSuggestion, .budgetChange, .transaction, .transfer:
+            return false
+        }
+    }
+
+    /// 这一档当前的实际效果说明（界面上逐项显示）。
+    public static func effectDescription(for capability: Capability) -> String {
+        switch capability {
+        case .categorization:
+            return "生效中：设为「自动」时语账会直接填分类；调低后只给候选，由你确认"
+        case .transaction:
+            return "生效中：记账始终需要你确认（当前版本没有自动入账通道）"
+        case .transfer:
+            return "生效中：转账始终需要你确认（当前版本不会自动发起）"
+        case .reminder, .insight, .goalSuggestion, .budgetChange:
+            return "仅记录偏好：当前版本这些能力本来就只「给建议/生成待确认」，调档暂不改变行为"
+        }
+    }
+}
+
+/// 把用户在「自主授权」里的选择接到 `AutonomyGate` 的档位协议上。
+///
+/// `@unchecked Sendable` 的理由：`UserDefaults` 在 Apple 文档里是**线程安全**的
+/// （只是类型层面没有标注），这里每次只做一次字典查询、不缓存任何可变状态，
+/// 因此跨隔离读取是安全的。写成快照值类型也能编译，但那样"改了设置要重建管线才生效"，
+/// 设置页会变成"改完当下没反应"。
+public struct UserChosenAutonomyLevels: AutonomyLevelProviding, @unchecked Sendable {
+    private let settings: AutonomySettings
+
+    public init(settings: AutonomySettings = AutonomySettings()) {
+        self.settings = settings
+    }
+
+    public func level(for capability: Capability) -> AutonomyLevel {
+        settings.level(for: capability)
+    }
 }
