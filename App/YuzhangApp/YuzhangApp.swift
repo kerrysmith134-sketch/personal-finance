@@ -2209,6 +2209,12 @@ struct RootView: View {
                 }
                 .chartXSelection(value: $scrubbedDate)
                 .sensoryFeedback(.selection, trigger: scrubbedPoint(in: timeline)?.date)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("30 天现金流轨迹")
+                .accessibilityValue(
+                    "最低 \(YZMoney.format(minor: minimum.balanceMinor))，"
+                    + (timeline.breachDate.map { "预计 \(Self.shortDateLabel($0)) 触底" } ?? "不会击穿安全底线")
+                )
                 .chartYAxis {
                     AxisMarks(position: .leading) { value in
                         AxisGridLine().foregroundStyle(.secondary.opacity(0.12))
@@ -2332,6 +2338,15 @@ struct RootView: View {
                             }
                         }
                         .frame(height: 96)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("净值走势，近 12 周")
+                        .accessibilityValue({
+                            let first = model.netWorthHistory.first?.netWorthMinor ?? 0
+                            let last = model.netWorthHistory.last?.netWorthMinor ?? 0
+                            let delta = last - first
+                            let trend = delta >= 0 ? "增加" : "减少"
+                            return "从 \(YZMoney.format(minor: first)) 到 \(YZMoney.format(minor: last))，\(trend) \(YZMoney.format(minor: abs(delta)))"
+                        }())
                     }
                 }
             }

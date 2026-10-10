@@ -265,6 +265,14 @@ struct LedgerScreen: View {
                     }
                 }
                 .frame(height: 150)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("近 6 个月收支趋势")
+                .accessibilityValue(
+                    series.map { point in
+                        let month = Calendar.current.component(.month, from: point.monthStart)
+                        return "\(month) 月收入 \(YZMoney.format(minor: point.incomeMinor))、支出 \(YZMoney.format(minor: point.expenseMinor))"
+                    }.joined(separator: "；")
+                )
                 HStack(spacing: 14) {
                     legendDot(.green, "收入")
                     legendDot(.orange, "支出")
@@ -434,6 +442,9 @@ struct LedgerScreen: View {
                     }
                 }
                 .frame(height: 120)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("累计结余曲线")
+                .accessibilityValue(curve.last.map { "期末累计 \(YZMoney.format(minor: $0.cumulativeMinor))" } ?? "暂无数据")
                 if let last = curve.last {
                     Text("期末累计 ¥\(String(format: "%.0f", Double(last.cumulativeMinor) / 100))")
                         .font(.caption2).foregroundStyle(.secondary)
