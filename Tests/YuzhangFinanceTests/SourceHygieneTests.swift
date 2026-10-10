@@ -217,4 +217,33 @@ final class SourceHygieneTests: XCTestCase {
         XCTAssertTrue(offenders.isEmpty,
                       "币种代码被自己拼进了金额串，请改用 MoneyText.format(minor:currencyCode:)：\n" + offenders.joined(separator: "\n"))
     }
+
+    /// 「近似金额」只能给预测/推算用，**不能给账本事实用**。
+    ///
+    /// 缺陷来源：「财务状态」卡上同时出现「净值 -¥169.10」（精确）和「负债 约 ¥200」
+    /// （近似到百位，实际 ¥169.10）——同一件事两种精度，用户没法把两个数对上。
+    /// 另一处是画像里的商户金额：真实汇总却四舍五入到百位，旁边的"2 笔"反而是精确的。
+    /// 这里按**语义**（表达式里出现账本事实类型的字段名）判定，不锁行号，改动代码不会误报。
+    func testApproximateFormattingIsNotUsedForLedgerFacts() throws {
+        // 这些字段名代表"已经发生的事实"（余额/净值/负债/交易与商户金额）。
+        let ledgerFactSymbols = [
+            "totalLiabilitiesMinor", "totalAssetsMinor", "netWorthMinor",
+            "balanceMinor", "initialBalanceMinor", "merchant.amountMinor",
+        ]
+        var offenders: [String] = []
+        for file in swiftFiles(under: "Sources") + swiftFiles(under: "App") {
+            let relative = file.path.replacingOccurrences(of: repositoryRoot.path + "/", with: "")
+            let text = try String(contentsOf: file, encoding: String.Encoding.utf8)
+            for (index, line) in text.components(separatedBy: .newlines).enumerated() {
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.hasPrefix("//") { continue }
+                guard line.contains("approximate: true") else { continue }
+                for symbol in ledgerFactSymbols where line.contains(symbol) {
+                    offenders.append("\(relative):\(index + 1)  [\(symbol)] \(trimmed)")
+                }
+            }
+        }
+        XCTAssertTrue(offenders.isEmpty,
+                      "账本事实被渲染成了近似值（旁边往往还有精确值，两个数对不上）：\n" + offenders.joined(separator: "\n"))
+    }
 }

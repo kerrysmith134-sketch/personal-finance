@@ -872,7 +872,8 @@ struct MeScreen: View {
                                     Text(merchant.name).font(.subheadline)
                                     Spacer()
                                     Text("\(merchant.count) 笔").font(YZTypography.meta).foregroundStyle(.tertiary)
-                                    Text(YZMoney.format(minor: merchant.amountMinor, approximate: true))
+                                    // 商户金额是账本事实（旁边的"2 笔"也是精确的），不用近似值。
+                                    Text(YZMoney.format(minor: merchant.amountMinor))
                                         .font(.subheadline).foregroundStyle(.secondary)
                                 }
                             }

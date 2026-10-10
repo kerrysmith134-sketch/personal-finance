@@ -3387,7 +3387,10 @@ struct RootView: View {
                 }
                 HStack(spacing: 0) {
                     stateMetric("流动性", sheet.liquidityDays.map { "\($0) 天" })
-                    stateMetric("负债", sheet.totalLiabilitiesMinor > 0 ? YZMoney.format(minor: sheet.totalLiabilitiesMinor, approximate: true) : "无")
+                    // 负债是账本事实（与同一行的净值同类），用**精确值**：
+                    // 此前取近似（四舍五入到百位），于是卡上同时出现「净值 -¥169.10」和「负债 约 ¥200」，
+                    // 用户没法把两个数对上——同一件事两种精度比不精确更糟。
+                    stateMetric("负债", sheet.totalLiabilitiesMinor > 0 ? YZMoney.format(minor: sheet.totalLiabilitiesMinor) : "无")
                     stateMetric("本月储蓄", savings.ratePercent.map { String(format: "%.0f%%", $0) })
                 }
                 if let reason = sheet.health.reasons.first {
