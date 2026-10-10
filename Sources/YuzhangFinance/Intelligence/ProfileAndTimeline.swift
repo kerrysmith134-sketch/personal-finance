@@ -45,7 +45,7 @@ public enum CashFlowTimelineEngine {
         let monthStart = calendar.date(from: calendar.dateComponents([.year, .month], from: reference)) ?? reference
         let flow = CashflowEngine.cashflow(
             transactions: transactions,
-            period: DateInterval(start: monthStart, duration: reference.timeIntervalSince(monthStart)),
+            period: currentMonthToDateInterval(reference: reference, calendar: calendar),
             currency: currency
         )
         var balance = cashLike + flow.netMinor

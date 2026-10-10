@@ -259,7 +259,7 @@ public enum AskEngine {
         var cal = calendar
         cal.timeZone = context.timeZone
         let monthStart = cal.date(from: cal.dateComponents([.year, .month], from: reference)) ?? reference
-        let period = DateInterval(start: monthStart, duration: reference.timeIntervalSince(monthStart) + 1)
+        let period = currentMonthToDateInterval(reference: reference, calendar: cal)
         let flow = CashflowEngine.cashflow(transactions: context.transactions, period: period, currency: context.currency)
 
         switch intent {
@@ -317,7 +317,7 @@ public enum AskEngine {
         var cal = calendar
         cal.timeZone = context.timeZone
         let monthStart = cal.date(from: cal.dateComponents([.year, .month], from: reference)) ?? reference
-        let current = DateInterval(start: monthStart, duration: reference.timeIntervalSince(monthStart) + 1)
+        let current = currentMonthToDateInterval(reference: reference, calendar: cal)
         let baselineStart = cal.date(byAdding: .month, value: -3, to: monthStart) ?? monthStart
         let baseline = DateInterval(start: baselineStart, duration: current.start.timeIntervalSince(baselineStart))
 

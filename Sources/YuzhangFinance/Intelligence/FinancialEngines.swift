@@ -10,6 +10,17 @@ func containsHalfOpen(_ date: Date, _ interval: DateInterval) -> Bool {
     date >= interval.start && date < interval.end
 }
 
+/// 「本月至今」区间。**必须只有这一处实现**。
+///
+/// 右端点刻意包含"此刻"这一刻：`DateInterval` 的上下界是半开区间，
+/// 若用 `duration = now - monthStart`，"刚刚记的那笔"就落在界外，
+/// 于是首页说"本月已支出 ¥169.10"、Ask 说"¥172.60"——同一件事两处各算一遍，
+/// 迟早对不上（本项目已经栽过两次）。这里统一为 `+ 1` 秒的右端点。
+public func currentMonthToDateInterval(reference: Date, calendar: Calendar) -> DateInterval {
+    let monthStart = calendar.date(from: calendar.dateComponents([.year, .month], from: reference)) ?? reference
+    return DateInterval(start: monthStart, duration: max(0, reference.timeIntervalSince(monthStart)) + 1)
+}
+
 // MARK: - Cashflow
 
 public struct CashflowSummary: Hashable, Sendable {

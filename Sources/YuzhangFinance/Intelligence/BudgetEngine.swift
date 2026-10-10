@@ -50,7 +50,7 @@ public enum BudgetEngine {
         // **"刚刚记下"的那笔**（时间戳恰好等于 reference）会被排除在本月之外——
         // 用户刚记完账，预算却不动。首页卡片那边本来就是这么写的（+1），
         // 两处口径必须一致，否则同一个数字在两张卡上不一样。
-        let period = DateInterval(start: monthStart, duration: reference.timeIntervalSince(monthStart) + 1)
+        let period = currentMonthToDateInterval(reference: reference, calendar: calendar)
         let daysInMonth = calendar.range(of: .day, in: .month, for: reference)?.count ?? 30
         let dayOfMonth = calendar.component(.day, from: reference)
         let monthProgress = min(1.0, Double(dayOfMonth) / Double(daysInMonth))

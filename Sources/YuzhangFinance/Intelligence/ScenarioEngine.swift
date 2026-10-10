@@ -47,7 +47,7 @@ public enum ScenarioEngine {
         let monthStart = monthStart(of: reference)
         let flow = CashflowEngine.cashflow(
             transactions: transactions,
-            period: DateInterval(start: monthStart, duration: reference.timeIntervalSince(monthStart)),
+            period: currentMonthToDateInterval(reference: reference, calendar: .current),
             currency: currency
         )
         let available = cashLike + flow.netMinor

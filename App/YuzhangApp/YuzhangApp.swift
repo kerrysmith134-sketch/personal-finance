@@ -803,7 +803,7 @@ final class AppModel {
         hasComparableBaseline = transactions.contains { $0.occurredAt < monthStart }
         brief = BriefEngine.brief(
             transactions: transactions, goals: goals, recurring: recurring,
-            current: DateInterval(start: monthStart, duration: Date().timeIntervalSince(monthStart)),
+            current: currentMonthToDateInterval(reference: Date(), calendar: cal),
             baseline: DateInterval(start: lastMonthStart, duration: 30 * 86_400),
             currency: .cny, timeZone: timeZone, reference: Date()
         )
@@ -1021,8 +1021,9 @@ final class AppModel {
     /// − Required Goal Contribution − Minimum Cash Buffer − Risk Adjustment
     @MainActor
     private func makeHomeState(version: Int64) -> HomeState {
-        let monthStart = calendar.date(from: calendar.dateComponents([.year, .month], from: Date())) ?? Date()
-        let period = DateInterval(start: monthStart, duration: Date().timeIntervalSince(monthStart))
+        // 本月区间走**唯一实现**（此前这里用 now - monthStart，"此刻"那一刻记的账会落在界外，
+        // 于是首页与 Ask / 可放心使用口径不一致）
+        let period = currentMonthToDateInterval(reference: Date(), calendar: calendar)
         let flow = CashflowEngine.cashflow(transactions: transactions, period: period, currency: .cny)
 
         // Safe-to-Spend 输入装配走共享构建器（全项目唯一口径；首页/Siri/Agent 三处共用）
@@ -1660,7 +1661,7 @@ final class AppModel {
         let monthStart = calendar.date(from: calendar.dateComponents([.year, .month], from: Date())) ?? Date()
         return SavingsEngine.summary(
             transactions: transactions,
-            period: DateInterval(start: monthStart, duration: Date().timeIntervalSince(monthStart)),
+            period: currentMonthToDateInterval(reference: Date(), calendar: cal),
             currency: .cny
         )
     }
@@ -1670,7 +1671,7 @@ final class AppModel {
         guard let api else { return [] }
         let slices = SpendingEngine.byCategory(
             transactions: transactions, categories: categories,
-            period: DateInterval(start: monthStart, duration: Date().timeIntervalSince(monthStart)),
+            period: currentMonthToDateInterval(reference: Date(), calendar: cal),
             currency: .cny
         )
         return slices.prefix(8).map { ($0.categoryName, Double($0.totalMinor) / 100) }

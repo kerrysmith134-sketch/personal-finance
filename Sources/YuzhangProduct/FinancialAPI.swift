@@ -91,8 +91,7 @@ public final class FinancialAPI: Sendable {
         constitutionMinimumBufferMinor: Int64?
     ) -> HomeState {
         let now = clock.now()
-        let monthStart = calendar.date(from: calendar.dateComponents([.year, .month], from: now)) ?? now
-        let period = DateInterval(start: monthStart, duration: now.timeIntervalSince(monthStart) + 1)
+        let period = currentMonthToDateInterval(reference: now, calendar: calendar)
         let currency = accounts.first(where: { $0.isDefault })?.currency ?? accounts.first?.currency ?? .cny
         let flow = CashflowEngine.cashflow(transactions: transactions, period: period, currency: currency)
 
