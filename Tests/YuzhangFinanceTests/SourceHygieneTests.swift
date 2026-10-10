@@ -152,24 +152,55 @@ final class SourceHygieneTests: XCTestCase {
                       "transactions 的插入语句出现多份实现（加字段时极易漏改一处）：\n" + offenders.joined(separator: "\n"))
     }
 
-    /// 金额嵌进文案时不能再手写 ¥：`money(...)` 自带货币符号。
-    /// 缺陷来源：屏幕上真的出现了「本月已支出 ¥¥169.10」——28 处调用点都这么写。
+    /// 金额嵌进文案时不能再手写 ¥：**自带货币符号的 helper** 调用点再写 ¥ 就会出现「¥¥」。
+    ///
+    /// 缺陷来源：屏幕上真的出现过「本月已支出 ¥¥169.10」（28 处 `"¥\(minor(...))"`）；
+    /// 改完之后「本周回顾」里还有一份——它的 helper 叫 `fmt`（别名藏住了它），
+    /// 所以这里**不写死名字**：先扫出所有"体内调 MoneyText/YZMoney 且返回 String"的 helper，
+    /// 再禁止 `¥` 紧接这些 helper 的调用。新增别名会自动进入检查范围。
     func testNoDoubleCurrencySymbolInInterpolations() throws {
-        var offenders: [String] = []
-        for file in swiftFiles(under: "Sources") + swiftFiles(under: "App") {
+        let files = swiftFiles(under: "Sources") + swiftFiles(under: "App")
+        let sources = try files.map { file -> (relative: String, lines: [String]) in
             let relative = file.path.replacingOccurrences(of: repositoryRoot.path + "/", with: "")
-            let text = try String(contentsOf: file, encoding: String.Encoding.utf8)
-            for (index, line) in text.components(separatedBy: .newlines).enumerated() {
+            return (relative, try String(contentsOf: file, encoding: String.Encoding.utf8)
+                .components(separatedBy: .newlines))
+        }
+
+        // 1) 找出"自带货币符号"的 helper 名（定义体里调 MoneyText/YZMoney 的格式化）
+        var symbolBearing: Set<String> = ["money", "MoneyText.format", "YZMoney.format"]
+        for source in sources {
+            for (index, line) in source.lines.enumerated() {
+                guard let name = Self.functionName(in: line) else { continue }
+                let window = source.lines[index...min(index + 5, source.lines.count - 1)].joined(separator: " ")
+                if window.contains("MoneyText.format(minor:") || window.contains("YZMoney.format(minor:") {
+                    symbolBearing.insert(name)
+                }
+            }
+        }
+
+        // 2) 禁止 `¥` 紧接这些 helper（`¥\(money(` / `¥\(fmt(` 之类）
+        var offenders: [String] = []
+        for source in sources {
+            for (index, line) in source.lines.enumerated() {
                 let trimmed = line.trimmingCharacters(in: .whitespaces)
                 if trimmed.hasPrefix("//") { continue }
-                // ¥\(money( → 双符号；¥\(MoneyText. / ¥\(YZMoney. 同理。
-                for symbolBearing in ["\\(money(", "\\(MoneyText.", "\\(YZMoney."] where line.contains("¥" + symbolBearing) {
-                    offenders.append("\(relative):\(index + 1)  \(trimmed)")
+                for name in symbolBearing where line.contains("¥\\(" + name + "(") {
+                    offenders.append("\(source.relative):\(index + 1)  [\(name)] \(trimmed)")
                 }
             }
         }
         XCTAssertTrue(offenders.isEmpty,
-                      "又给自带货币符号的金额加了一次 ¥（会出现 ¥¥）：\n" + offenders.joined(separator: "\n"))
+                      "又给自带货币符号的金额加了一次 ¥（会出现 ¥¥）：\n" + offenders.joined(separator: "\n")
+                      + "\n（若这是新加的 helper 别名，请直接改用 money() / MoneyText，不要新增别名）")
+    }
+
+    /// 从形如 `static func fmt(_ v: Int64) -> String {` 的行里取出函数名。
+    private static func functionName(in line: String) -> String? {
+        guard let range = line.range(of: #"func\s+([A-Za-z_][A-Za-z0-9_]*)\s*\("#, options: .regularExpression) else { return nil }
+        let matched = String(line[range])
+        return matched
+            .replacingOccurrences(of: "func", with: "")
+            .trimmingCharacters(in: CharacterSet(charactersIn: " ("))
     }
 
     /// 带符号的金额 helper 只能有一份（`money(_:)`，在 Intelligence/AnswerMoney.swift）。

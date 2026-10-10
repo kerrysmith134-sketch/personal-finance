@@ -40,8 +40,8 @@ public enum WeeklyReviewEngine {
         sections.append(.init(
             title: "本周收支",
             lines: [
-                "收入 ¥\(fmt(thisWeek.incomeMinor)) · 支出 ¥\(fmt(thisWeek.expenseMinor)) · 结余 ¥\(fmt(thisWeek.netMinor))",
-                "上周结余 ¥\(fmt(lastWeek.netMinor))",
+                "收入 \(money(thisWeek.incomeMinor)) · 支出 \(money(thisWeek.expenseMinor)) · 结余 \(money(thisWeek.netMinor))",
+                "上周结余 \(money(lastWeek.netMinor))",
             ]
         ))
 
@@ -51,7 +51,7 @@ public enum WeeklyReviewEngine {
             let deltaPercent = Double(thisWeek.expenseMinor - lastWeek.expenseMinor) / Double(lastWeek.expenseMinor) * 100
             if abs(deltaPercent) >= 15 {
                 let direction = deltaPercent > 0 ? "多花" : "省下"
-                changeLines.append("支出比上周\(direction) ¥\(fmt(abs(thisWeek.expenseMinor - lastWeek.expenseMinor)))（\(String(format: "%.0f", abs(deltaPercent)))%）")
+                changeLines.append("支出比上周\(direction) \(money(abs(thisWeek.expenseMinor - lastWeek.expenseMinor)))（\(String(format: "%.0f", abs(deltaPercent)))%）")
             }
         }
         if changeLines.isEmpty { changeLines.append("支出与上周基本持平") }
@@ -77,7 +77,7 @@ public enum WeeklyReviewEngine {
         for series in recurring {
             let days = Int(series.nextExpectedAt.timeIntervalSince(reference) / 86_400)
             if days >= 0 && days <= 7 {
-                upcoming.append("¥\(fmt(series.medianAmountMinor)) 的\(series.kind == .subscription ? "订阅" : "固定支出")预计 \(days == 0 ? "今天" : "\(days) 天后")扣费")
+                upcoming.append("\(money(series.medianAmountMinor)) 的\(series.kind == .subscription ? "订阅" : "固定支出")预计 \(days == 0 ? "今天" : "\(days) 天后")扣费")
             }
         }
         sections.append(.init(title: "下周预告", lines: upcoming.isEmpty ? ["没有已知的固定扣费"] : upcoming))
@@ -97,6 +97,4 @@ public enum WeeklyReviewEngine {
         }
     }
 
-    /// 金额展示统一走 Shared 的 MoneyText（唯一实现）
-    static func fmt(_ v: Int64) -> String { MoneyText.format(minor: v) }
 }

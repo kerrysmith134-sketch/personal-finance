@@ -224,7 +224,7 @@ public enum PersonalProfileEngine {
         // 洞察（确定性文案，每条带数字）
         var insights: [String] = []
         if fixed > 0 {
-            insights.append("固定支出每月约 ¥\(fmt(fixed))" + (subscriptions > 0 ? "，其中订阅 ¥\(fmt(subscriptions))" : ""))
+            insights.append("固定支出每月约 \(money(fixed))" + (subscriptions > 0 ? "，其中订阅 \(money(subscriptions))" : ""))
         }
         if let weekendIntensity, weekendIntensity >= 1.3 {
             insights.append(String(format: "周末日均消费是工作日的 %.1f 倍", weekendIntensity))
@@ -236,7 +236,7 @@ public enum PersonalProfileEngine {
             insights.append(String(format: "近 %d 天储蓄率约 %.0f%%", lookbackDays, savingsRate))
         }
         if let top = topMerchants.first, top.count >= 3 {
-            insights.append("最大商户：\(top.name) ¥\(fmt(top.amountMinor))（\(top.count) 笔）")
+            insights.append("最大商户：\(top.name) \(money(top.amountMinor))（\(top.count) 笔）")
         }
         if insights.isEmpty {
             insights.append("数据还在积累，画像会随记账逐渐清晰")
@@ -256,10 +256,4 @@ public enum PersonalProfileEngine {
         )
     }
 
-    static func fmt(_ v: Int64) -> String {
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .decimal
-        formatter.groupingSeparator = ","
-        return formatter.string(from: NSNumber(value: v / 100)) ?? "\(v / 100)"
-    }
 }

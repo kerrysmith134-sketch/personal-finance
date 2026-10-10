@@ -46,19 +46,16 @@ final class AppServices: @unchecked Sendable {
             bufferMinor: buffer, reference: Date(), currency: .cny
         )
         switch SafeToSpendEngine.compute(input) {
+        // 金额直接走 MoneyText（自带 ¥）——**调用点不要再补 ¥**。
+        // 此前这里写的是 "约 ¥\(yuanText(...))"，而 yuanText 已经返回带 ¥ 的串，
+        // Siri 于是念出「约 ¥¥3,000」（首页卡片的同一数字是对的，只是语音里多了一个符号）。
         case .exact(let value):
-            return "这个月还能放心花约 ¥\(yuanText(value))。"
+            return "这个月还能放心花约 \(MoneyText.format(minor: value))。"
         case .approximate(let value):
-            return "这个月大概还能花 ¥\(yuanText(value))（数据还在积累）。"
+            return "这个月大概还能花 \(MoneyText.format(minor: value))（数据还在积累）。"
         case .insufficientData:
             return "账目还太少，暂时算不出可放心花的额度。先记几笔，我再告诉你。"
         }
-    }
-
-    /// 金额统一走 Shared 的 MoneyText——这样 Siri 播报的数字与首页卡片**逐字一致**。
-    /// （这里原本是第三份自己写的格式化，结果 Siri 说"¥14200"、卡片写"¥14,200"。）
-    private func yuanText(_ minorUnits: Int64) -> String {
-        MoneyText.format(minor: minorUnits)
     }
 
     /// 记录一句话并自动确认（Siri 场景无确认卡片，靠幂等键 + 学习闭环兜底）。

@@ -113,4 +113,34 @@ final class WeeklyReviewTests: XCTestCase {
         XCTAssertTrue(upcoming!.lines[0].contains("订阅"), upcoming!.lines[0])
         XCTAssertTrue(upcoming!.lines[0].contains("天") || upcoming!.lines[0].contains("今天"))
     }
+
+    /// 周报里的金额文本必须是**一处口径**：不能出现「¥¥」，也不能没有千分位。
+    ///
+    /// 真实缺陷：周报引擎的 helper 是 `fmt`（内部调 MoneyText，自带 ¥），
+    /// 而调用点又写了 `"收入 ¥\(fmt(...))"` → 卡片上就是「收入 ¥¥6,282.50」。
+    /// 这类问题在源码卫生测试里也守着，但这里从**输出**再守一道（用户看到的就是这串）。
+    func testWeeklyReviewMoneyTextIsNotDoubled() {
+        let txs = [
+            Transaction(accountID: AccountID(), type: .income,
+                        amount: Money(unchecked: 628_250, currency: cny),
+                        occurredAt: reference.addingTimeInterval(-2 * 86_400), source: .manual),
+            Transaction(accountID: AccountID(), type: .expense,
+                        amount: Money(unchecked: 123_456, currency: cny),
+                        occurredAt: reference.addingTimeInterval(-3 * 86_400), source: .manual),
+        ]
+        let review = WeeklyReviewEngine.weekly(
+            transactions: txs, goals: [], recurring: [],
+            reference: reference, currency: cny,
+            timeZone: TimeZone(identifier: "Asia/Shanghai")!
+        )
+        let allLines = review.sections.flatMap(\.lines)
+        XCTAssertFalse(allLines.isEmpty, "周报应该至少有一节")
+        for line in allLines {
+            XCTAssertFalse(line.contains("¥¥"), "周报金额出现了双货币符号：\(line)")
+            XCTAssertFalse(line.contains("¥-"), "负号要在 ¥ 之前：\(line)")
+        }
+        // 千分位要在（否则 "¥6282.50" 与首页的 "¥6,282.50" 又不一致）
+        XCTAssertTrue(allLines.contains { $0.contains("¥6,282.50") },
+                      "周报金额应与全 App 同口径（含千分位）：\(allLines)")
+    }
 }

@@ -104,7 +104,7 @@ public enum LifeEventDetector {
                Double(biggest.amount.minorUnits) >= monthAvg * 0.2 {
                 events.append(LifeEvent(
                     kind: .largeSingleExpense, occurredAt: biggest.occurredAt,
-                    headline: "一笔 ¥\(fmt(biggest.amount.minorUnits)) 的大额支出（¥\(fmt(p95)) 级别以上）"
+                    headline: "一笔 \(money(biggest.amount.minorUnits)) 的大额支出（\(money(p95)) 级别以上）"
                 ))
             }
         }
@@ -145,11 +145,6 @@ public enum LifeEventDetector {
         return total / (interval.duration / 86_400)
     }
 
-    static func fmt(_ v: Int64) -> String {
-        let amount = Double(v) / 100
-        if amount == amount.rounded() { return String(format: "%.0f", amount) }
-        return String(format: "%.2f", amount)
-    }
 }
 
 // MARK: - AutonomyPolicy（Adaptive Autonomy graduated，docs/01 §6）
@@ -285,8 +280,3 @@ public enum ProactiveEngine {
     }
 }
 
-func fmt(_ v: Int64) -> String {
-    let amount = Double(v) / 100
-    if amount == amount.rounded() { return String(format: "%.0f", amount) }
-    return String(format: "%.2f", amount)
-}
