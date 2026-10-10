@@ -47,7 +47,12 @@ public enum ReportPeriod: String, CaseIterable, Sendable {
 /// - 精确值：有分则显示两位，否则整数
 /// - 近似值：取整到百元（¥12,062.74 → ¥12,100），永不显示分
 public enum YZMoney {
+    /// 金额展示。**负数的符号在 ¥ 之前**（`-¥15` 而不是 `¥-15`）——
+    /// 首页净值、退款冲减、变化量都会出现负数，`¥-15` 不是中文/会计里的写法。
     public static func format(minor: Int64, approximate: Bool = false) -> String {
+        if minor < 0 {
+            return "-" + format(minor: -minor, approximate: approximate)
+        }
         if approximate {
             let yuan = Double(minor) / 100
             let rounded = (yuan / 100).rounded() * 100
