@@ -775,6 +775,7 @@ final class AppModel {
         receiptScanNote = nil
         receiptValueSource = nil
         receiptAmountCandidates = []
+        receiptRows = []
         defer { isScanningReceipt = false }
 
         guard let ocr = try? await ReceiptOCR.recognize(imageData: imageData), !ocr.text.isEmpty else {
@@ -848,6 +849,13 @@ final class AppModel {
         }
         // 行项（票面每一笔）：让用户能核对我们读到了什么，而不是只给一个总数
         receiptAmountCandidates = ReceiptOCR.amountCandidates(in: ocr.lines)
+        receiptRows = zip(ocr.lines, 0..<ocr.lines.count).map { line, index in
+            ReceiptRowView(
+                text: line,
+                height: index < ocr.lineHeights.count ? ocr.lineHeights[index] : 0,
+                amountHeight: index < ocr.lineAmountHeights.count ? ocr.lineAmountHeights[index] : 0
+            )
+        }
         session.showDraft(draft)
         receiptRawText = ocr.text
         if !pendingDrafts.contains(where: { $0.draft == draft }) {   // 防重复：同一张票只入队一次
@@ -1607,6 +1615,16 @@ final class AppModel {
     private(set) var receiptValueSource: String?
     /// 票面候选行项（可展开核对）。
     private(set) var receiptAmountCandidates: [ReceiptOCR.ReceiptAmountCandidate] = []
+    /// 识别到的视觉行（文本 + 字高 + 金额字高）。
+    /// 为什么要给用户看这个：金额取错时，只有看到"我们把这行读成了什么、字有多大"，
+    /// 才能判断是识别问题还是抽取问题——这也是我自己定位真实小票问题的唯一有效手段。
+    struct ReceiptRowView: Identifiable {
+        let id = UUID()
+        let text: String
+        let height: Double
+        let amountHeight: Double
+    }
+    private(set) var receiptRows: [ReceiptRowView] = []
 
     /// 「如果每月少花 500」「每月多存 1000 会怎样」→（月度支出变化, 30 天）
     static func parseWhatIf(_ question: String) -> (Int64, Int)? {
@@ -1848,6 +1866,29 @@ struct RootView: View {
                                     }
                                 } label: {
                                     Text("票面金额候选（\(model.receiptAmountCandidates.count) 个）").font(YZTypography.meta)
+                                }
+                            }
+                            // 识别到的视觉行 + 字高：金额取错时，这是判断"识别错还是抽取错"的唯一依据
+                            if !model.receiptRows.isEmpty {
+                                DisclosureGroup {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        ForEach(model.receiptRows) { row in
+                                            HStack(alignment: .top, spacing: 8) {
+                                                Text(String(format: "%.3f", row.amountHeight))
+                                                    .font(.system(.caption2, design: .monospaced))
+                                                    .foregroundStyle(.tertiary)
+                                                    .frame(width: 42, alignment: .leading)
+                                                Text(row.text)
+                                                    .font(YZTypography.micro)
+                                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                            }
+                                        }
+                                        Text("左侧数字是「该行含数字字块」的相对字高——总额通常是最大的那个。")
+                                            .font(YZTypography.micro).foregroundStyle(.tertiary)
+                                    }
+                                    .textSelection(.enabled)
+                                } label: {
+                                    Text("识别到的行（\(model.receiptRows.count) 行）").font(YZTypography.meta)
                                 }
                             }
                             if let raw = model.receiptRawText, !raw.isEmpty {

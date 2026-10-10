@@ -217,33 +217,46 @@ public enum ReceiptOCR {
             return tail.isEmpty ? parseAmounts(line) : tail
         }
 
+        // 字高强调信号：**总额几乎总是票面上字号最大的一行**。
+        // 这一条不依赖列对齐，因此对"多列表格 + 折行 + 会员价"的真实长票特别有效
+        // （实测烧烤店小票：应付金额标签与隔壁列 -15.3 并成一行，而 217.9 是最大字）。
+        // 优先用"金额字块"的字高；没有就退回整行字高。
+        // 必须先算出来——关键字行本身没有金额时，它是跨行取值的唯一可靠依据。
+        let emphasis = emphasizedAmount(in: lines, heights: amountHeights.isEmpty ? heights : amountHeights)
+
         var paid: (amount: Int64, line: String, keyword: String)?
         var sum: (amount: Int64, line: String, keyword: String)?
         var subtotal: (amount: Int64, line: String, keyword: String)?
 
         for (index, line) in lines.enumerated() {
             if let keyword = matches(line, paidKeywords) {
-                if let amount = resolveAmount(keyword: keyword, line: line, index: index, lines: lines) {
+                if let amount = resolveAmount(keyword: keyword, line: line, index: index, lines: lines, emphasis: emphasis) {
                     paid = (amount.value, amount.line, keyword)
                 }
             } else if let keyword = matches(line, sumKeywords) {
-                if let amount = resolveAmount(keyword: keyword, line: line, index: index, lines: lines) {
+                if let amount = resolveAmount(keyword: keyword, line: line, index: index, lines: lines, emphasis: emphasis) {
                     sum = (amount.value, amount.line, keyword)
                 }
             } else if let keyword = matches(line, subtotalKeywords) {
-                if let amount = resolveAmount(keyword: keyword, line: line, index: index, lines: lines) {
+                if let amount = resolveAmount(keyword: keyword, line: line, index: index, lines: lines, emphasis: emphasis) {
                     subtotal = (amount.value, amount.line, keyword)
                 }
             }
         }
 
-        // 字高强调信号：**总额几乎总是票面上字号最大的一行**。
-        // 这一条不依赖列对齐，因此对"多列表格 + 折行 + 会员价"的真实长票特别有效
-        // （实测烧烤店小票：应付金额标签与隔壁列 -15.3 并成一行，而 217.9 是最大字）。
-        // 优先用"金额字块"的字高；没有就退回整行字高
-        let emphasis = emphasizedAmount(in: lines, heights: amountHeights.isEmpty ? heights : amountHeights)
+        // 最后一道合理性护栏：总额不可能比票面上最大的单项还小得多。
+        // 实测设备上曾经取到 ¥7，而票面最大金额是 ¥233.20——这种量级明显是抓错了行。
+        // 判定用 1/5 而非 1/2，避免误伤"单项很贵但整体打了大折扣"的正常小票。
+        func implausiblySmall(_ candidate: Int64) -> Bool {
+            guard let largest = maxPlausibleAmount(in: lines)?.amount, largest > 0 else { return false }
+            return candidate < largest / 5
+        }
 
         // 支付行优先；与合计不一致时按实付取值并如实标注（多为优惠/抹零）
+        if let candidate = paid, implausiblySmall(candidate.amount) {
+            // 量级明显不对：不信任这次关键字取值，交给字高强调 / 后续兜底
+            paid = nil
+        }
         if let paid {
             // 实付行是最强信号（"真正花掉的钱"），本身即可高置信；
             // 但若合计行或"最大字号金额"给出**不同的数**，就有矛盾 → 降级并请用户核对。
@@ -253,10 +266,16 @@ public enum ReceiptOCR {
             return ReceiptTotal(amountMinor: paid.amount, line: paid.line, keyword: paid.keyword,
                                 confidence: mismatch ? .medium : .high, mismatch: mismatch)
         }
+        if let candidate = sum, implausiblySmall(candidate.amount) {
+            sum = nil
+        }
         if let sum {
             let mismatch = emphasis.map { $0.amount != sum.amount } ?? false
             return ReceiptTotal(amountMinor: sum.amount, line: sum.line, keyword: sum.keyword,
                                 confidence: mismatch ? .low : .medium, mismatch: mismatch)
+        }
+        if let candidate = subtotal, implausiblySmall(candidate.amount) {
+            subtotal = nil
         }
         if let subtotal {
             return ReceiptTotal(amountMinor: subtotal.amount, line: subtotal.line, keyword: subtotal.keyword,
@@ -291,24 +310,42 @@ public enum ReceiptOCR {
         return nil
     }
 
-    /// 关键字行上的金额。行内没有正数时**往后看两行**——真实小票常把总额单独排版：
-    /// 「应付金额」一行、大号数字另起一行（甚至与下一行的操作员信息并排）。
-    static func resolveAmount(keyword: String, line: String, index: Int, lines: [String]) -> (value: Int64, line: String)? {
+    /// 关键字行上的金额。
+    ///
+    /// 行内没有正数时（真实小票常把总额单独排版：「应付金额」一行、大号数字另起一行），
+    /// 跨行取值必须**有约束**，否则会抓到隔壁任意一行的数字：
+    /// 实测设备上就因为"往后随便取一个数"把总额取成了 ¥7（会员价那一行）。
+    /// 只允许两种跨行情形：
+    ///   1. 邻近行（±2 行的窗口内）是**纯金额行**（不含文字）——版式上就是关键字下的独立金额；
+    ///   2. 票面上**最大字号的那个金额**——总额几乎总是它，与关键字行是否相邻都成立。
+    static func resolveAmount(
+        keyword: String,
+        line: String,
+        index: Int,
+        lines: [String],
+        emphasis: (amount: Int64, line: String)?
+    ) -> (value: Int64, line: String)? {
         let tailText: String
         if let range = line.range(of: keyword, options: .caseInsensitive) {
             tailText = String(line[range.upperBound...])
         } else {
             tailText = line
         }
-        let tail = parseAmounts(tailText)
-        if let best = tail.max() { return (best, line) }
-        let fallback = parseAmounts(line)
-        if let best = fallback.max() { return (best, line) }
-        for offset in 1...2 where index + offset < lines.count {
-            let next = lines[index + offset]
-            // 只接受"金额行"：含数字即可，因为票面下方常是"操作员：xxx  217.9"这种混合行
-            if let best = parseAmounts(next).max() { return (best, next) }
+        if let best = parseAmounts(tailText).max() { return (best, line) }
+        if let best = parseAmounts(line).max() { return (best, line) }
+
+        // 情形 1：邻近的纯金额行
+        let lower = max(0, index - 2)
+        let upper = min(lines.count - 1, index + 2)
+        if lower <= upper {
+            for offset in lower...upper where offset != index {
+                let candidate = lines[offset]
+                guard candidate.rangeOfCharacter(from: .letters) == nil else { continue }
+                if let best = parseAmounts(candidate).max() { return (best, candidate) }
+            }
         }
+        // 情形 2：最大字号金额
+        if let emphasis { return (emphasis.amount, emphasis.line) }
         return nil
     }
 

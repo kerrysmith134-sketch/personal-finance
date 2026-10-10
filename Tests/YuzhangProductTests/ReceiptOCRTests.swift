@@ -317,10 +317,36 @@ extension ReceiptOCRTests {
         XCTAssertEqual(total?.mismatch, false)
     }
 
-    /// 没有字高信息时（例如别处只拿到文本）至少不能取到负数的绝对值。
-    func testColumnarReceiptWithoutHeightsStillAvoidsDiscount() {
+    /// 没有字高信息时（例如只有文本、没有版面），「应付金额」这行到底指哪个数字是
+    /// **无从判断**的——此时必须老实退回兜底并标记"请核对"，而不是猜一个数。
+    /// 关键是不能取到优惠额 15.30（那正是最初的真实 bug）。
+    func testColumnarReceiptWithoutHeightsDoesNotTrustKeywordAlone() {
         let total = ReceiptOCR.extractTotal(in: Self.columnarReceiptLines)
-        XCTAssertEqual(total?.amountMinor, 21_790, "无字高时靠「关键字 + 邻行」也应拿到 217.9")
+        XCTAssertNotNil(total)
+        XCTAssertNotEqual(total?.amountMinor, 1_530, "绝不能把会员价 -15.3 当成消费额")
+        XCTAssertNotEqual(total?.confidence, .high, "无字高佐证时不应给出高置信")
+    }
+
+    /// 关键字行本身没有金额、邻近也没有纯金额行时，**不能**去抓附近任意一行的数字。
+    /// 这是设备上真实的失败：总额被取成 ¥7（会员价那一行），而票面最大金额是 ¥233.20。
+    func testKeywordDoesNotGrabArbitraryNearbyAmount() {
+        let lines = [
+            "红烧黄鱼 18.00",           // 1
+            "会员价 7.00",              // 2  ← 曾经被当成总额
+            "纯烤牛肉 39.00",           // 3
+            "会员价 -15.30",            // 4
+            "菜品原价 233.20",          // 5
+            "应付金额",                 // 6  ← 关键字行，本身没有金额
+            "操作员：13800138000 217.9", // 7  ← 真总额（大字号）
+        ]
+        // 有字高：强调金额是 217.9 → 关键字行取它
+        let heights = [0.02, 0.02, 0.02, 0.02, 0.03, 0.03, 0.06]
+        let total = ReceiptOCR.extractTotal(in: lines, heights: heights, amountHeights: heights)
+        XCTAssertEqual(total?.amountMinor, 21_790, "应取最大字号金额，而不是邻近的 7.00")
+
+        // 没有字高：也不能抓 7.00（量级护栏会否掉明显偏小的数）
+        let noHeights = ReceiptOCR.extractTotal(in: lines)
+        XCTAssertNotEqual(noHeights?.amountMinor, 700, "绝不能取会员价那一行的 7.00")
     }
 
     /// 负号是优惠/折扣，不是消费额。
@@ -377,5 +403,66 @@ extension ReceiptOCRTests {
         XCTAssertNotEqual(total.amountMinor, 8_800)
         XCTAssertNotEqual(total.amountMinor, 1_530)
         XCTAssertNotEqual(total.amountMinor, 23_320)
+    }
+}
+
+// MARK: 设备实测行（用户 iPhone 截图里的「票面金额候选」反推）
+
+extension ReceiptOCRTests {
+    /// 这一组行来自用户 iPhone 上实际的识别结果（从他的截图逐条摘下来的），
+    /// 与模拟器识别出的行不完全相同——设备 Vision 与模拟器并不一致，
+    /// 所以"模拟器通过"不等于"设备通过"，必须用设备的数据来锁。
+    ///
+    /// 设备上的真实失败：总额取成了 ¥7（会员价那一行），票面最大金额是 ¥233.20。
+    static let deviceReceiptLines = [
+        "味人",
+        "-会员价  電辣)  红烧薄魚（不能  18  1/份  数藏  小计  18",
+        "純烤。鲜切出筋  （10串）  22  1/份",
+        "-会员价  纯烤。招牌肉筋  3.5  10/串",
+        "純烤。鲜切牛肉",
+        "-会员价  （纯瘦）  3.9  10/串  22.1  39",
+        "魷鱼（甜辣）",
+        "-会员价  7  2/串",
+        "·会员价  HI•4装E腐  2.8  4/1  0.2  14",
+        "-冷员价  23",
+        "豆皮撕面筋  1/份",
+        "禁员价  纯烤。招牌湾餅  8  1/份",
+        "-会员价  蒜包鸿肉串  3.5  1/份",
+        "娃哈哈AD钙  6/串  -1.",
+        "-做法; 冰  6  21",
+        "枝味）  汉斯小木屋（藏  6  1/瓶  11.8  6",
+        "-做法: 冰  12  1/補",
+        "青岛白啤",
+        "-菜品原价  12",
+        "糖单备注: 烧烤...半辣一半兔辣  233.2",
+        "-会员价  -15.3",
+        "应付金额",
+        "操作员: 13800138000  217.9",
+        "单号: 112609221908030539999999  打印时间: 2026/09/22 19:46:47",
+    ]
+
+    /// 有字高（App 实际会传）：总额必须是最大字号的 217.9。
+    func testDeviceReceiptPicksEmphasizedTotal() {
+        // 金额字高：只有「操作员…217.9」那行的金额被放大（真实票面正是如此）
+        var amountHeights = Array(repeating: 0.02, count: Self.deviceReceiptLines.count)
+        amountHeights[22] = 0.06           // "操作员: … 217.9"
+        amountHeights[19] = 0.03           // "…233.2"
+        amountHeights[1] = 0.021
+        let total = ReceiptOCR.extractTotal(
+            in: Self.deviceReceiptLines, heights: amountHeights, amountHeights: amountHeights
+        )
+        XCTAssertEqual(total?.amountMinor, 21_790, "应取最大字号金额 217.9，实际依据行：\(total?.line ?? "nil")")
+        XCTAssertNotEqual(total?.amountMinor, 700, "绝不能取会员价那一行的 7.00")
+        XCTAssertNotEqual(total?.amountMinor, 1_800, "也不能取含「小计」字样的那一行的 18")
+    }
+
+    /// 没有字高时也不能给出一个明显不合理的小数字（量级护栏）。
+    func testDeviceReceiptWithoutHeightsNeverReturnsTinyAmount() {
+        let total = ReceiptOCR.extractTotal(in: Self.deviceReceiptLines)
+        XCTAssertNotEqual(total?.amountMinor, 700)
+        XCTAssertNotEqual(total?.amountMinor, 1_800)
+        XCTAssertNotEqual(total?.amountMinor, 100)
+        // 拿不到高置信就明确标记请核对，而不是装作确定
+        XCTAssertNotEqual(total?.confidence, .high)
     }
 }
