@@ -39,13 +39,32 @@ public enum AnswerGrounding {
     /// 取多少条底层交易作为账本事实证据（其余以统计证据代表，避免 UI 爆炸）。
     static let maxLedgerEvidence = 8
 
+    /// 这条结论牵涉账本里哪一段时间。`nil` = 与账本无关（例如贷款计算）。
+    ///
+    /// 为什么要显式区分：证据链的意义是"这条结论是从哪几笔账推出来的"。
+    /// 此前实现是从调用方给的一整份交易列表里取 `prefix(8)`，而该列表按 `occurred_at` **升序**——
+    /// 于是"本月花了多少"的证据链列出的是**全账本最老的那 8 笔**（真实用户会看到几年前的账）；
+    /// 而贷款计算这种与账本毫无关系的结论，也会被塞进 8 笔交易当"证据"（假证据比没证据更糟）。
+    static func evidencePeriod(for intent: AskIntent, reference: Date, calendar: Calendar) -> DateInterval? {
+        switch intent {
+        case .howMuchSpent, .howMuchIncome, .netFlow, .safeToSpend, .whySpendingMore:
+            let start = calendar.date(from: calendar.dateComponents([.year, .month], from: reference)) ?? reference
+            return DateInterval(start: start, end: reference.addingTimeInterval(1))
+        case .debtCalculation, .unknown:
+            // 纯计算 / 答不上来：证据是计算口径本身，不是账本里的交易。
+            // （把不相干的交易列成"证据"比没有证据更糟：它看起来像有依据。）
+            return nil
+        }
+    }
+
     public static func ground(
         _ answer: FinancialAnswer,
         ledgerVersion: Int64,
         transactions: [Transaction],
         reference: Date,
         engine: String = "AskEngine",
-        modelVersion: String? = nil
+        modelVersion: String? = nil,
+        calendar: Calendar = .current
     ) -> GroundedAnswer {
         var nodes: [Evidence] = []
 
@@ -67,14 +86,20 @@ public enum AnswerGrounding {
             ))
         }
 
-        // 3) 底层账本事实
-        for tx in transactions.prefix(maxLedgerEvidence) where tx.countsTowardTotals {
-            nodes.append(.ledgerFact(
-                transactionID: tx.id.rawValue.uuidString,
-                ledgerVersion: ledgerVersion,
-                observedAt: tx.occurredAt,
-                amountLabel: "\(tx.type.rawValue) \(formatMinor(tx.amount.minorUnits, tx.amount.currency))"
-            ))
+        // 3) 底层账本事实：**先筛（算数 + 落在结论对应的时间段内）再截断**，
+        //    顺序反了会得到"8 笔里混着不算数的"或"列出了别的月份的账"。
+        if let period = evidencePeriod(for: answer.intent, reference: reference, calendar: calendar) {
+            for tx in transactions
+                .filter({ $0.countsTowardTotals && $0.occurredAt >= period.start && $0.occurredAt < period.end })
+                .sorted(by: { $0.occurredAt > $1.occurredAt })      // 近的在前：读起来就是"最近的几笔"
+                .prefix(maxLedgerEvidence) {
+                nodes.append(.ledgerFact(
+                    transactionID: tx.id.rawValue.uuidString,
+                    ledgerVersion: ledgerVersion,
+                    observedAt: tx.occurredAt,
+                    amountLabel: "\(tx.type.rawValue) \(formatMinor(tx.amount.minorUnits, tx.amount.currency))"
+                ))
+            }
         }
 
         let chain = EvidenceChain(conclusion: answer.headline, nodes: nodes)
@@ -84,7 +109,7 @@ public enum AnswerGrounding {
             switch answer.intent {
             case .howMuchSpent, .howMuchIncome, .netFlow, .safeToSpend: return .numeric
             case .whySpendingMore: return .descriptive
-            case .unknown: return .descriptive
+            case .debtCalculation, .unknown: return .descriptive
             }
         }()
         let claims = [Claim(statement: answer.headline, kind: kind, evidence: nodes,

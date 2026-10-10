@@ -12,6 +12,7 @@ import Foundation
 public enum AskSuggestions {
     /// 该问法是否能被确定性引擎回答（决策/场景类由 App 层另行路由，不在此列）。
     public static func isAnswerable(_ question: String) -> Bool {
+        // 贷款计算类问题由专门的引擎答，不在这里判可答性（它不需要账本数据）
         AskEngine.route(question) != .unknown
     }
 
@@ -29,7 +30,7 @@ public enum AskSuggestions {
             candidates = ["这个月还能花多少", "这个月花了多少", "哪个分类花得最多"]
         case .safeToSpend:
             candidates = ["这个月花了多少", "哪个分类花得最多", "和上月比怎么样"]
-        case .unknown:
+        case .debtCalculation, .unknown:
             candidates = ["这个月花了多少", "这个月还能花多少", "和上月比怎么样"]
         }
         return candidates.filter(isAnswerable)

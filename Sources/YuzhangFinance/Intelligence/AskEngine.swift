@@ -15,6 +15,10 @@ public enum AskIntent: String, Sendable {
     /// 「我还能花多少」——用户问得最多的一句。此前没有这个意图，会被「花」字
     /// 带偏去回答"本月花了多少"：数字对、问题不对，用户会觉得没听懂。
     case safeToSpend
+    /// 纯计算类问题（"房贷 100 万 30 年 4.1% 每月还多少"）。
+    /// 单独一个意图而不是并进 `unknown`：它的证据是**计算口径本身**，
+    /// 与用户账本无关——混在 `unknown` 里会让证据链塞进 8 笔交易当"证据"（假证据比没证据更糟）。
+    case debtCalculation
     case unknown
 }
 
@@ -96,7 +100,7 @@ public enum AskEngine {
         if rate == nil { missing.append("年利率（如「4.1%」）") }
         if !missing.isEmpty {
             return FinancialAnswer(
-                intent: .unknown,
+                intent: .debtCalculation,
                 headline: "还需要你补一个信息：\(missing.joined(separator: "、"))。可以这样说「房贷 100 万 30 年 4.1%」。",
                 keyMetrics: [], evidence: [], calculations: [],
                 caveats: ["按揭计算依赖利率与期限，缺一项就无法给出可信数字。"]
@@ -125,7 +129,7 @@ public enum AskEngine {
                 months: termMonths, prepayMinor: prepay, atMonth: min(12, termMonths - 1)
             ) else { return nil }
             return FinancialAnswer(
-                intent: .unknown,
+                intent: .debtCalculation,
                 headline: "提前还 ¥\(yuan(prepay)) 可省利息约 ¥\(yuan(outcome.interestSavedMinor))，并缩短约 \(outcome.monthsSaved) 个月（月供不变）。",
                 keyMetrics: [
                     AskMetric(label: "节省利息", valueMinor: outcome.interestSavedMinor, currency: .cny),
@@ -234,6 +238,9 @@ public enum AskEngine {
         switch intent {
         case .whySpendingMore:
             return whySpendingMore(context: context, reference: reference, calendar: calendar)
+        case .debtCalculation:
+            // 走到这里说明没解析出金额（有金额的贷款问题由 debtAnswer 直接答）
+            return unknownAnswer(intent)
         case .safeToSpend:
             return safeToSpendAnswer(context: context)
         case .howMuchSpent, .howMuchIncome, .netFlow, .unknown:
@@ -295,7 +302,7 @@ public enum AskEngine {
                 calculations: ["按分类汇总本月支出，退款会冲减对应分类"],
                 caveats: []
             )
-        case .whySpendingMore, .unknown:
+        case .whySpendingMore, .debtCalculation, .unknown:
             return unknownAnswer(intent)
         }
     }

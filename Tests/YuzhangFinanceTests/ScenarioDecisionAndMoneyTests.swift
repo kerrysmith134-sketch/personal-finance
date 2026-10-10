@@ -219,8 +219,11 @@ final class ScenarioDecisionAndMoneyTests: XCTestCase {
     /// 决策类回答也要能落到账本事实（不只是 Ask 的回答）。
     func testDecisionGroundingReachesLedger() {
         let answer = decide("能不能买 ¥3,000 的电脑", balance: 50_000_00)
+        // 用 safeToSpend（账本相关）而不是 .unknown：
+        // 决策的"可用余量"是由账本推出来的，证据链理应收进账本事实；
+        // 而 .unknown 现在明确表示"与账本无关的纯计算/答不上来"（例如贷款计算），不带交易节点。
         let financial = FinancialAnswer(
-            intent: .unknown,
+            intent: .safeToSpend,
             headline: answer.headline,
             keyMetrics: [AskMetric(label: "可用余量", valueMinor: 4_000_00, currency: cny)],
             evidence: answer.options.compactMap { $0.impact },
