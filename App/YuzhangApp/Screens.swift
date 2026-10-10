@@ -36,8 +36,12 @@ struct LedgerScreen: View {
         var id: String { rawValue }
     }
 
+    /// QA/截图：yuzhang.debugLedgerPush = transactions 时直接推入「全部交易」页。
+    enum LedgerRoute: Hashable { case transactions }
+    @State private var debugPath = NavigationPath()
+
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $debugPath) {
             List {
                 Section {
                     Picker("视角", selection: $scope) {
@@ -215,6 +219,18 @@ struct LedgerScreen: View {
                         Label(period.rawValue, systemImage: "calendar")
                             .font(.subheadline)
                     }
+                }
+            }
+            .navigationDestination(for: LedgerRoute.self) { route in
+                switch route {
+                case .transactions: AllTransactionsScreen()
+                }
+            }
+            .onAppear {
+                guard debugPath.isEmpty else { return }
+                if UserDefaults.standard.string(forKey: "yuzhang.debugLedgerPush") == "transactions",
+                   let route = LedgerRoute.transactions as LedgerRoute? {
+                    debugPath.append(route)
                 }
             }
             .refreshable { await model.refresh() }
@@ -1112,6 +1128,114 @@ struct TransactionBox: Identifiable {
     var id: UUID { value.id.rawValue }
 }
 
+/// 待确认草稿的单笔编辑器。
+/// 必要性：队列卡片此前只把 `editingDraftID` 赋值却没有任何 sheet 承载它——
+/// 用户点了草稿"什么都没发生"，这是与"提示 2 笔却点不开"同一类的半成品交互。
+struct DraftEditorSheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    let entry: AppModel.PendingDraft
+
+    @State private var amountText = ""
+    @State private var categoryID: CategoryID?
+    @State private var accountID: AccountID?
+    @State private var loaded = false
+
+    private var amountMinor: Int64? {
+        let trimmed = amountText.replacingOccurrences(of: ",", with: "")
+        guard let yuan = Double(trimmed), yuan > 0 else { return nil }
+        return Int64((yuan * 100).rounded())
+    }
+
+    /// 支出分类（草稿默认是支出；收入草稿由识别结果决定）。
+    private var categoryOptions: [CategoryRecord] {
+        model.categories.filter { $0.kind == (entry.draft.type == .income ? .income : .expense) }
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("识别结果") {
+                    LabeledContent("商户", value: entry.draft.extraction.merchant ?? "—")
+                    HStack {
+                        Text("金额")
+                        Spacer()
+                        TextField("0.00", text: $amountText)
+                            .keyboardType(.decimalPad)
+                            .multilineTextAlignment(.trailing)
+                            .monospacedDigit()
+                    }
+                }
+                Section("分类与账户") {
+                    Picker("分类", selection: $categoryID) {
+                        Text("未分类").tag(CategoryID?.none)
+                        ForEach(categoryOptions, id: \.id) { category in
+                            Text(category.name).tag(CategoryID?.some(category.id))
+                        }
+                    }
+                    Picker("账户", selection: $accountID) {
+                        Text("默认账户").tag(AccountID?.none)
+                        ForEach(model.accounts, id: \.id) { account in
+                            Text(account.name).tag(AccountID?.some(account.id))
+                        }
+                    }
+                }
+                Section {
+                    Button {
+                        guard let amountMinor else { model.notice("金额要大于 0", isError: true); return }
+                        model.updatePendingDraft(entry.id, amountMinor: amountMinor, categoryID: categoryID, accountID: accountID)
+                        model.notice("已修改这一笔")
+                        dismiss()
+                    } label: {
+                        Text("保存这一笔").frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.borderedProminent)
+
+                    Button {
+                        guard let amountMinor else { model.notice("金额要大于 0", isError: true); return }
+                        model.updatePendingDraft(entry.id, amountMinor: amountMinor, categoryID: categoryID, accountID: accountID)
+                        Task {
+                            await model.confirmPendingDraft(entry.id)
+                            dismiss()
+                        }
+                    } label: {
+                        Text("保存并记账").frame(maxWidth: .infinity, minHeight: 44)
+                    }
+
+                    Button(role: .destructive) {
+                        model.discardDraft(entry.id)
+                        dismiss()
+                    } label: {
+                        Text("不记这笔").frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                } footer: {
+                    Text("不确认就不会进账本。识别原文见下方，可据此核对金额。")
+                }
+                if !entry.raw.isEmpty {
+                    Section("识别原文") {
+                        Text(entry.raw)
+                            .font(YZTypography.micro)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+            }
+            .navigationTitle("确认这一笔")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
+            }
+            .onAppear {
+                guard !loaded else { return }
+                loaded = true
+                amountText = String(format: "%.2f", Double(entry.draft.resolvedAmount?.minorUnits ?? 0) / 100)
+                categoryID = entry.draft.resolvedCategoryID
+                accountID = entry.draft.resolvedAccountID
+            }
+        }
+    }
+}
+
 struct TransactionDetailSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -1528,7 +1652,9 @@ struct AllTransactionsScreen: View {
                 }
             }
         }
-        .searchable(text: $query, prompt: "搜分类或金额")
+        // 常显：默认的可折叠搜索框在有数据后会藏进导航栏，用户得下拉才找得到。
+        // 账目变多时搜索是主要入口，不该藏。
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜分类或金额")
         .searchScopes($filter) {
             ForEach(TypeFilter.allCases) { option in
                 Text(option.rawValue).tag(option)

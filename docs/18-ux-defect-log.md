@@ -52,3 +52,33 @@
 - 首页「最近交易」行此前不可点。修法：可点开详情并改动。
 - 「全部交易」页新增搜索（命中分类名或金额）、类型筛选（全部/支出/收入/转账）、
   左滑直达编辑、以及筛选后的笔数与支出合计——账目变多后这些是刚需。
+
+## D5 · 草稿编辑器的 sheet 从未被呈现（自查发现）
+
+- **现象**：待确认队列的卡片点击后把 `editingDraftID` 赋值了，但**没有任何 sheet 承载它** ——
+  用户点了草稿"什么都没发生"。与 D2 同源的半成品：数据与状态都在，缺的是呈现层。
+- **修法**：新增 `DraftEditorSheet`（商户只读、金额可改、分类/账户可选、识别原文可查），
+  三个出口：保存这一笔 / 保存并记账 / 不记这笔。
+- **附带**：`TransactionDraft.extraction` 是 `let`（AI 原始抽取不该被改写），
+  所以队列行的分类显示改为按 `resolvedCategoryID` 反查名字，而不是回写 extraction。
+
+## D6 · 搜索框在有数据后消失（自查发现）
+
+`.searchable` 默认的可折叠样式在列表有内容后会藏进导航栏，用户得下拉才找得到搜索。
+账目变多时搜索是主要入口，改为 `placement: .navigationBarDrawer(displayMode: .always)` 常显。
+
+## 验收方式（可复现）
+
+QA 开关（仅调试构建读取，正常用户走不到；写在 App 沙盒 plist 后需重启 cfprefsd）：
+
+| 开关 | 作用 |
+| --- | --- |
+| `yuzhang.debugDrafts = N` | 预置 N 笔待确认草稿（看队列） |
+| `yuzhang.debugDraftEdit = true` | 直接打开第一笔的草稿编辑器 |
+| `yuzhang.debugConfirmDrafts = true` | 走**真实入账路径**全确认（顺带回归确认链路） |
+| `yuzhang.debugOpenDetail = true` | 打开第一笔的交易详情（验证二级页也能弹出） |
+| `yuzhang.debugLedgerPush = transactions` | 直接推入「全部交易」页 |
+| `yuzhang.debugTab` / `debugLedgerScope` / `debugHideTips` | 已有的 Tab / 账本视角 / Tips 开关 |
+
+截图（模拟器 iPhone 17）：首页待确认队列、草稿编辑器、全部交易（搜索+合计）、
+详情从二级页弹出 —— 四张均已人工确认。

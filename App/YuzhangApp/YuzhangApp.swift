@@ -373,9 +373,56 @@ final class AppModel {
                 UserDefaults.standard.removeObject(forKey: "yuzhang.debugAsk")
                 await ask(debugAsk)
             }
+            // QA/截图：yuzhang.debugDrafts=N 预置 N 笔待确认草稿，
+            // 用于验证「多笔待确认队列可逐笔点开编辑」——否则必须真的拍一张小票才能看到。
+            if let count = UserDefaults.standard.object(forKey: "yuzhang.debugDrafts") as? Int, count > 0 {
+                injectDebugDrafts(count)
+                // QA/截图：yuzhang.debugDraftEdit=true 直接打开第一笔的编辑器
+                if UserDefaults.standard.bool(forKey: "yuzhang.debugDraftEdit") {
+                    editingDraftID = pendingDrafts.first?.id
+                }
+                // QA/截图：yuzhang.debugConfirmDrafts=true 立刻全确认（走真实入账路径，
+                // 顺带验证确认链路本身，而不是另写一份假数据）
+                if UserDefaults.standard.bool(forKey: "yuzhang.debugConfirmDrafts") {
+                    await confirmAll()
+                }
+                // QA/截图：yuzhang.debugOpenDetail=true 打开第一笔的详情
+                // （验证从"全部交易"这类二级页也能弹出——此前只挂在 LedgerScreen 会静默无反应）
+                if UserDefaults.standard.bool(forKey: "yuzhang.debugOpenDetail") {
+                    detailTransaction = transactions.first { $0.financialStatus == .active }
+                }
+            }
             LaunchMetrics.mark("refresh-done")
         } catch {
             bootstrapError = String(describing: error)
+        }
+    }
+
+    /// QA/截图专用：预置待确认草稿（仅 debugDrafts 打开时调用，正常用户永远走不到）。
+    @MainActor
+    func injectDebugDrafts(_ count: Int) {
+        let samples: [(merchant: String, category: String, minor: Int64)] = [
+            ("川味小馆", "餐饮", 8_800), ("全家便利店", "日常", 2_350),
+            ("滴滴出行", "交通", 1_260), ("星巴克", "餐饮", 4_500),
+        ]
+        for index in 0..<count {
+            let sample = samples[index % samples.count]
+            let extraction = TransactionExtraction(
+                amount: MoneyCandidate(minorUnits: sample.minor, currency: .cny, confidence: FieldConfidence(0.9)),
+                merchant: sample.merchant,
+                category: sample.category,
+                type: .expense
+            )
+            let draft = TransactionDraft(
+                extraction: extraction,
+                resolvedAmount: Money(unchecked: sample.minor, currency: .cny),
+                resolvedDate: clock.now(),
+                resolvedAccountID: accounts.first?.id,
+                // 与真实管线一致：按名字反查分类 ID（否则编辑器里显示"未分类"）
+                resolvedCategoryID: categories.first { $0.name == sample.category }?.id,
+                type: .expense
+            )
+            pendingDrafts.append(PendingDraft(draft: draft, raw: "\(sample.merchant) 合计 \(Double(sample.minor) / 100)"))
         }
     }
 
@@ -1271,6 +1318,8 @@ final class AppModel {
         if let amountMinor, amountMinor > 0 {
             draft.resolvedAmount = Money(unchecked: amountMinor, currency: draft.resolvedAmount?.currency ?? .cny)
         }
+        // 注意：extraction 是 let（AI 原始抽取结果，不该被改写）。
+        // 展示名由 resolvedCategoryID 反查，见 draftCategoryName。
         if let categoryID { draft.resolvedCategoryID = categoryID }
         if let accountID { draft.resolvedAccountID = accountID }
         pendingDrafts[index].draft = draft
@@ -1607,6 +1656,13 @@ struct RootView: View {
             set: { if $0 == nil { model.evidenceTitle = nil } }
         )) { title in
             EvidenceSheet(title: title.value, transactions: model.evidenceTransactions)
+        }
+        .sheet(item: Binding(
+            get: { model.editingDraftID.flatMap { model.pendingDraft($0) } },
+            set: { if $0 == nil { model.editingDraftID = nil } }
+        )) { entry in
+            DraftEditorSheet(entry: entry)
+                .environment(model)
         }
         .sheet(isPresented: $showWeeklyReview) {
             WeeklyReviewSheet(review: model.weeklyReview())
@@ -2173,7 +2229,7 @@ struct RootView: View {
                         model.editingDraftID = entry.id
                     } label: {
                         HStack(spacing: 12) {
-                            CategoryBadge(name: entry.draft.extraction.category ?? Self.typeLabel(entry.draft.type))
+                            CategoryBadge(name: Self.draftCategoryName(entry.draft, model: model))
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(entry.draft.extraction.merchant ?? Self.typeLabel(entry.draft.type))
                                     .font(YZTypography.primary)
@@ -2210,6 +2266,16 @@ struct RootView: View {
         case .transfer: return "转账"
         case .refund: return "退款"
         }
+    }
+
+    /// 分类展示名：优先用用户已改过的 resolvedCategoryID，
+    /// 否则回落到 AI 抽取的原始分类文本（extraction 是 let，不回写）。
+    static func draftCategoryName(_ draft: TransactionDraft, model: AppModel) -> String {
+        if let id = draft.resolvedCategoryID,
+           let name = model.categories.first { $0.id == id }?.name {
+            return name
+        }
+        return draft.extraction.category ?? "未分类"
     }
 
     static func draftSubtitle(_ draft: TransactionDraft) -> String {
