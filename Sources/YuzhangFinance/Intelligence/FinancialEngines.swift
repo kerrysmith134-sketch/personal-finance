@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import YuzhangDomain
 
 // L2/L4 财务智能引擎（冻结原则：Deterministic Core —— 所有数字由引擎算出，
@@ -233,27 +234,65 @@ public struct ExpenseForecast: Hashable, Sendable {
     public let currency: CurrencyCode
     public let days: Int
     public let basedOnDays: Int
+    // 可重放（INV-17）：同输入 + 同 seed = 同分位。seed 由输入快照派生 →
+    // 同一账本状态重复预测结果稳定（不抖动），审计可复现。
+    public let seed: UInt64
+    public let modelVersion: String
+    /// 输入快照哈希（lookback 天数/日均/σ/窗口），证明"当时看到的是这一版输入"。
+    public let inputSnapshot: String
+    public let simulations: Int
 
-    public init(p10Minor: Int64, p50Minor: Int64, p90Minor: Int64, currency: CurrencyCode, days: Int, basedOnDays: Int) {
+    public init(
+        p10Minor: Int64, p50Minor: Int64, p90Minor: Int64, currency: CurrencyCode,
+        days: Int, basedOnDays: Int, seed: UInt64 = 0, modelVersion: String = "montecarlo-v1",
+        inputSnapshot: String = "", simulations: Int = 0
+    ) {
         self.p10Minor = p10Minor
         self.p50Minor = p50Minor
         self.p90Minor = p90Minor
         self.currency = currency
         self.days = days
         self.basedOnDays = basedOnDays
+        self.seed = seed
+        self.modelVersion = modelVersion
+        self.inputSnapshot = inputSnapshot
+        self.simulations = simulations
+    }
+}
+
+/// 可重放伪随机数（SplitMix64）：避免引入外部依赖，同 seed 序列完全确定。
+struct SplitMix64: RandomNumberGenerator {
+    var state: UInt64
+    init(seed: UInt64) { state = seed }
+    mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
+    }
+
+    /// [0,1) 均匀分布（53 位精度）。
+    mutating func uniform01() -> Double {
+        Double(next() >> 11) * (1.0 / 9_007_199_254_740_992.0)
     }
 }
 
 public enum ForecastEngine {
-    /// 运行率预测：基于过去 `lookbackDays` 天的日均支出 × `days`，σ 用日支出标准差，
-    /// P10/P50/P90 = p50 ∓ 1.28σ·days（正态近似，v0 启发式，参数属「不冻结」层）。
+    public static let modelVersion = "montecarlo-v1"
+    public static let simulationCount = 10_000
+
+    /// 蒙特卡洛支出预测（规格 §六：10,000 次模拟 → P10/P50/P90，必须可重放）。
+    /// 每日支出 ~ Normal(日均, σ)（截断到 ≥0），模拟 `days` 天求总额分布。
     /// 冷启动：首笔支出距今 <7 天 → nil（docs/05，不基于一两天的数据给预测）。
     public static func expenseForecast(
         transactions: [Transaction],
         reference: Date,
         lookbackDays: Int = 30,
         days: Int = 30,
-        currency: CurrencyCode
+        currency: CurrencyCode,
+        seed: UInt64? = nil,
+        simulations: Int = simulationCount
     ) -> ExpenseForecast? {
         let interval = DateInterval(
             start: reference.addingTimeInterval(-Double(lookbackDays) * 86_400),
@@ -282,13 +321,108 @@ public enum ForecastEngine {
         let mean = Double(daily.reduce(0, +)) / n
         let variance = daily.reduce(0.0) { $0 + pow(Double($1) - mean, 2) } / n
         let sigma = sqrt(variance)
-        let p50 = mean * Double(days)
-        let spread = 1.28 * sigma * Double(days)
-        let p10 = max(0, (p50 - spread).rounded())
-        let p90 = (p50 + spread).rounded()
+
+        // 输入快照 + 派生 seed：同账本状态 → 同预测（不抖动）；审计可复现（INV-17）
+        let snapshotPayload = "v1|\(modelVersion)|\(lookbackDays)|\(days)|\(n)|\(mean)|\(sigma)"
+        let digest = SHA256.hash(data: Data(snapshotPayload.utf8))
+        let snapshotHash = digest.map { String(format: "%02x", $0) }.joined()
+        let resolvedSeed = seed ?? UInt64(snapshotHash.prefix(16), radix: 16) ?? 0x5EED_2026_1010
+
+        var totals = [Double](repeating: 0, count: simulations)
+        var rng = SplitMix64(seed: resolvedSeed)
+        let twoPi = 2.0 * Double.pi
+        for index in 0..<simulations {
+            var total = 0.0
+            for _ in 0..<days {
+                // Box-Muller：两路均匀分布 → 正态采样；截断到 ≥0（单日支出不为负）
+                let u1 = max(rng.uniform01(), 1e-12)
+                let u2 = rng.uniform01()
+                let sample = mean + sigma * sqrt(-2 * log(u1)) * cos(twoPi * u2)
+                total += max(0, sample)
+            }
+            totals[index] = total
+        }
+        totals.sort()
+        func percentile(_ p: Double) -> Int64 {
+            let idx = Int((p / 100.0 * Double(simulations - 1)).rounded())
+            return Int64(totals[idx].rounded())
+        }
+
         return ExpenseForecast(
-            p10Minor: Int64(p10), p50Minor: Int64(p50.rounded()), p90Minor: Int64(p90),
-            currency: currency, days: days, basedOnDays: lookbackDays
+            p10Minor: percentile(10), p50Minor: percentile(50), p90Minor: percentile(90),
+            currency: currency, days: days, basedOnDays: lookbackDays,
+            seed: resolvedSeed, modelVersion: modelVersion,
+            inputSnapshot: snapshotHash, simulations: simulations
+        )
+    }
+
+    // MARK: - 回测（规格 §六：MAE / MAPE / Bias / Coverage）
+
+    public struct ForecastBacktest: Hashable, Sendable {
+        public let windows: Int
+        /// 平均绝对误差（minor units）。
+        public let maeMinor: Double
+        /// 平均绝对百分比误差（%）。
+        public let mapePercent: Double
+        /// 系统性偏差（%）：正 = 系统性高估，负 = 低估。
+        public let biasPercent: Double
+        /// 实际值落入 P10–P90 区间的比例（%）。
+        public let coveragePercent: Double
+    }
+
+    /// 沿时间轴向回走 `windows` 个窗口：在每个历史点上用当时可得的数据做预测，
+    /// 与随后 `windowDays` 天的实际支出对比。预测点冷启动则跳过该窗口。
+    public static func backtest(
+        transactions: [Transaction],
+        reference: Date,
+        currency: CurrencyCode,
+        windows: Int = 6,
+        windowDays: Int = 30,
+        lookbackDays: Int = 30
+    ) -> ForecastBacktest? {
+        var errors: [Double] = []
+        var percentErrors: [Double] = []
+        var biases: [Double] = []
+        var covered = 0
+        var evaluated = 0
+
+        for index in 0..<max(1, windows) {
+            let forecastAt = reference.addingTimeInterval(Double(-index * windowDays) * 86_400)
+            let actualStart = forecastAt
+            let actualEnd = forecastAt.addingTimeInterval(Double(windowDays) * 86_400)
+            guard actualEnd <= reference else { continue }   // 实际窗口必须完整落在过去
+            guard let forecast = expenseForecast(
+                transactions: transactions, reference: forecastAt,
+                lookbackDays: lookbackDays, days: windowDays, currency: currency,
+                simulations: 2_000
+            ) else { continue }
+
+            let actualInterval = DateInterval(start: actualStart, duration: actualEnd.timeIntervalSince(actualStart))
+            let actual = transactions.reduce(Int64(0)) { sum, t in
+                guard t.financialStatus == .active, t.workflowStatus == .confirmed,
+                      t.amount.currency == currency, t.type == .expense,
+                      containsHalfOpen(t.occurredAt, actualInterval) else { return sum }
+                return sum + t.amount.minorUnits
+            }
+            guard actual > 0 else { continue }
+
+            let error = Double(forecast.p50Minor - actual)
+            errors.append(abs(error))
+            percentErrors.append(abs(error) / Double(actual) * 100)
+            biases.append(error / Double(actual) * 100)
+            if Double(actual) >= Double(forecast.p10Minor) && Double(actual) <= Double(forecast.p90Minor) {
+                covered += 1
+            }
+            evaluated += 1
+        }
+        guard evaluated > 0 else { return nil }
+        let count = Double(evaluated)
+        return ForecastBacktest(
+            windows: evaluated,
+            maeMinor: errors.reduce(0, +) / count,
+            mapePercent: percentErrors.reduce(0, +) / count,
+            biasPercent: biases.reduce(0, +) / count,
+            coveragePercent: Double(covered) / count * 100
         )
     }
 }
