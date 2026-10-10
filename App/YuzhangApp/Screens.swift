@@ -130,6 +130,8 @@ struct LedgerScreen: View {
                         .padding(.horizontal, YZSpacing.large)
                 }
 
+                netWorthTrendSection
+
                 merchantRankSection
 
                 savingsCurveSection
@@ -243,6 +245,66 @@ struct LedgerScreen: View {
             .task { await model.loadEventsIfNeeded() }
             .sheet(isPresented: $showBudgetEditor) {
                 BudgetEditorSheet()
+            }
+        }
+    }
+
+
+    /// 净值走势（近 12 周）——从首页「财务状态」卡移来。
+    /// 理由：那张卡原本塞了**两张图**（30 天现金流 + 净值走势），而交付清单只要求
+    /// "含曲线"（单数）；且"看趋势"本就是分析页的职责，首页每多一屏都要用户多滚一次。
+    @ViewBuilder
+    private var netWorthTrendSection: some View {
+        if model.netWorthHistory.count > 1 {
+            Section {
+                Chart(model.netWorthHistory, id: \.date) { point in
+                    LineMark(
+                        x: .value("周", point.date),
+                        y: .value("净值", Double(point.netWorthMinor) / 100)
+                    )
+                    .foregroundStyle(.teal)
+                    .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round))
+                    AreaMark(
+                        x: .value("周", point.date),
+                        y: .value("净值", Double(point.netWorthMinor) / 100)
+                    )
+                    .foregroundStyle(
+                        LinearGradient(colors: [.teal.opacity(0.2), .teal.opacity(0.02)],
+                                       startPoint: .top, endPoint: .bottom)
+                    )
+                }
+                .chartYAxis {
+                    AxisMarks(position: .leading) { value in
+                        AxisGridLine().foregroundStyle(.secondary.opacity(0.12))
+                        AxisValueLabel {
+                            if let yuan = value.as(Double.self) {
+                                Text(YZMoney.compactYuan(yuan)).font(.system(size: 11))
+                            }
+                        }
+                    }
+                }
+                .chartXAxis {
+                    AxisMarks(values: .automatic(desiredCount: 3)) { value in
+                        AxisValueLabel {
+                            if let date = value.as(Date.self) {
+                                Text("\(Calendar.current.component(.month, from: date))月")
+                                    .font(.system(size: 11))
+                            }
+                        }
+                    }
+                }
+                .frame(height: 120)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("净值走势，近 12 周")
+                .accessibilityValue({
+                    let first = model.netWorthHistory.first?.netWorthMinor ?? 0
+                    let last = model.netWorthHistory.last?.netWorthMinor ?? 0
+                    let delta = last - first
+                    let trend = delta >= 0 ? "增加" : "减少"
+                    return "从 \(YZMoney.format(minor: first)) 到 \(YZMoney.format(minor: last))，\(trend) \(YZMoney.format(minor: abs(delta)))"
+                }())
+            } header: {
+                Label("净值走势（近 12 周）", systemImage: "chart.line.uptrend.xyaxis")
             }
         }
     }

@@ -141,23 +141,15 @@ final class AppModel {
     }
     private(set) var askHistory: [AskExchange] = []
 
-    /// 追问建议：基于上一轮的问题类型给下一步最可能想问的（避免每次从零开始）。
+    /// 追问建议：基于上一轮的问题类型给出下一步最可能想问的。
+    /// **只给真能答的**（见 AskSuggestions：答不了的问题宁可不提出，也别让用户点出死胡同）。
     var followUps: [String] {
         guard let last = askHistory.last else { return [] }
         switch last.result {
         case .analysis(let answer):
-            switch answer.intent {
-            case .howMuchSpent: return ["和上月比怎么样", "哪个分类涨得最多", "这个月还能花多少"]
-            case .whySpendingMore: return ["哪个分类涨得最多", "如果少花 500 会怎样", "和上月比怎么样"]
-            case .howMuchIncome: return ["这个月结余多少", "收入稳定吗", "能存下多少"]
-            case .safeToSpend: return ["这个月花了多少", "哪个分类花得最多", "和上月比怎么样"]
-            case .netFlow: return ["这个月还能花多少", "如果每月多存 1000 会怎样", "目标进度如何"]
-            case .unknown: return []
-            }
-        case .decision:
-            return ["如果不买会怎样", "多久能恢复", "还有更省的方案吗"]
-        case .scenario:
-            return ["这个方案安全吗", "换成每月少花 1000 呢", "目标会推迟多久"]
+            return AskSuggestions.followUps(after: answer.intent)
+        case .decision, .scenario:
+            return AskSuggestions.followUpsAfterDecisionOrScenario
         }
     }
 
@@ -2818,7 +2810,8 @@ struct RootView: View {
             VStack(alignment: .leading, spacing: YZSpacing.small) {
                 Text("最近交易").font(YZTypography.meta).foregroundStyle(.secondary)
                 // 只列有效记录（首页是概览）；被更正的记录在账本页可见并带状态标注
-                ForEach(model.transactions.filter { $0.financialStatus == .active }.suffix(8).reversed(), id: \.id) { tx in
+                // 只留 5 笔：明细归账本页（交付清单的首页约定），首页越短越好
+                ForEach(model.transactions.filter { $0.financialStatus == .active }.suffix(5).reversed(), id: \.id) { tx in
                     Button { model.detailTransaction = tx } label: {
                     HStack(spacing: 10) {
                         // 显示**分类**而不是"支出/收入"：用户反馈"每次支出就只显示支出，

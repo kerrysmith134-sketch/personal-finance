@@ -177,6 +177,12 @@ public enum AskEngine {
         if q.contains("还能花") || q.contains("能花多少") || q.contains("放心花")
             || q.contains("可以花多少") || q.contains("能不能花") { return .safeToSpend }
         // 收进口语说法写全：进账/入账/挣 都表示"钱进来"（压力语料扫出「进账多少」漏了）
+        // 「和上月比怎么样」「哪个分类涨得最多」这类问题，答案就是为什么-花的对比与分类贡献
+        // （whySpendingMore 同时给出基线对比与贡献榜）。此前未收录，导致这些问法落到 unknown。
+        if q.contains("比上月") || q.contains("和上月比") || q.contains("涨得最多") || q.contains("涨最多")
+            || q.contains("哪个分类") || q.contains("花得最多") {
+            return .whySpendingMore
+        }
         if q.contains("收入") || q.contains("赚") || q.contains("挣")
             || q.contains("进账") || q.contains("入账") || q.contains("到账") { return .howMuchIncome }
         if q.contains("结余") || q.contains("剩") || q.contains("存") { return .netFlow }
