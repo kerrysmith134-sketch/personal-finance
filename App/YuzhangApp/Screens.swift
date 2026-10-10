@@ -964,6 +964,16 @@ struct MeScreen: View {
                             set: { model.cloudAPIKey = $0 }
                         ))
                         Button("保存并生效") { Task { await model.saveCloudSettings() } }
+                        // 说实话：开关开着但没配好时，实际仍走本地规则
+                        let status = CloudAIStatus.resolve(
+                            enabled: model.cloudAIEnabled,
+                            hasKey: !model.cloudAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                            baseURL: model.cloudBaseURL,
+                            model: model.cloudModel
+                        )
+                        Label(status.headline, systemImage: status.isDegraded ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                            .font(YZTypography.meta)
+                            .foregroundStyle(status.isDegraded ? Color.orange : Color.secondary)
                     } else {
                         Text("默认：本地规则 + 端侧 AI（免费/离线/私有）。云端仅在低置信度时补充。")
                             .font(YZTypography.meta).foregroundStyle(.secondary)

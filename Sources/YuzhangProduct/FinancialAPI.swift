@@ -191,3 +191,38 @@ public enum RecordErrorCopy {
         return "没能记上：\(text)"
     }
 }
+
+// MARK: - 云端 AI 配置状态（界面要说实话）
+
+/// 「云端 AI」开关的真实状态。
+///
+/// 为什么需要：开关打开但没填 Key 时，网关根本建不起来，App 会**静默退回本地规则**——
+/// 用户以为自己开了 AI，其实一行都没走云端。静默降级比明确失败更伤信任，
+/// 所以这里把"实际会走哪条路"算出来给界面说实话。
+public enum CloudAIStatus: Equatable, Sendable {
+    case off
+    case enabledButUnconfigured      // 开了但缺 Key/地址/模型 → 实际仍走本地
+    case configured(model: String)
+
+    public var headline: String {
+        switch self {
+        case .off:
+            return "默认：本地规则 + 端侧 AI（免费 / 离线 / 私有）。云端仅在低置信度时补充。"
+        case .enabledButUnconfigured:
+            return "已开启但还没配好（缺 API Key 或地址），当前仍然只走本地规则。"
+        case .configured(let model):
+            return "已配置（模型 \(model)）。云端不可用时会自动退回本地规则，并如实说明未判读。"
+        }
+    }
+
+    public var isDegraded: Bool { self == .enabledButUnconfigured }
+
+    public static func resolve(enabled: Bool, hasKey: Bool, baseURL: String, model: String) -> CloudAIStatus {
+        guard enabled else { return .off }
+        let trimmedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard hasKey, !baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !trimmedModel.isEmpty else {
+            return .enabledButUnconfigured
+        }
+        return .configured(model: trimmedModel)
+    }
+}

@@ -129,11 +129,18 @@ final class IntelligenceTests: XCTestCase {
         let slices = SpendingEngine.contribution(
             transactions: transactions, categories: categories, current: current, baseline: baseline, currency: cny
         )
-        // 餐饮当前 800 vs 基线 1,700 → 下降，不进贡献榜；旅行 +400 是唯一正贡献，占 100%
-        XCTAssertEqual(slices.count, 1)
-        XCTAssertEqual(slices.first?.categoryName, "旅行")
+        // **基线必须按同长度折算后再比**（8 天 vs 30 天不能直接相减）。
+        // 这条断言原先写的是"餐饮下降、只有旅行是正贡献"，那其实是假象：
+        // 8 天的餐饮总额(800)当然小于 30 天的(1700)，直接相减每类都会变负，
+        // 于是归因榜永远只有一个"新出现的分类"——而 headline 却写着"按日均折算"，自相矛盾。
+        // 折算后：餐饮 = 800 − 1700×8/30 ≈ 800 − 453 = +347；旅行 = +400。
+        XCTAssertEqual(slices.count, 2, "折算后餐饮也是正贡献（花得比平时快）")
+        XCTAssertEqual(slices.first?.categoryName, "旅行", "按增量降序：旅行 400 > 餐饮 347")
         XCTAssertEqual(slices.first?.deltaMinor, 400 * 100)
-        XCTAssertEqual(slices.first?.sharePercent ?? 0, 100, accuracy: 0.1)
+        XCTAssertEqual(slices.last?.categoryName, "餐饮")
+        XCTAssertEqual(slices.last?.deltaMinor ?? 0, 34_700, accuracy: 100)
+        let total = slices.reduce(0.0) { $0 + $1.sharePercent }
+        XCTAssertEqual(total, 100, accuracy: 0.1, "各分类贡献占比之和应为 100%")
     }
 
     // MARK: Safe-to-Spend（唯一公式）

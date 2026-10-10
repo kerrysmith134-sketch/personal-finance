@@ -206,6 +206,15 @@ public enum AskEngine {
         )
     }
 
+    /// 近似金额（整数元）：用于**折算/估计**出来的数字，避免假精确。
+    static func approxMinor(_ minor: Int64) -> String {
+        let yuan = (Double(minor) / 100).rounded()
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        formatter.maximumFractionDigits = 0
+        return formatter.string(from: NSNumber(value: yuan)) ?? String(format: "%.0f", yuan)
+    }
+
     // MARK: - 作答
 
     public static func answer(
@@ -319,7 +328,11 @@ public enum AskEngine {
         if contributions.isEmpty {
             headline += "没有发现单一类别贡献明显增量，属于正常波动。"
         } else {
-            let top = contributions.prefix(3).map { "\($0.categoryName) +¥\(minor($0.deltaMinor))（贡献 \(String(format: "%.0f", $0.sharePercent))%）" }
+            // 贡献值是**按天数折算出来的估计**，给到分是假精确（项目红线：禁假精确）。
+            // 统一按整数元呈现，与"约"的语义一致。
+            let top = contributions.prefix(3).map {
+                "\($0.categoryName) 约 ¥\(approxMinor($0.deltaMinor))（贡献 \(String(format: "%.0f", $0.sharePercent))%）"
+            }
             headline += "主要来自：" + top.joined(separator: "、") + "。"
         }
 

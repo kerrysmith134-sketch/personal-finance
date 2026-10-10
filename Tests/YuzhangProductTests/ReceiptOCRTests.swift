@@ -616,3 +616,27 @@ extension ReceiptOCRTests {
         XCTAssertTrue(unknown.contains("没能记上") || unknown.contains("someWeirdInternalError"))
     }
 }
+
+// MARK: - 云端 AI 开关的真实状态（不能静默降级）
+
+extension ReceiptOCRTests {
+    /// 开关开着但没配好时必须明说"实际仍走本地"——否则用户以为在用 AI，其实没有。
+    func testCloudStatusTellsTheTruth() {
+        XCTAssertEqual(CloudAIStatus.resolve(enabled: false, hasKey: true, baseURL: "https://x", model: "m"), .off)
+
+        let unconfigured = CloudAIStatus.resolve(enabled: true, hasKey: false, baseURL: "https://x", model: "m")
+        XCTAssertEqual(unconfigured, .enabledButUnconfigured)
+        XCTAssertTrue(unconfigured.isDegraded)
+        XCTAssertTrue(unconfigured.headline.contains("只走本地"), unconfigured.headline)
+
+        // 地址或模型为空同样算没配好
+        XCTAssertTrue(CloudAIStatus.resolve(enabled: true, hasKey: true, baseURL: "  ", model: "m").isDegraded)
+        XCTAssertTrue(CloudAIStatus.resolve(enabled: true, hasKey: true, baseURL: "https://x", model: "").isDegraded)
+
+        let configured = CloudAIStatus.resolve(enabled: true, hasKey: true, baseURL: "https://x", model: "mimo")
+        XCTAssertEqual(configured, .configured(model: "mimo"))
+        XCTAssertFalse(configured.isDegraded)
+        XCTAssertTrue(configured.headline.contains("mimo"))
+        XCTAssertTrue(configured.headline.contains("退回本地"), "要说明失败时的降级行为")
+    }
+}

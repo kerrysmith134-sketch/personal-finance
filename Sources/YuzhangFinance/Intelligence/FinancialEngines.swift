@@ -144,12 +144,29 @@ public enum SpendingEngine {
         currency: CurrencyCode
     ) -> [ContributionSlice] {
         let names = Dictionary(uniqueKeysWithValues: categories.map { ($0.id.rawValue, $0.name) })
-        var deltas: [String: Int64] = [:]
+        var currentByCategory: [String: Int64] = [:]
+        var baselineByCategory: [String: Int64] = [:]
         for t in transactions where t.financialStatus == .active && t.workflowStatus == .confirmed {
             guard t.amount.currency == currency, t.type == .expense else { continue }
             let name = t.categoryID.flatMap { names[$0.rawValue] } ?? "其他"
-            if containsHalfOpen(t.occurredAt, current) { deltas[name, default: 0] += t.amount.minorUnits }
-            if containsHalfOpen(t.occurredAt, baseline) { deltas[name, default: 0] -= t.amount.minorUnits }
+            if containsHalfOpen(t.occurredAt, current) { currentByCategory[name, default: 0] += t.amount.minorUnits }
+            if containsHalfOpen(t.occurredAt, baseline) { baselineByCategory[name, default: 0] += t.amount.minorUnits }
+        }
+
+        // **基线要按同长度折算后再比**。
+        // 本月永远是不完整的（今天 10/20 → 本月只有 20 天），而基线是过去 3 个完整月（约 92 天）。
+        // 直接相减的话，每个分类的"增量"都是负数、全被过滤掉 → 归因永远为空，
+        // 只能回答"属于正常波动"——而同一句 headline 却写着"按日均折算"，两处口径自相矛盾。
+        // 这是"为什么花这么多"这个功能实际上一直没起作用的原因。
+        let scale = baseline.duration > 0 ? current.duration / baseline.duration : 1
+        var deltas: [String: Int64] = [:]
+        for (name, amount) in currentByCategory {
+            let baselineScaled = Int64((Double(baselineByCategory[name] ?? 0) * scale).rounded())
+            deltas[name] = amount - baselineScaled
+        }
+        // 只在基线里出现、本月没有再花的分类，也要算进"减少"（不进贡献榜，但保证口径完整）
+        for (name, amount) in baselineByCategory where currentByCategory[name] == nil {
+            deltas[name] = -Int64((Double(amount) * scale).rounded())
         }
         let positive = deltas.filter { $0.value > 0 }
         let positiveTotal = positive.values.reduce(0, +)
