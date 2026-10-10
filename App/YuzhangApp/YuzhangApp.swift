@@ -1901,7 +1901,8 @@ struct RootView: View {
         if !model.transactions.isEmpty {
             VStack(alignment: .leading, spacing: YZSpacing.small) {
                 Text("最近交易").font(YZTypography.caption).foregroundStyle(.secondary)
-                ForEach(model.transactions.suffix(8).reversed(), id: \.id) { tx in
+                // 只列有效记录（首页是概览）；被更正的记录在账本页可见并带状态标注
+                ForEach(model.transactions.filter { $0.financialStatus == .active }.suffix(8).reversed(), id: \.id) { tx in
                     HStack(spacing: 10) {
                         Image(systemName: Self.typeSymbol(tx.type))
                             .font(.system(size: 12, weight: .bold))

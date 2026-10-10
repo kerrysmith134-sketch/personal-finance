@@ -8,7 +8,7 @@
 | Phase | 内容 | 状态 | 说明 |
 |---|---|---|---|
 | **0** 规格蒸馏与奠基 | docs 00–14、7 Package、工程骨架、CI 基础 | ✅ | 规格全部蒸馏为可执行规格文档 |
-| **1** Ledger Truth | Money/幂等/迁移 001–007/Replay==Incremental/多币种 FX | ✅ | 不变量 100%；Transfer 中性；**缺口已补**：Reverse/Delete/TransferLink 仍为记录性操作（枚举与表语义就绪，UI 入口未做） |
+| **1** Ledger Truth | Money/幂等/迁移 001–009/Replay==Incremental/多币种 FX | ✅ | 不变量 100%；Transfer 中性；**更正能力已补齐**（Delete ≠ Reverse：迁移 009 的 voided 标记 + 关系链 + 审计，UI 入口与状态标注）；TransferLink 关系表已就绪（转账关联展示待做） |
 | **2** NL 记账闭环 | 规则引擎/日期/金额/学习/语音/打字/三级 AI 路由/账单导入/确认卡 | ✅ | 分类口径经 55 条语料回归防线；平台商户按内容归类；收入独立口径 |
 | **3** 财务智能 | 状态/预测/目标/简报/异常/画像/Ask/净值历史/订阅发现 | ✅ | **Forecast 可重放**（种子化蒙特卡洛 10,000 次 + MAE/MAPE/Bias/Coverage 回测）；净值 12 周曲线；订阅发现 |
 | **4** 信任与产品化 | Trust Plane/证据链/真相分级/Claim 验证/Policy Registry/审计/CSV/JSON/隐私 | ✅ | Trust 85 行 → 完整横切面；**TestFlight 🔒**（需付费开发者账号） |

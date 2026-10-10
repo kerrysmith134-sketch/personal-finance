@@ -577,6 +577,9 @@ struct LedgerScreen: View {
     private func transactionRow(_ tx: YuzhangDomain.Transaction) -> some View {
         let amountText = String(format: "%@¥%.2f", sign(tx.type), Double(tx.amount.minorUnits) / 100)
         let amountColor: Color = tx.type == .income ? .green : .primary
+        // 已更正（删除/冲销）的记录仍然可见但明确标注：
+        // 直接隐藏会让用户以为"没生效"，也不利于回查——账本要可审计。
+        let isCorrected = tx.financialStatus != .active
         HStack(spacing: 12) {
             Image(systemName: typeSymbol(tx.type))
                 .font(.system(size: 15, weight: .semibold))
@@ -584,7 +587,16 @@ struct LedgerScreen: View {
                 .frame(width: 34, height: 34)
                 .background(typeTint(tx.type).gradient, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             VStack(alignment: .leading, spacing: 2) {
-                Text(typeLabel(tx.type)).font(.subheadline)
+                HStack(spacing: 6) {
+                    Text(typeLabel(tx.type)).font(.subheadline)
+                    if isCorrected {
+                        Text(tx.financialStatus == .deleted ? "已删除" : "已冲销")
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 6).padding(.vertical, 1)
+                            .background(Color.secondary.opacity(0.18), in: Capsule())
+                            .foregroundStyle(.secondary)
+                    }
+                }
                 Text(DateFormatter.short.string(from: tx.occurredAt))
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -593,6 +605,7 @@ struct LedgerScreen: View {
                 .monospacedDigit()
                 .foregroundStyle(amountColor)
         }
+        .opacity(isCorrected ? 0.45 : 1)
     }
 
     private func typeSymbol(_ type: TransactionType) -> String {
