@@ -311,6 +311,7 @@ final class AppModel {
                 clock: clock, timeZone: timeZone
             )
             reminders = UserNotificationReminderPort()
+            _ = try? await store.abandonStaleAIRuns()   // 审计收尾：清掉进程被杀留下的孤儿 running
             LaunchMetrics.mark("bootstrap-done")
             await refresh()
             // QA/演示直通：预设问题自动执行（验证 Ask 三路结果用）
@@ -1251,6 +1252,7 @@ final class AppModel {
             lastExplanation = nil
             lastExplanationIsAI = false
             lastAgentTools = []
+            lastAgentDegradedReason = nil
             if cloudAIEnabled, let gateway = buildCloudGateway() {
                 let snapshot = AgentSnapshot(
                     transactions: transactions, categories: categories, accounts: accounts,
@@ -1260,11 +1262,18 @@ final class AppModel {
                     budgetStatuses: budgetStatuses, merchantNames: merchantNames,
                     reference: Date(), timeZone: timeZone
                 )
-                let turn = await AgentLoop.run(
+                // 用 AgentRuntime（带租期/断点/重试）而不是裸 AgentLoop：
+                // 规划+作答是两次推理模型调用，可能很慢——租期到了就快速降级，
+                // 让用户拿到确定性答案，而不是长时间干等（此前正是这个问题）。
+                let outcome = await AgentRuntime.run(
                     question: question,
                     availableTools: AgentTools.registry(for: snapshot),
-                    planner: LLMAgentPlanner(gateway: gateway)
+                    planner: LLMAgentPlanner(gateway: gateway),
+                    config: AgentRuntimeConfig(maxTotalSeconds: 12, maxPlanningRetries: 1),
+                    checkpointKey: "ask-\(question.hashValue)",
+                    checkpointStore: agentCheckpoints
                 )
+                let turn = outcome.turn
                 if turn.usedAI {
                     lastExplanation = turn.answer
                     lastExplanationIsAI = true
@@ -1273,7 +1282,9 @@ final class AppModel {
                     // 走了编排但被防火墙拦下：如实告知，证据链仍在
                     lastAgentTools = turn.toolCalls.map(\.tool)
                 } else {
-                    // Agentic 不可用 → 至少做措辞层（同样受防火墙约束）
+                    // Agentic 没答上来：如实记录原因（区分"连不上/超时"与"问法没学会"），
+                    // 再退回措辞层（同样受数值防火墙约束）
+                    lastAgentDegradedReason = outcome.trace.degradedReason
                     let explained = await ExplanationAgent(gateway: gateway).explain(answer)
                     if explained != answer.headline {
                         lastExplanation = explained
@@ -1291,6 +1302,10 @@ final class AppModel {
     private(set) var lastExplanationIsAI = false
     /// 本次回答 Agent 实际调用的工具名（让「AI 在做什么」看得见）。
     private(set) var lastAgentTools: [String] = []
+    /// Agentic 降级原因（nil = 正常）。用于把"连不上/超时"与"问法没学会"区分开。
+    private(set) var lastAgentDegradedReason: String?
+    /// Agent 运行断点（进程内；落盘实现留给后续）
+    private let agentCheckpoints = InMemoryCheckpointStore()
     /// 票据识别：进行中（用于输入条的进度与禁用）
     var isScanningReceipt = false
     /// 票据识别：给用户的单行说明（识别依据，例如「读到合计行：合计 128.00」）
@@ -1790,6 +1805,14 @@ struct RootView: View {
                         .padding(.horizontal, 8).padding(.vertical, 3)
                         .background(authorityTint(grounded.chain.weakestAuthority).opacity(0.15), in: Capsule())
                         .foregroundStyle(authorityTint(grounded.chain.weakestAuthority))
+                }
+            }
+            // Agentic 没答上来时如实说明原因（不要含糊成"没学会"）
+            if let reason = model.lastAgentDegradedReason, !model.lastExplanationIsAI {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "exclamationmark.bubble").font(.caption2).foregroundStyle(.orange)
+                    Text("云端 AI 这次没有给出回答（\(reason)）。下面是账本里能确定的部分。")
+                        .font(.caption2).foregroundStyle(.secondary)
                 }
             }
             // Agentic 轨迹：本次回答调用了哪些确定性工具（AI 在做什么，看得见）

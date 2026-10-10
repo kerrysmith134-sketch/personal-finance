@@ -191,3 +191,27 @@ final class AgentRuntimeTests: XCTestCase {
         XCTAssertFalse(outcome.turn.usedAI)
     }
 }
+
+extension AgentRuntimeTests {
+    /// 硬超时：单次调用卡住时，整轮必须在可控时间内返回并降级（不能把用户拖住）。
+    func testPerCallTimeoutBoundsWallClock() async {
+        struct HangingPlanner: AgentPlanner {
+            func planTools(question: String, availableTools: [AgentTool]) async throws -> [ToolCall] {
+                try? await Task.sleep(for: .seconds(30))   // 模拟卡住的请求
+                return [ToolCall(tool: "get_cashflow")]
+            }
+            func composeAnswer(question: String, toolResults: [ToolResult]) async throws -> String { "x" }
+        }
+        let started = Date()
+        let outcome = await AgentRuntime.run(
+            question: "花了多少", availableTools: registry(), planner: HangingPlanner(),
+            config: AgentRuntimeConfig(maxTotalSeconds: 30, maxPlanningRetries: 0, perCallTimeoutSeconds: 1),
+            checkpointKey: "timeout", checkpointStore: InMemoryCheckpointStore(),
+            sleeper: { _ in }
+        )
+        let elapsed = Date().timeIntervalSince(started)
+        XCTAssertFalse(outcome.turn.usedAI, "卡住的调用必须降级")
+        XCTAssertLessThan(elapsed, 5, "单次调用超时必须快速返回（实测 \(String(format: "%.1f", elapsed))s）")
+        XCTAssertEqual(outcome.trace.degradedReason, "planning failed")
+    }
+}

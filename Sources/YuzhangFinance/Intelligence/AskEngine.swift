@@ -296,7 +296,7 @@ public enum AskEngine {
     private static func unknownAnswer(_ intent: AskIntent) -> FinancialAnswer {
         FinancialAnswer(
             intent: intent,
-            headline: "这个问题我还没学会。可以问我：「这个月为什么花这么多」「这个月花了多少」「结余多少」。",
+            headline: "账本里还没有能直接回答这个问题的口径。可以换个问法试试：「这个月花了多少」「和上月比怎么样」「能不能买 ¥3000 的电脑」「房贷 100 万 30 年 4.1% 每月还多少」；开启云端 AI 后，也可以直接问开放问题。",
             keyMetrics: [], evidence: [], calculations: [], caveats: []
         )
     }

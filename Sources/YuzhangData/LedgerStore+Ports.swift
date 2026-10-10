@@ -885,6 +885,28 @@ extension LedgerStore {
         return CorrectionOutcome(mode: mode, transactionID: transactionID, relation: relation, newLedgerVersion: version)
     }
 
+    /// 清理孤儿的 AI 运行记录：进程被杀会留下永久 `running` 的行，
+    /// 让审计链看起来"有调用没结果"。启动时把它们标为进程中断的失败（诚实收尾）。
+    @discardableResult
+    public func abandonStaleAIRuns(olderThan seconds: TimeInterval = 120, now: Date = Date()) async throws -> Int {
+        let rows = try db.rows(
+            "SELECT id, started_at FROM ai_runs WHERE status = 'running'"
+        )
+        var abandoned = 0
+        for row in rows {
+            guard let id = row["id"]?.text,
+                  let startedText = row["started_at"]?.text,
+                  let started = ISO8601.date(from: startedText),
+                  now.timeIntervalSince(started) > seconds else { continue }
+            try db.run(
+                "UPDATE ai_runs SET status = 'failed', error = ?, completed_at = ? WHERE id = ?",
+                [.text("进程中断，未完成（启动时收尾）"), .text(ISO8601.string(from: now)), .text(id)]
+            )
+            abandoned += 1
+        }
+        return abandoned
+    }
+
     /// 审计事件（诊断与测试用；正式审计界面后续接入）。
     public func debugAuditRows() async throws -> [String] {
         try db.rows("SELECT action_type, result FROM audit_events ORDER BY created_at")

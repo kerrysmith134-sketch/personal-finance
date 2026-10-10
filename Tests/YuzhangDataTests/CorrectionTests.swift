@@ -144,3 +144,27 @@ final class CorrectionTests: XCTestCase {
         XCTAssertEqual(balanceAfter4, 995_000, "1,000 − 50（被冲销的 500 不计入）= 995 元 = 99,500 分")
     }
 }
+
+// MARK: 审计收尾（进程被杀留下的孤儿 running 记录）
+
+extension CorrectionTests {
+    func testStaleRunningAIRunsAreAbandoned() async throws {
+        // 模拟：上次进程被杀，留下一条 10 分钟前的 running
+        let staleStart = Date().addingTimeInterval(-600)
+        try await store.recordAIRun(AIRun(
+            agent: "TransactionAgent", model: "g/m", promptVersion: "p", schemaVersion: "s",
+            inputHash: "h", status: .running, startedAt: staleStart
+        ))
+        // 以及一条刚启动的（不应被误伤）
+        try await store.recordAIRun(AIRun(
+            agent: "TransactionAgent", model: "g/m", promptVersion: "p", schemaVersion: "s",
+            inputHash: "h2", status: .running, startedAt: Date()
+        ))
+        let abandoned = try await store.abandonStaleAIRuns(olderThan: 120)
+        XCTAssertEqual(abandoned, 1, "只收尾过期的，不误伤正在跑的")
+        let runs = try await store.fetchRecentAIRuns(limit: 10)
+        XCTAssertEqual(runs.filter { $0.status == .failed }.count, 1)
+        XCTAssertEqual(runs.filter { $0.status == .running }.count, 1)
+        XCTAssertTrue(runs.first { $0.status == .failed }?.error?.contains("进程中断") == true)
+    }
+}

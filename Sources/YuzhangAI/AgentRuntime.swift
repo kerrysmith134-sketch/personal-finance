@@ -61,11 +61,19 @@ public struct AgentRuntimeConfig: Sendable {
     public var maxPlanningRetries: Int = 2
     /// 断点有效期（秒）：过旧断点视为失效，重新规划。
     public var checkpointTTLSeconds: Double = 600
+    /// **单次 LLM 调用的硬超时**（秒）。
+    /// 为什么必须有它：租期只在步骤之间检查，无法打断"正在进行的"调用——
+    /// 一次卡住的请求就能把整轮拖到用户失去耐心（实测踩到：审计链里长期停在 running）。
+    public var perCallTimeoutSeconds: Double = 8
 
-    public init(maxTotalSeconds: Double = 30, maxPlanningRetries: Int = 2, checkpointTTLSeconds: Double = 600) {
+    public init(
+        maxTotalSeconds: Double = 30, maxPlanningRetries: Int = 2,
+        checkpointTTLSeconds: Double = 600, perCallTimeoutSeconds: Double = 8
+    ) {
         self.maxTotalSeconds = maxTotalSeconds
         self.maxPlanningRetries = maxPlanningRetries
         self.checkpointTTLSeconds = checkpointTTLSeconds
+        self.perCallTimeoutSeconds = perCallTimeoutSeconds
     }
 }
 
@@ -85,6 +93,25 @@ public struct AgentRunOutcome: Sendable {
 
 /// 瞬时故障判定：只有这类错误值得重试（结构性错误重试只会重复失败）。
 public enum AgentRuntime {
+    /// 竞速超时：调用与计时器赛跑，超时抛 `TimedOut`（并取消调用任务）。
+    struct TimedOut: Error, Equatable {}
+
+    static func withTimeout<T: Sendable>(
+        _ seconds: Double,
+        operation: @escaping @Sendable () async throws -> T
+    ) async throws -> T {
+        try await withThrowingTaskGroup(of: T.self) { group in
+            group.addTask { try await operation() }
+            group.addTask {
+                try await Task.sleep(for: .seconds(seconds))
+                throw TimedOut()
+            }
+            guard let result = try await group.next() else { throw TimedOut() }
+            group.cancelAll()
+            return result
+        }
+    }
+
     public static func isTransient(_ error: Error) -> Bool {
         guard let gatewayError = error as? LLMGatewayError else { return false }
         switch gatewayError {
@@ -147,7 +174,9 @@ public enum AgentRuntime {
                 )
             }
             do {
-                plannedCalls = try await planner.planTools(question: question, availableTools: availableTools)
+                plannedCalls = try await withTimeout(config.perCallTimeoutSeconds) {
+                    try await planner.planTools(question: question, availableTools: availableTools)
+                }
                 break
             } catch {
                 if AgentRuntime.isTransient(error), retries < config.maxPlanningRetries {
@@ -205,8 +234,11 @@ public enum AgentRuntime {
         // 3) 综合作答
         if let outcome = checkCancellation("已取消") { return outcome }
         let composed: String
+        let toolResultsForCompose = results   // 不可变副本（避免可变变量被 @Sendable 闭包捕获）
         do {
-            composed = try await planner.composeAnswer(question: question, toolResults: results)
+            composed = try await withTimeout(config.perCallTimeoutSeconds) {
+                try await planner.composeAnswer(question: question, toolResults: toolResultsForCompose)
+            }
         } catch {
             await checkpointStore?.clear(forKey: checkpointKey)
             return AgentRunOutcome(

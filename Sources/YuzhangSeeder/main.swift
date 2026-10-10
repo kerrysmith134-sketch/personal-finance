@@ -44,6 +44,7 @@ let pipeline = RecordPipeline(
 let samples: [(text: String, daysAgo: Int)] = [
     // 上月基线（供对比/预测/洞察使用）
     ("房租 3500", 42),
+    ("工资到账 15000", 70),   // 三笔工资、间隔约 30 天 → IncomeModel 能识别工资节奏（≥3 笔才建模）
     ("工资到账 15000", 40),
     ("美团外卖 45", 38),
     ("咖啡 32", 36),
