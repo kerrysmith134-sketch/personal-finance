@@ -83,6 +83,8 @@ struct LedgerScreen: View {
                     }
                 }
 
+                budgetSection
+
                 // MARK: 统计与洞察（账本页核心价值区）—— 先趋势与结构，再看逐条明细
 
                 monthlyTrendSection
@@ -105,8 +107,6 @@ struct LedgerScreen: View {
                         .buttonStyle(.plain)
                     }
                 }
-
-                budgetSection
 
                 subscriptionSection
 
