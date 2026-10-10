@@ -2293,7 +2293,8 @@ struct RootView: View {
                     RecordInputView(session: $model.session) { text in
                         Task { await model.submitRecord(text) }
                     } accessory: {
-                        // 票据识别：用户只做「选一张图」，OCR/解析/容错在设备端完成
+                        // 票据识别：用户只做「选一张图」，OCR/解析/容错在设备端完成。
+                        // 外观走 yzBarControl()（与语音同尺寸、描边层级），否则会与条内其他控件脱节。
                         PhotosPicker(selection: $receiptPickerItem, matching: .images, photoLibrary: .shared()) {
                             Group {
                                 if modelRef.isScanningReceipt {
@@ -2304,8 +2305,7 @@ struct RootView: View {
                                         .foregroundStyle(Color.accentColor)
                                 }
                             }
-                            .frame(width: 36, height: 36)
-                            .background(Color.accentColor.opacity(0.12), in: Circle())
+                            .yzBarControl(isBusy: modelRef.isScanningReceipt)
                         }
                         .disabled(modelRef.isScanningReceipt)
                         .accessibilityLabel("识别小票记账")
@@ -2403,6 +2403,7 @@ struct RootView: View {
                     // 待确认队列：**每一笔都能点开看明细**（此前只显示最后一张卡，
                     // 出现"提示 2 笔却点不开"的问题）
                     draftQueueSection
+                        .animation(.snappy(duration: 0.3), value: model.pendingDrafts.count)
 
                     // 第二层：需要我注意的事（合并洞察与干预队列，最多 2 条；无事时一行说明）
                     attentionSection
@@ -2919,7 +2920,7 @@ struct RootView: View {
                     }
                     .frame(minHeight: 44)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(YZPressable())
                 }
                 Text("点任意一笔可改金额、分类或删除")
                     .font(YZTypography.micro).foregroundStyle(.tertiary)
@@ -2981,7 +2982,7 @@ struct RootView: View {
                         .padding(YZSpacing.large)
                         .background(.background.secondary, in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(YZPressable())
                     .swipeActions(edge: .trailing) {
                         Button(role: .destructive) { model.discardDraft(entry.id) } label: {
                             Label("不记这笔", systemImage: "trash")
@@ -2992,6 +2993,8 @@ struct RootView: View {
                     .font(YZTypography.meta).foregroundStyle(.tertiary)
             }
             .padding(.horizontal, YZSpacing.large)
+            // 记完一笔/小票识别完，这段是"冒出来"的——淡入 + 下滑，而不是突然弹出。
+            .transition(.opacity.combined(with: .move(edge: .top)))
         }
     }
 

@@ -269,9 +269,17 @@ public struct RecordInputView<Accessory: View>: View {
     @State private var input: String = ""
     @State private var speech = SpeechInputService()
     @FocusState private var inputFocused: Bool
+    /// 控件边长**随文字大小缩放**：固定 42pt 在辅助功能大字号下会变成"小圆点配大字"，
+    /// 图标也会因为固定 16pt 字号而完全不跟着变（无障碍验收实测出来的问题）。
+    @ScaledMetric(relativeTo: .body) private var controlSide: CGFloat = YZSpacing.barControlSide
     let onSubmit: (String) -> Void
     /// 附件槽：由 App 注入（如票据识别）。默认空，包内不依赖具体能力。
     @ViewBuilder let accessory: () -> Accessory
+
+    /// 空态示例：与其让用户面对一个空框猜"能说什么"，不如给三句真话。
+    /// 点一下**直接记账**（不是填进框里）——示例是安全的，一步出结果最顺。
+    // 示例句子的**唯一来源**在 NL 层（RecordExamples）：那里有测试保证"显示出来的每句都真能记账"。
+    static var examples: [String] { RecordExamples.short }
 
     public init(
         session: Binding<RecordSession>,
@@ -293,58 +301,168 @@ public struct RecordInputView<Accessory: View>: View {
         return ""
     }
 
+    /// 权限被拒 / 识别失败必须**说出来**。此前点麦克风什么都不发生，
+    /// 用户分不清"没授权"还是"坏了"——静默失败是最伤信任的一类问题。
+    private var failureMessage: String? {
+        switch speech.state {
+        case .denied: return "没有麦克风或语音识别权限"
+        case .failed(let reason) where !reason.isEmpty: return "语音识别不可用"
+        case .failed: return "语音识别不可用"
+        default: return nil
+        }
+    }
+
+    private var canSend: Bool {
+        !isListening && !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     public var body: some View {
-        // 一体化输入条（iOS 原生形态）：
-        // [🎙] 说话 ｜ [输入框（打字兜底，一等公民）] ｜ [➤ 有字才出现的发送]
-        // 提交方式：键盘回车 / 内嵌箭头；不再有独立的「解析」按钮。
-        HStack(spacing: 10) {
-            Button(action: toggleListening) {
-                Image(systemName: isListening ? "waveform" : "mic.fill")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 36, height: 36)
-                    .background(
-                        (isListening ? Color.red : Color.accentColor).gradient,
-                        in: Circle()
-                    )
-                    .symbolEffect(.variableColor.iterative, isActive: isListening)
-            }
-            .accessibilityLabel(isListening ? "停止聆听" : "按住说话")
-
-            accessory()
-
-            if isListening {
-                Text(transcript.isEmpty ? "聆听中…" : transcript)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                TextField("说一句，记笔账（例：咖啡 35）", text: $input)
-                    .focused($inputFocused)
-                    .submitLabel(.send)
-                    .onSubmit(submit)
-            }
-
-            if !isListening, !input.trimmingCharacters(in: .whitespaces).isEmpty {
-                Button(action: submit) {
-                    Image(systemName: "arrow.up.circle.fill")
-                        .font(.system(size: 28))
-                        .foregroundStyle(.tint)
+        // 一体化输入条：**语音 / 图片 / 文字在同一颗胶囊里**，三者同尺寸同基线。
+        // 此前麦克风与附件各自带一个圆底、只剩中间一个窄输入框，看起来像"两个圆钮 + 一个框"，
+        // 不像一个输入器；现在统一为：主操作（语音、发送）实心品牌色，附件描边品牌色。
+        VStack(spacing: 10) {
+            HStack(spacing: 8) {
+                micButton
+                if isListening {
+                    listeningField
+                } else {
+                    textField
                 }
-                .transition(.scale.combined(with: .opacity))
-                .accessibilityLabel("提交解析")
+                accessory()
+                if canSend { sendButton }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 8)
+            .background(barBackground)
+            .overlay(barStroke)
+            .shadow(color: .black.opacity(0.16), radius: 10, y: 3)
+
+            if let message = failureMessage {
+                failureRow(message)
+            } else if !isListening, input.isEmpty {
+                exampleRow
             }
         }
-        .padding(8)
-        .background(.background.secondary, in: Capsule())
-        .overlay(
-            Capsule().strokeBorder(isListening ? Color.red.opacity(0.45) : Color.clear, lineWidth: 1.5)
-        )
-        .animation(.snappy(duration: 0.22), value: isListening)
-        .animation(.snappy(duration: 0.22), value: input.isEmpty)
         .padding(.horizontal, YZSpacing.large)
+        .animation(.snappy(duration: 0.24), value: isListening)
+        .animation(.snappy(duration: 0.24), value: canSend)
+        .animation(.snappy(duration: 0.24), value: failureMessage)
     }
+
+    // MARK: - 条内元素
+
+    /// 语音：主操作，实心品牌色圆（聆听中变红并换成停止）。
+    private var micButton: some View {
+        Button(action: toggleListening) {
+            Image(systemName: isListening ? "stop.fill" : "mic.fill")
+                .font(.body.weight(.semibold))
+                .foregroundStyle(.white)
+                .frame(width: controlSide, height: controlSide)
+                .background((isListening ? Color.red : Color.accentColor).gradient, in: Circle())
+                .contentTransition(.symbolEffect(.replace))
+        }
+        .buttonStyle(YZPressable())
+        .accessibilityLabel(isListening ? "停止聆听" : "说话记账")
+        .accessibilityHint("不方便说话时可以直接打字")
+    }
+
+    /// 文字：一等公民，正文字号（17pt）——输入是主操作，不该比其他行更小。
+    private var textField: some View {
+        TextField("说一句，或打字：咖啡 35", text: $input)
+            .font(.body)
+            .focused($inputFocused)
+            .submitLabel(.send)
+            .onSubmit(submit)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, 2)
+    }
+
+    /// 聆听中：波形 + 实时转写（内联显示，用户能立刻看出听到了什么）。
+    private var listeningField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "waveform")
+                .font(.body.weight(.semibold))
+                .foregroundStyle(.red)
+                .symbolEffect(.variableColor.iterative, isActive: isListening)
+            Text(transcript.isEmpty ? "聆听中…" : transcript)
+                .font(.body)
+                .foregroundStyle(transcript.isEmpty ? .secondary : .primary)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.leading, 2)
+    }
+
+    /// 发送：有字才出现（不再有独立的「解析」按钮）。
+    private var sendButton: some View {
+        Button(action: submit) {
+            Image(systemName: "arrow.up")
+                .font(.body.weight(.bold))
+                .foregroundStyle(.white)
+                .frame(width: controlSide, height: controlSide)
+                .background(Color.accentColor.gradient, in: Circle())
+        }
+        .buttonStyle(YZPressable())
+        .transition(.scale(scale: 0.6).combined(with: .opacity))
+        .accessibilityLabel("记账")
+    }
+
+    private var exampleRow: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+        HStack(spacing: 8) {
+            Text("试试").font(YZTypography.micro).foregroundStyle(.tertiary)
+            ForEach(Self.examples, id: \.self) { example in
+                Button {
+                    Haptics.selection()
+                    onSubmit(example)
+                } label: {
+                    Text(example)
+                        .font(YZTypography.meta)
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Color.accentColor.opacity(0.10), in: Capsule())
+                        .overlay(Capsule().strokeBorder(Color.accentColor.opacity(0.18), lineWidth: 1))
+                }
+                .buttonStyle(YZPressable())
+                .accessibilityLabel("记一笔 \(example)")
+            }
+        }
+        }
+        .transition(.opacity.combined(with: .move(edge: .top)))
+    }
+
+    private func failureRow(_ message: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(YZTypography.micro).foregroundStyle(.orange)
+            Text(message).font(YZTypography.meta).foregroundStyle(.secondary)
+            Spacer(minLength: 0)
+            Button("去设置") { SystemSettings.open() }
+                .font(YZTypography.meta.weight(.semibold))
+                .foregroundStyle(Color.accentColor)
+        }
+        .transition(.opacity)
+    }
+
+    /// 与首页主卡同源的品牌底（浅一档）——输入条属于同一个视觉家族，不再是块灰色方框。
+    private var barBackground: some View {
+        Capsule().fill(
+            LinearGradient(
+                colors: [Color.accentColor.opacity(0.16), Color.accentColor.opacity(0.05)],
+                startPoint: .topLeading, endPoint: .bottomTrailing
+            )
+        )
+    }
+
+    private var barStroke: some View {
+        Capsule().strokeBorder(
+            isListening ? Color.red.opacity(0.55) : Color.accentColor.opacity(0.22),
+            lineWidth: isListening ? 1.5 : 1
+        )
+    }
+
+    // MARK: - 动作
 
     private func toggleListening() {
         Haptics.light()
@@ -451,6 +569,9 @@ public enum YZSpacing {
     public static let small: CGFloat = 8
     public static let medium: CGFloat = 12
     public static let large: CGFloat = 16
+    /// 输入条内控件的边长（语音 / 附件 / 发送三者同尺寸）。
+    /// 42pt 同时满足 44pt 触控目标的容差与胶囊内不显臃肿——三者一样大才像一个输入器。
+    public static let barControlSide: CGFloat = 42
 }
 
 public enum YZRadius {
@@ -478,6 +599,49 @@ public enum YZTypography {
     public static let caption: Font = .caption
     /// 金融数字专用：语义字号（随 Dynamic Type 缩放）+ 圆体（金融感）+ 等宽数字由调用处修饰
     public static let amount: Font = .system(.largeTitle, design: .rounded).weight(.semibold)
+}
+
+/// 按下时轻微缩放（iOS 原生"可按"的手感）。用于输入条内按钮与示例胶囊。
+public struct YZPressable: ButtonStyle {
+    public init() {}
+    public func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.94 : 1)
+            .opacity(configuration.isPressed ? 0.85 : 1)
+            .animation(.snappy(duration: 0.14), value: configuration.isPressed)
+    }
+}
+
+/// 输入条内**次级**控件（图片 / 票据）的统一外观：与语音同尺寸，但取描边而非实心，
+/// 于是"主操作实心、附件描边"成为条内一致层级。
+/// App 注入的附件按钮必须用它，否则尺寸/描边与条内其余控件脱节（正是"不协调"的来源）。
+public struct YZBarControl: ViewModifier {
+    let isBusy: Bool
+    /// 与条内其他控件一起随文字大小缩放（尺寸口径只能有一处）。
+    @ScaledMetric(relativeTo: .body) private var side: CGFloat = YZSpacing.barControlSide
+
+    public init(isBusy: Bool = false) { self.isBusy = isBusy }
+
+    public func body(content: Content) -> some View {
+        content
+            .frame(width: side, height: side)
+            .background(Color.accentColor.opacity(isBusy ? 0.18 : 0.10), in: Circle())
+            .overlay(Circle().strokeBorder(Color.accentColor.opacity(0.30), lineWidth: 1))
+    }
+}
+
+public extension View {
+    nonisolated func yzBarControl(isBusy: Bool = false) -> some View { modifier(YZBarControl(isBusy: isBusy)) }
+}
+
+/// 打开本 App 的系统设置（权限被拒后唯一的出路；不能只留一句"没权限"）。
+public enum SystemSettings {
+    public static func open() {
+        #if os(iOS)
+        guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+        UIApplication.shared.open(url)
+        #endif
+    }
 }
 
 /// iOS 小数键盘；macOS 无此修饰符（跨平台编译）。

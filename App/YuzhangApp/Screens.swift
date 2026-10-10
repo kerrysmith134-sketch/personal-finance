@@ -149,10 +149,11 @@ struct LedgerScreen: View {
                                 Text(slice.name)
                                 Spacer()
                                 Text(YZMoney.format(yuan: slice.yuan)).monospacedDigit()
+                                    .contentTransition(.numericText())
                                 Image(systemName: "chevron.right").font(YZTypography.meta).foregroundStyle(.tertiary)
                             }
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(YZPressable())
                     }
                 }
 
@@ -214,7 +215,8 @@ struct LedgerScreen: View {
                 }
                 }
             }
-            .navigationTitle("账本")
+            .animation(.snappy(duration: 0.28), value: contentTransitionKey)
+        .navigationTitle("账本")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     // 周期是"数据窗口"而不是导航层级，放工具栏更贴切；
@@ -710,10 +712,19 @@ struct LedgerScreen: View {
     private func summaryCell(_ label: String, _ minor: Int64, _ color: Color) -> some View {
         VStack(spacing: 2) {
             Text(label).font(YZTypography.meta).foregroundStyle(.secondary)
+            // 数字变化（切周期 / 记完一笔）走滚动过渡：直接换掉会"啪"一下，
+            // 顿挫感多半来自这类突变，而不是动画不够多。
             Text(YZMoney.format(minor: minor))
                 .font(.headline).monospacedDigit().foregroundStyle(color)
+                .contentTransition(.numericText())
         }
         .frame(maxWidth: .infinity)
+    }
+
+    /// 切换「概览/分析/明细」与「本月/近 30 天/今年」时的整体过渡：
+    /// 让内容随之淡入，而不是整屏瞬间替换（这是"顺不顺"最直接的来源）。
+    private var contentTransitionKey: String {
+        "\(scope.rawValue)-\(period.rawValue)-\(model.ledgerVersion)"
     }
 
     @ViewBuilder
@@ -1907,7 +1918,7 @@ struct AllTransactionsScreen: View {
                             .opacity(tx.financialStatus == .active ? 1 : 0.45)
                             .frame(minHeight: 44)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(YZPressable())
                         .id(tx.id)
                         // 左滑直达编辑：改错一笔不该先"点进详情再找按钮"
                         .swipeActions(edge: .trailing) {

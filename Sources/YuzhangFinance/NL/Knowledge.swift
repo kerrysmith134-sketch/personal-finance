@@ -169,3 +169,13 @@ enum Knowledge {
 public enum CategoryFallback {
     public static let name = "其他"
 }
+
+/// 首页输入条下方展示的**示例句子**。
+///
+/// 放在 NL 层而不是 UI 层，是因为它是一句"产品承诺"：**显示的每一句都必须真能记成账**
+/// （与 AskSuggestions 的"提出的建议都要能落到意图上"同一条纪律）。
+/// 放在这里，`RecordExamplesTests` 就能拿真实解析器逐句验证金额与分类。
+public enum RecordExamples {
+    /// 短示例（输入条下方一行）。刻意覆盖三种最常见的记法：日期缺省、交通、收入。
+    public static var short: [String] { ["咖啡 35", "打车 26", "工资 18000"] }
+}
