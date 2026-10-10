@@ -66,6 +66,17 @@ enum SpotlightIndex {
         }
     }
 
+    /// 清空本 App 的索引（清空数据时调用）。
+    /// 不复用 reindex(transactions: [])：那依赖"重建时一定会先删域"这个实现细节，
+    /// 而"清空"是隐私承诺的一部分，值得有自己的、读得懂的入口。
+    static func clear() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            CSSearchableIndex.default().deleteSearchableItems(withDomainIdentifiers: [domainIdentifier]) { _ in
+                continuation.resume()
+            }
+        }
+    }
+
     /// Spotlight 结果 → 交易 ID（App 收到 NSUserActivity 后跳转用）。
     static func transactionID(from uniqueIdentifier: String) -> TransactionID? {
         guard uniqueIdentifier.hasPrefix("tx-") else { return nil }

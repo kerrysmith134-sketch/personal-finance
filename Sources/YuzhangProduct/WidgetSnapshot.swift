@@ -114,6 +114,17 @@ public enum WidgetSnapshotStore {
         }
     }
 
+    /// 清掉快照文件。**清空数据时必须调用**：
+    /// 否则"已清空全部本地数据"之后磁盘上还留着一份金额与最近交易，
+    /// 小组件/快照读到的就是已删除的数据（隐私承诺就成了半句真话）。
+    @discardableResult
+    public static func clear(in directory: URL? = containerURL) -> Bool {
+        guard let directory else { return false }
+        let url = directory.appendingPathComponent(WidgetSnapshot.fileName)
+        guard FileManager.default.fileExists(atPath: url.path) else { return true }
+        return (try? FileManager.default.removeItem(at: url)) != nil
+    }
+
     /// 小组件侧：读快照并判定新鲜度。
     public static func read(
         now: Date = Date(),

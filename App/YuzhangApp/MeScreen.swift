@@ -494,7 +494,7 @@ struct MeScreen: View {
                 }
                 Button("取消", role: .cancel) {}
             } message: {
-                Text("会删除：全部账目、账户、目标、重复计划、小票图片、云端 AI 密钥。此操作不可撤销，也没有服务端副本可恢复。（只想删某几笔，用账本页左滑删除。）")
+                Text("会删除：全部账目、账户、目标、重复计划、小票图片、系统搜索索引、小组件快照、安全底线与自主授权设置、云端 AI 密钥。此操作不可撤销，也没有服务端副本可恢复。（只想删某几笔，用账本页左滑删除。）")
             }
         } header: {
             Label("危险区", systemImage: "exclamationmark.triangle")

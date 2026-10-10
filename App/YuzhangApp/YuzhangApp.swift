@@ -382,11 +382,11 @@ final class AppModel {
             notice("清空失败：\(error.localizedDescription)", isError: true)
             return
         }
-        // 小票图片一并删除（否则账目删了、照片还在，等于没删干净）
-        if let directory = Self.receiptsDirectory() {
-            let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
-            for file in files { try? FileManager.default.removeItem(at: file) }
-        }
+        // 账本之外的副本一并清掉（小票图片 / 搜索索引 / 小组件快照 / 设置里的金额）。
+        // 走 LocalDataPurger：有端口、有报告、有测试——隐私承诺才不是一句散文。
+        let purgeReport = await LocalDataPurger.purge(
+            sideChannels: [ReceiptImagePurger(), SpotlightPurger(), WidgetSnapshotPurger()]
+        )
         // 云端 AI 密钥也清掉（它属于"我的数据"）
         Self.secrets.delete(Self.legacyCloudKeyDefaultsKey)
         UserDefaults.standard.removeObject(forKey: Self.legacyCloudKeyDefaultsKey)
@@ -409,7 +409,39 @@ final class AppModel {
         receiptScanNote = nil
         await refresh()
         await reloadRecurringPlans()
-        notice("已清空全部本地数据")
+        // 如实说明清掉了什么（报告来自 purger，不是手写文案）
+        var summary = "已清空全部本地数据"
+        if purgeReport.receiptImagesRemoved > 0 { summary += "（小票 \(purgeReport.receiptImagesRemoved) 张" }
+        else { summary += "（" }
+        summary += "、搜索索引、快照"
+        if !purgeReport.preferenceKeysCleared.isEmpty { summary += "、设置里的金额" }
+        summary += "）"
+        notice(summary)
+    }
+
+    /// 清空流程的三个"账本之外的副本"渠道。
+    private struct ReceiptImagePurger: LocalDataPurging {
+        func clearReceiptImages() async -> Int {
+            guard let directory = AppModel.receiptsDirectory() else { return 0 }
+            let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+            var removed = 0
+            for file in files where (try? FileManager.default.removeItem(at: file)) != nil { removed += 1 }
+            return removed
+        }
+        func clearSearchIndex() async {}
+        func clearWidgetSnapshot() async {}
+    }
+
+    private struct SpotlightPurger: LocalDataPurging {
+        func clearReceiptImages() async -> Int { 0 }
+        func clearSearchIndex() async { await SpotlightIndex.clear() }
+        func clearWidgetSnapshot() async {}
+    }
+
+    private struct WidgetSnapshotPurger: LocalDataPurging {
+        func clearReceiptImages() async -> Int { 0 }
+        func clearSearchIndex() async {}
+        func clearWidgetSnapshot() async { WidgetSnapshotStore.clear() }
     }
 
     /// 小票图片目录：Documents/receipts。

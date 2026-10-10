@@ -53,14 +53,50 @@ public enum YuzhangLog {
 /// 结果同一笔钱在 Ask 回答里是「¥28500」（没千分位）、负数是「¥-13500」，
 /// 而界面上是「¥28,500」。格式必须只有一处决定——Product 与 Finance 都依赖 Shared，
 /// 放在这里两边都能用。
+/// 面向用户的**日期文案**（引擎回答里用）。
+///
+/// 为什么需要：引擎文案里曾直接插值 `Date`，于是 Ask 的证据行变成
+/// 「区间：2026-10-01 00:00:00 +0000 起」——机器格式漏到用户眼前。
+/// 日期怎么说是产品口径，和金额一样只该有一处决定。
+public enum DateText {
+    /// 「10月1日」。
+    public static func monthDay(_ date: Date, timeZone: TimeZone = .current) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let parts = calendar.dateComponents([.month, .day], from: date)
+        return "\(parts.month ?? 0)月\(parts.day ?? 0)日"
+    }
+
+    /// 「2026年10月」。
+    public static func yearMonth(_ date: Date, timeZone: TimeZone = .current) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let parts = calendar.dateComponents([.year, .month], from: date)
+        return "\(parts.year ?? 0)年\(parts.month ?? 0)月"
+    }
+}
+
 public enum MoneyText {
     /// 负数符号在 ¥ **之前**（-¥15 而不是 ¥-15）。
     public static func format(minor: Int64, approximate: Bool = false) -> String {
         if minor < 0 { return "-" + format(minor: -minor, approximate: approximate) }
         if approximate {
             let yuan = Double(minor) / 100
-            let rounded = (yuan / 100).rounded() * 100
-            return "¥" + grouped(Int64(rounded))
+            guard yuan > 0 else { return format(minor: 0) }
+            if yuan >= 100 {
+                // 大额：整到百元（既有口径：¥12,062.74 → ¥12,100）
+                let rounded = (yuan / 100).rounded() * 100
+                return "¥" + grouped(Int64(rounded))
+            }
+            // 小额：整到**两位有效数字**。
+            // 为什么不能用百元尺子：对 ¥49 它会把信息全部抹掉（→ ¥0），
+            // 于是画像里出现「固定支出 约 ¥0」——像坏了，而且明显不实。
+            // 「禁假精确」要的是别给假精度，不是别给信息。
+            let magnitude = log10(yuan).rounded(.down)
+            let step = pow(10, magnitude - 1)
+            let roundedYuan = (yuan / step).rounded() * step
+            // 交回精确档渲染：有分给分、无分不带小数，避免浮点尾巴（¥49.0000001）
+            return format(minor: Int64((roundedYuan * 100).rounded()))
         }
         if minor % 100 != 0 {
             let yuan = minor / 100

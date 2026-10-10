@@ -261,7 +261,7 @@ public enum AskEngine {
                 intent: intent,
                 headline: "本月收入 \(money(flow.incomeMinor))。",
                 keyMetrics: [AskMetric(label: "本月收入", valueMinor: flow.incomeMinor, currency: context.currency)],
-                evidence: ["区间：\(monthStart) 起"],
+                evidence: ["区间：\(DateText.monthDay(monthStart, timeZone: context.timeZone)) 起"],
                 calculations: ["统计本月所有收入", "转账不算收入；退款只冲减支出、不算收入"],
                 caveats: []
             )
