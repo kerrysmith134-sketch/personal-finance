@@ -44,23 +44,42 @@ public enum DateResolver {
             return reference
         }
 
+        // **日期分支必须排在「周几」之前**：否则「三号」的「三」会被当成「周三」
+        // （参考日正好是周三时表现为"落成今天"，非常难查——压力语料扫出来的）。
+        // 顺序：X月X日（最明确）→ 月前缀+日 → 纯"日" → 周几 → 时段。
+        // X月X日 / X号
+        if let dateMatch = firstMatch(pattern: "(\\d{1,2})月(\\d{1,2})[日号]", in: expression) {
+            return makeDate(month: dateMatch.0, day: dateMatch.1, hour: 12, minute: 0, reference: reference, calendar: calendar)
+        }
+
+        // 复合表达：「这个月15号」「上个月8号」——月份带偏移，年份要跟着跨年
+        let monthPrefixes: [(String, Int)] = [("上个月", -1), ("下个月", 1), ("这个月", 0), ("本月", 0)]
+        if let (_, offset) = monthPrefixes.first(where: { expression.hasPrefix($0.0) }),
+           let day = dayValue(in: expression),
+           let anchor = calendar.date(byAdding: .month, value: offset, to: reference) {
+            var comps = calendar.dateComponents([.year, .month], from: anchor)
+            comps.day = day
+            comps.hour = 12; comps.minute = 0
+            if let date = calendar.date(from: comps) {
+                let roundTrip = calendar.dateComponents([.year, .month, .day], from: date)
+                if roundTrip.day == day { return date }   // 2月30日 这类不存在的日期拒绝
+            }
+        }
+
+        // 「15号」这种只有"日"的写法（支持"这个月15号"里的后半个表达）
+        if let day = dayValue(in: expression) {
+            var comps = calendar.dateComponents([.year, .month], from: reference)
+            comps.day = day
+            comps.hour = 12; comps.minute = 0
+            return calendar.date(from: comps)
+        }
+
         // 周几词（v1.3）：语义裁决——
         //   「周六」= 最近一次（含今天；记账语境以已发生为主）
         //   「上周六」= 最近一次再 -7 天；「下周三」= 严格未来
         //   「周末」= 最近一次周六
         if let weekdayDate = resolveWeekday(expression, reference: reference, calendar: calendar) {
             return weekdayDate
-        }
-
-        // X月X日 / X号
-        if let dateMatch = firstMatch(pattern: "(\\d{1,2})月(\\d{1,2})[日号]", in: expression) {
-            return makeDate(month: dateMatch.0, day: dateMatch.1, hour: 12, minute: 0, reference: reference, calendar: calendar)
-        }
-        if let dayMatch = firstMatch(pattern: "^(\\d{1,2})[日号]$", in: expression) {
-            var comps = calendar.dateComponents([.year, .month], from: reference)
-            comps.day = dayMatch.0
-            comps.hour = 12; comps.minute = 0
-            return calendar.date(from: comps)
         }
 
         // 时段
@@ -127,6 +146,30 @@ public enum DateResolver {
         comps.hour = hour
         comps.minute = 0
         return calendar.date(from: comps)
+    }
+
+    /// 单捕获组匹配（取第一个组）。
+    ///
+    /// 为什么单独写一个：原来的 `firstMatch` 硬性要求"至少两个捕获组"
+    /// （`numberOfRanges >= 3`），而「15号」这种只有一天的写法只有一个组——
+    /// 于是那条分支**从来没生效过**（用户说「3号交房租」日期一直落成今天）。
+    /// 这类"函数签名与调用方的隐含约定不匹配"的死代码，靠读代码很难发现。
+    private static func firstGroup(pattern: String, in text: String) -> Int? {
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        let range = NSRange(text.startIndex..., in: text)
+        guard let match = regex.firstMatch(in: text, range: range), match.numberOfRanges >= 2,
+              let group = Range(match.range(at: 1), in: text) else { return nil }
+        return Int(text[group])
+    }
+
+    /// 「号/日」前面的那一日：优先阿拉伯数字，其次中文数字（「三号」「十五号」）。
+    /// 单个汉字（如「三号」）不会走全局的中文数字展开，所以这里必须自己兜住。
+    private static func dayValue(in expression: String) -> Int? {
+        if let day = firstGroup(pattern: "(\\d{1,2})[日号]", in: expression) { return day }
+        guard let regex = try? NSRegularExpression(pattern: "([一二三四五六七八九十]{1,3})[日号]"),
+              let match = regex.firstMatch(in: expression, range: NSRange(expression.startIndex..., in: expression)),
+              let range = Range(match.range(at: 1), in: expression) else { return nil }
+        return ChineseRuleParser.chineseNumeralValue(expression[range])
     }
 
     private static func firstMatch(pattern: String, in text: String) -> (Int, Int)? {

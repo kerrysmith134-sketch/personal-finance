@@ -51,7 +51,10 @@ public enum ChineseRuleParser {
         )
         // 中文数字金额（R2 TDD）：两千/三千五/五百 → 阿拉伯数字。
         // 仅转换包含十/百/千的 ≥2 字连续数字段，或「N万/N块/N元」前缀，避免误伤普通文本。
-        if text.range(of: "[一二三四五六七八九两][十百千]|万", options: .regularExpression) != nil { // 含「两」
+        // 守卫放宽为"任意 ≥2 字的连续中文数字"：原先要求「数字+十百千」，
+        // 「十五号」这种"十"打头的写法匹配不到，于是日期解析不出（压力语料扫出的）。
+        // 真正的转换条件在 expandChineseNumerals 内部（含单位且 ≥2 字），这里只负责"值不值得跑一遍"。
+        if text.range(of: "[一二三四五六七八九十百千万两]{2,}|万", options: .regularExpression) != nil {
             text = Self.expandChineseNumerals(text)
         }
         // 「1万5」这类口语尾数：要在中文数字展开**之后**做（「1万五」会先变成「1万五」→ 这里补成 15000）
@@ -89,15 +92,29 @@ public enum ChineseRuleParser {
         }
 
         // 4. 时间词
+        //
+        // 取**最长命中**，而不是"第一个匹配上的模式"。原因：模式表里「这个月」排在
+        // 「\d{1,2}[日号]」之前，遇到「这个月15号」会先命中「这个月」，
+        // 把"15号"整段丢掉，日期就落成了今天（压力语料扫出来的）。
+        // 位置相同时取更长者，语义上永远更具体。
         var dateExpression: String?
-        outer: for pattern in Knowledge.timePatterns {
+        var best: (text: String, range: NSRange)?
+        for pattern in Knowledge.timePatterns {
             for match in matches(pattern, in: text) {
-                if let matched = substring(text, match.range) {
-                    dateExpression = matched
-                    confidence += 0.05
-                    break outer
+                guard let matched = substring(text, match.range) else { continue }
+                if let current = best {
+                    if match.range.location < current.range.location
+                        || (match.range.location == current.range.location && matched.count > current.text.count) {
+                        best = (matched, match.range)
+                    }
+                } else {
+                    best = (matched, match.range)
                 }
             }
+        }
+        if let best {
+            dateExpression = best.text
+            confidence += 0.05
         }
 
         // 4.5 转账对方线索（「给妈妈转了 2000」→ 妈妈；「转给房东 3500」→ 房东）
