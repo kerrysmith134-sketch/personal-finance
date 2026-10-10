@@ -140,7 +140,7 @@ struct LedgerScreen: View {
                                 CategoryBadge(name: slice.name)
                                 Text(slice.name)
                                 Spacer()
-                                Text(String(format: "¥%.2f", slice.yuan)).monospacedDigit()
+                                Text(YZMoney.format(yuan: slice.yuan)).monospacedDigit()
                                 Image(systemName: "chevron.right").font(YZTypography.meta).foregroundStyle(.tertiary)
                             }
                         }
@@ -159,7 +159,7 @@ struct LedgerScreen: View {
                                 .background(Color.indigo.gradient, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                             Text(account.name)
                             Spacer()
-                            Text(String(format: "¥%.2f", account.yuan))
+                            Text(YZMoney.format(yuan: account.yuan))
                                 .monospacedDigit().foregroundStyle(.secondary)
                         }
                     }
@@ -439,7 +439,7 @@ struct LedgerScreen: View {
                             CategoryBadge(name: trend.name)
                             Text(trend.name)
                             Spacer()
-                            Text(String(format: "¥%.0f", Double(trend.currentMinor) / 100))
+                            Text(YZMoney.format(minor: trend.currentMinor))
                                 .monospacedDigit()
                             if let change = trend.changePercent {
                                 Text(String(format: "%+.0f%%", change))
@@ -614,7 +614,7 @@ struct LedgerScreen: View {
     private func rhythmCell(_ title: String, _ minor: Int64, _ color: Color) -> some View {
         VStack(spacing: 2) {
             Text(title).font(YZTypography.meta).foregroundStyle(.secondary)
-            Text(minor > 0 ? String(format: "¥%.0f", Double(minor) / 100) : "—")
+            Text(minor > 0 ? YZMoney.format(minor: minor) : "—")
                 .font(.headline).monospacedDigit().foregroundStyle(color)
         }
         .frame(maxWidth: .infinity)
@@ -630,7 +630,7 @@ struct LedgerScreen: View {
     private func summaryCell(_ label: String, _ minor: Int64, _ color: Color) -> some View {
         VStack(spacing: 2) {
             Text(label).font(YZTypography.meta).foregroundStyle(.secondary)
-            Text(String(format: "¥%.0f", Double(minor) / 100))
+            Text(YZMoney.format(minor: minor))
                 .font(.headline).monospacedDigit().foregroundStyle(color)
         }
         .frame(maxWidth: .infinity)
@@ -638,7 +638,8 @@ struct LedgerScreen: View {
 
     @ViewBuilder
     private func transactionRow(_ tx: YuzhangDomain.Transaction) -> some View {
-        let amountText = String(format: "%@¥%.2f", sign(tx.type), Double(tx.amount.minorUnits) / 100)
+        // 统一走 YZMoney：符号在外面（支出 −、收入 +），金额本身由同一处格式化
+        let amountText = sign(tx.type) + YZMoney.format(minor: tx.amount.minorUnits)
         let amountColor: Color = tx.type == .income ? .green : .primary
         // 已更正（删除/冲销）的记录仍然可见但明确标注：
         // 直接隐藏会让用户以为"没生效"，也不利于回查——账本要可审计。
@@ -729,7 +730,7 @@ struct MeScreen: View {
                             if account.isDefault { Text("默认").font(YZTypography.meta).padding(3).background(Color.accentColor.opacity(0.15), in: Capsule()).foregroundStyle(Color.accentColor) }
                             Spacer()
                             // 显示重放后的当前余额（与账本 Tab 一致）；账户管理场景看的就是「现在有多少钱」
-                            Text(String(format: "¥%.2f", model.balanceYuan(for: account)))
+                            Text(YZMoney.format(yuan: model.balanceYuan(for: account)))
                                 .monospacedDigit().foregroundStyle(.secondary)
                                 .lineLimit(1)
                                 // 大字号（辅助功能级）下金额不应折行——缩一点比断行可读
@@ -1136,7 +1137,7 @@ struct EvidenceSheet: View {
                                 .font(YZTypography.meta).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Text(String(format: "¥%.2f", Double(tx.amount.minorUnits) / 100))
+                        Text(YZMoney.format(minor: tx.amount.minorUnits))
                             .monospacedDigit()
                     }
                 }
@@ -1788,7 +1789,7 @@ struct AllTransactionsScreen: View {
 
     static func amountText(_ tx: YuzhangDomain.Transaction) -> String {
         let sign = tx.type == .income ? "+" : (tx.type == .transfer ? "" : "−")
-        return String(format: "%@¥%.2f", sign, Double(tx.amount.minorUnits) / 100)
+        return sign + YZMoney.format(minor: tx.amount.minorUnits)
     }
 
     static func dayTitle(_ day: Date) -> String {

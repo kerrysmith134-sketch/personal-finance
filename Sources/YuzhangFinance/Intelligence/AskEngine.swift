@@ -1,5 +1,6 @@
 import Foundation
 import YuzhangDomain
+import YuzhangShared
 
 // Ask 语账 v0（docs/05 §3 Golden Path「Understand」）：
 // 先计算再解释 —— 禁止 User→LLM→看一堆交易→“我觉得你花多了”。
@@ -201,7 +202,7 @@ public enum AskEngine {
             headline: "本月还能放心花约 ¥\(minor(value))。",
             keyMetrics: [AskMetric(label: "本月还能放心花", valueMinor: value, currency: context.currency)],
             evidence: ["与首页「可放心使用」卡上的数字一致（同一处计算，不重复算）"],
-            calculations: ["SafeToSpendEngine.compute(可用现金 − 现金底线 − 已预估支出)"],
+            calculations: ["用你设置的最低现金底线，从可用现金里扣掉月底前的预估支出"],
             caveats: ["会随每天的记账与月底临近而更新"]
         )
     }
@@ -255,7 +256,7 @@ public enum AskEngine {
                 headline: "本月收入 ¥\(minor(flow.incomeMinor))。",
                 keyMetrics: [AskMetric(label: "本月收入", valueMinor: flow.incomeMinor, currency: context.currency)],
                 evidence: ["区间：\(monthStart) 起"],
-                calculations: ["CashflowEngine.cashflow(本月)", "统计 income 类型，转账与退款不计入"],
+                calculations: ["统计本月所有收入", "转账不算收入；退款只冲减支出、不算收入"],
                 caveats: []
             )
         case .safeToSpend:
@@ -271,7 +272,7 @@ public enum AskEngine {
                     AskMetric(label: "支出", valueMinor: flow.expenseMinor, currency: context.currency),
                 ],
                 evidence: [],
-                calculations: ["net = income − expense；转账不影响"],
+                calculations: ["结余 = 本月收入 − 本月支出", "转账不进不出，不影响结余"],
                 caveats: []
             )
         case .howMuchSpent:
@@ -285,7 +286,7 @@ public enum AskEngine {
                 headline: "本月已支出 ¥\(minor(flow.expenseMinor))" + (top.isEmpty ? "。" : "，主要在：" + top.joined(separator: "、") + "。"),
                 keyMetrics: [AskMetric(label: "本月支出", valueMinor: flow.expenseMinor, currency: context.currency)],
                 evidence: top.map { "分类：\($0)" },
-                calculations: ["SpendingEngine.byCategory(本月)"],
+                calculations: ["按分类汇总本月支出，退款会冲减对应分类"],
                 caveats: []
             )
         case .whySpendingMore, .unknown:
@@ -348,7 +349,7 @@ public enum AskEngine {
             calculations: [
                 "当前区间 \(comparison.currentDays) 天 × 支出 ¥\(minor(comparison.currentMinor))",
                 "基线区间 \(comparison.baselineDays) 天 × 支出 ¥\(minor(comparison.baselineMinor))",
-                "按日均折算到基线同等天数后对比（period normalization）",
+                "过去 3 个月的日均支出作为基线，再按本月实际天数折算后对比（避免拿不完整的月份与整月直接相减）",
             ],
             caveats: ["这是相关性归因（哪类支出贡献了增量），不构成因果判断"]
         )
@@ -357,16 +358,11 @@ public enum AskEngine {
     private static func unknownAnswer(_ intent: AskIntent) -> FinancialAnswer {
         FinancialAnswer(
             intent: intent,
-            headline: "账本里还没有能直接回答这个问题的口径。可以换个问法试试：「这个月花了多少」「和上月比怎么样」「能不能买 ¥3000 的电脑」「房贷 100 万 30 年 4.1% 每月还多少」；开启云端 AI 后，也可以直接问开放问题。",
+            headline: "账本里还没有能直接回答这个问题的口径。可以换个问法试试：「这个月花了多少」「和上月比怎么样」「能不能买 ¥3,000 的电脑」「房贷 100 万 30 年 4.1% 每月还多少」；开启云端 AI 后，也可以直接问开放问题。",
             keyMetrics: [], evidence: [], calculations: [], caveats: []
         )
     }
 
-    private static func minor(_ v: Int64) -> String {
-        let amount = Double(v) / 100
-        if amount == amount.rounded() {
-            return String(format: "%.0f", amount)
-        }
-        return String(format: "%.2f", amount)
-    }
+    /// 金额展示统一走 Shared 的 MoneyText（唯一实现）
+    static func minor(_ v: Int64) -> String { MoneyText.format(minor: v) }
 }

@@ -440,7 +440,8 @@ public struct SafeToSpendCard: View {
     }
 
     private func fmt(_ v: Int64) -> String {
-        String(format: "¥%.2f", Double(v) / 100)
+        // 同一处决定金额长什么样（此前这里固定两位小数，与其他页面不一致）
+        YZMoney.format(minor: v)
     }
 }
 

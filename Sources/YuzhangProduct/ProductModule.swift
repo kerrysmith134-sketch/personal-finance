@@ -1,4 +1,5 @@
 import Foundation
+import YuzhangShared
 
 // Product 包：SwiftUI 视图层（Home / Ledger / Ask / Me 四 Tab，冻结不加第五个）。
 // iOS App target 在 Xcode 工程中创建；本包当前仅承载跨平台可编译的产品层类型。
@@ -47,35 +48,14 @@ public enum ReportPeriod: String, CaseIterable, Sendable {
 /// - 精确值：有分则显示两位，否则整数
 /// - 近似值：取整到百元（¥12,062.74 → ¥12,100），永不显示分
 public enum YZMoney {
-    /// 金额展示。**负数的符号在 ¥ 之前**（`-¥15` 而不是 `¥-15`）——
-    /// 首页净值、退款冲减、变化量都会出现负数，`¥-15` 不是中文/会计里的写法。
+    /// 金额展示统一走 Shared 的 `MoneyText`（唯一实现）。
+    /// 保留本类型是为了不破坏既有调用点；**不要**在这里重新实现格式逻辑。
     public static func format(minor: Int64, approximate: Bool = false) -> String {
-        if minor < 0 {
-            return "-" + format(minor: -minor, approximate: approximate)
-        }
-        if approximate {
-            let yuan = Double(minor) / 100
-            let rounded = (yuan / 100).rounded() * 100
-            return "¥" + grouped(Int64(rounded))
-        }
-        let hasCents = minor % 100 != 0
-        if hasCents {
-            let formatter = NumberFormatter()
-            formatter.numberStyle = .decimal
-            formatter.groupingSeparator = ","
-            formatter.minimumFractionDigits = 2
-            formatter.maximumFractionDigits = 2
-            let yuan = Double(minor) / 100
-            return "¥" + (formatter.string(from: NSNumber(value: yuan)) ?? String(format: "%.2f", yuan))
-        }
-        return "¥" + grouped(minor / 100)
+        MoneyText.format(minor: minor, approximate: approximate)
     }
 
-    private static func grouped(_ value: Int64) -> String {
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .decimal
-        formatter.groupingSeparator = ","
-        return formatter.string(from: NSNumber(value: value)) ?? String(value)
+    public static func format(yuan: Double, approximate: Bool = false) -> String {
+        MoneyText.format(yuan: yuan, approximate: approximate)
     }
 
     /// 图表坐标轴用的紧凑金额（≥1 万按「万」，否则整数元），避免轴标签挤占画布。

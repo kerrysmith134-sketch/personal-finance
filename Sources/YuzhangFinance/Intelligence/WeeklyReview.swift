@@ -1,5 +1,6 @@
 import Foundation
 import YuzhangDomain
+import YuzhangShared
 
 // 每周 Review（Chief-of-Staff v0 的产品面）：30 秒读完的固定结构。
 // 所有数字由引擎计算；LLM（Phase 5b）只负责把这段结构化摘要说得更像人话。
@@ -96,9 +97,6 @@ public enum WeeklyReviewEngine {
         }
     }
 
-    static func fmt(_ v: Int64) -> String {
-        let amount = Double(v) / 100
-        if amount == amount.rounded() { return String(format: "%.0f", amount) }
-        return String(format: "%.2f", amount)
-    }
+    /// 金额展示统一走 Shared 的 MoneyText（唯一实现）
+    static func fmt(_ v: Int64) -> String { MoneyText.format(minor: v) }
 }

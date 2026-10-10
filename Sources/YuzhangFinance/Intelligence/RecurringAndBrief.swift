@@ -1,5 +1,6 @@
 import Foundation
 import YuzhangDomain
+import YuzhangShared
 
 // 周期/订阅检测 + AI Brief（docs/05 §2：注意力预算——每天最多 1 Primary + 2 Secondary；
 // 「一切正常」是合法且高质量的状态；Interesting ≠ Important）。
@@ -231,9 +232,6 @@ public enum BriefEngine {
         return Brief(items: primaries + secondaries, calculations: calculations)
     }
 
-    static func minor(_ v: Int64) -> String {
-        let amount = Double(v) / 100
-        if amount == amount.rounded() { return String(format: "%.0f", amount) }
-        return String(format: "%.2f", amount)
-    }
+    /// 金额展示统一走 Shared 的 MoneyText（唯一实现）
+    static func minor(_ v: Int64) -> String { MoneyText.format(minor: v) }
 }

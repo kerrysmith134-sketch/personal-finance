@@ -1,5 +1,6 @@
 import Foundation
 import YuzhangDomain
+import YuzhangShared
 
 // DecisionEngine v0（docs/05 §3 Golden Path「Decide」，冻结规则来自 Sprint 89）：
 // - 「余额够」≠「买得起」：必须过 Safe-to-Spend 门槛（可用现金 − 宪法缓冲 − 未来 30 天义务）
@@ -359,8 +360,4 @@ public struct CashPath: Hashable, Sendable {
     public let recoveryDate: Date?
 }
 
-private func minor(_ v: Int64) -> String {
-    let amount = Double(v) / 100
-    if amount == amount.rounded() { return String(format: "%.0f", amount) }
-    return String(format: "%.2f", amount)
-}
+private func minor(_ v: Int64) -> String { MoneyText.format(minor: v) }

@@ -2587,7 +2587,7 @@ struct RootView: View {
                                 .font(YZTypography.meta).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Text(String(format: "¥%.2f", Double(tx.amount.minorUnits) / 100))
+                        Text(YZMoney.format(minor: tx.amount.minorUnits))
                             .monospacedDigit()
                             .foregroundStyle(tx.type == .income ? .green : .primary)
                         Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
