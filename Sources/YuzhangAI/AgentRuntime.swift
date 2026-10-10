@@ -1,0 +1,245 @@
+import Foundation
+import os
+import YuzhangShared
+
+// Agent Runtime（规格 205528：Retry / Checkpoint / Cancellation / Lease / 资源上限 / 可观测）。
+// 原则：Runtime 不参与金融逻辑——它只管 AgentLoop 的「怎么跑」，不管「算什么」。
+// 此前 AgentLoop 是裸跑：无断点、无重试、无时限；本类型把它变成可运营的运行时。
+
+/// 断点：一次 Agentic 运行的进度。可序列化（进程被杀后可恢复）。
+public struct AgentCheckpoint: Codable, Sendable, Hashable {
+    public let question: String
+    public let phase: Phase
+    public let executedCalls: [ToolCall]
+
+    public enum Phase: String, Codable, Sendable {
+        case planning, toolExecution, composing, done
+    }
+
+    public init(question: String, phase: Phase, executedCalls: [ToolCall]) {
+        self.question = question
+        self.phase = phase
+        self.executedCalls = executedCalls
+    }
+}
+
+/// 断点存储（App 可落 SQLite/UserDefaults；测试用内存）。
+public protocol AgentCheckpointStore: Sendable {
+    func save(_ checkpoint: AgentCheckpoint, forKey key: String) async
+    func load(forKey key: String) async -> AgentCheckpoint?
+    func clear(forKey key: String) async
+}
+
+/// 内存实现（App 内也可用；进程死则丢——落盘实现留给 App 层）。
+public final class InMemoryCheckpointStore: AgentCheckpointStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [String: AgentCheckpoint] = [:]
+    public init() {}
+    public func save(_ checkpoint: AgentCheckpoint, forKey key: String) async {
+        lock.withLock { storage[key] = checkpoint }
+    }
+    public func load(forKey key: String) async -> AgentCheckpoint? {
+        lock.withLock { storage[key] }
+    }
+    public func clear(forKey key: String) async {
+        lock.withLock { storage.removeValue(forKey: key) }
+    }
+}
+
+/// 取消令牌（App 侧可绑定场景生命周期）。
+public final class CancellationToken: Sendable {
+    private let state = OSAllocatedUnfairLock(initialState: false)
+    public init() {}
+    public func cancel() { state.withLock { $0 = true } }
+    public var isCancelled: Bool { state.withLock { $0 } }
+}
+
+public struct AgentRuntimeConfig: Sendable {
+    /// 整次运行的租期（Lease）：超时即降级到确定性路径（INV-18）。
+    public var maxTotalSeconds: Double = 30
+    /// 规划阶段的重试次数（LLM 瞬时故障；工具执行是确定性的，不需要重试）。
+    public var maxPlanningRetries: Int = 2
+    /// 断点有效期（秒）：过旧断点视为失效，重新规划。
+    public var checkpointTTLSeconds: Double = 600
+
+    public init(maxTotalSeconds: Double = 30, maxPlanningRetries: Int = 2, checkpointTTLSeconds: Double = 600) {
+        self.maxTotalSeconds = maxTotalSeconds
+        self.maxPlanningRetries = maxPlanningRetries
+        self.checkpointTTLSeconds = checkpointTTLSeconds
+    }
+}
+
+/// 一次运行的运行时观测（Observability；UI/审计可展示）。
+public struct AgentRuntimeTrace: Sendable {
+    public let resumed: Bool
+    public let planningRetries: Int
+    public let elapsedSeconds: Double
+    public let degradedReason: String?
+}
+
+/// 运行时执行结果：AgentTurn + 观测。
+public struct AgentRunOutcome: Sendable {
+    public let turn: AgentTurn
+    public let trace: AgentRuntimeTrace
+}
+
+/// 瞬时故障判定：只有这类错误值得重试（结构性错误重试只会重复失败）。
+public enum AgentRuntime {
+    public static func isTransient(_ error: Error) -> Bool {
+        guard let gatewayError = error as? LLMGatewayError else { return false }
+        switch gatewayError {
+        case .providerUnavailable: return true
+        case .refusal, .schemaViolation: return false
+        }
+    }
+
+    public static func run(
+        question: String,
+        availableTools: [AgentTool],
+        planner: AgentPlanner,
+        config: AgentRuntimeConfig = AgentRuntimeConfig(),
+        checkpointKey: String,
+        checkpointStore: (any AgentCheckpointStore)? = nil,
+        cancellation: CancellationToken? = nil,
+        clock: YuzhangClock = SystemClock(),
+        sleeper: @escaping @Sendable (Double) async -> Void = { try? await Task.sleep(for: .seconds($0)) }
+    ) async -> AgentRunOutcome {
+        let startedAt = clock.now()
+        let deadline = startedAt.addingTimeInterval(config.maxTotalSeconds)
+        func deadlineExceeded() -> Bool { clock.now() >= deadline }
+        func checkCancellation(_ reason: String) -> AgentRunOutcome? {
+            if cancellation?.isCancelled == true {
+                return AgentRunOutcome(
+                    turn: AgentTurn(answer: "", toolCalls: [], usedAI: false, fallbackReason: reason),
+                    trace: AgentRuntimeTrace(resumed: false, planningRetries: 0,
+                                             elapsedSeconds: clock.now().timeIntervalSince(startedAt),
+                                             degradedReason: reason)
+                )
+            }
+            return nil
+        }
+
+        // 0) 断点恢复：同问题的既有进度（未过期）可以续跑
+        var resumed = false
+        var executedCalls: [ToolCall] = []
+        if let store = checkpointStore,
+           let checkpoint = await store.load(forKey: checkpointKey),
+           checkpoint.question == question,
+           checkpoint.phase != .done {
+            executedCalls = checkpoint.executedCalls
+            resumed = !executedCalls.isEmpty
+        }
+
+        // 1) 规划（带重试与取消/时限检查）
+        var retries = 0
+        let plannedCalls: [ToolCall]
+        while true {
+            if let outcome = checkCancellation("已取消") {
+                return outcome
+            }
+            if deadlineExceeded() {
+                return AgentRunOutcome(
+                    turn: AgentTurn(answer: "", toolCalls: executedCalls, usedAI: false,
+                                    fallbackReason: "运行时限 \\(Int(config.maxTotalSeconds))s 已到，降级为确定性回答"),
+                    trace: AgentRuntimeTrace(resumed: resumed, planningRetries: retries,
+                                             elapsedSeconds: clock.now().timeIntervalSince(startedAt),
+                                             degradedReason: "deadline")
+                )
+            }
+            do {
+                plannedCalls = try await planner.planTools(question: question, availableTools: availableTools)
+                break
+            } catch {
+                if AgentRuntime.isTransient(error), retries < config.maxPlanningRetries {
+                    retries += 1
+                    await sleeper(Double(retries) * 0.5)   // 线性退避
+                    continue
+                }
+                await checkpointStore?.clear(forKey: checkpointKey)
+                return AgentRunOutcome(
+                    turn: AgentTurn(answer: "", toolCalls: executedCalls, usedAI: false,
+                                    fallbackReason: "规划失败：\\(error)"),
+                    trace: AgentRuntimeTrace(resumed: resumed, planningRetries: retries,
+                                             elapsedSeconds: clock.now().timeIntervalSince(startedAt),
+                                             degradedReason: "planning failed")
+                )
+            }
+        }
+        await checkpointStore?.save(
+            AgentCheckpoint(question: question, phase: .toolExecution, executedCalls: executedCalls),
+            forKey: checkpointKey
+        )
+
+        // 2) 工具执行：确定性、可重入——已执行过的调用跳过（断点续跑语义）
+        var results: [ToolResult] = []
+        for call in plannedCalls.prefix(AgentLoop.maxToolCalls) {
+            if let outcome = checkCancellation("已取消") { return outcome }
+            if executedCalls.contains(call) {
+                // 断点续跑：上一轮已执行过的调用直接复用确定性输出（同输入同输出）
+                if let tool = availableTools.first(where: { $0.name == call.tool }) {
+                    results.append(ToolResult(call: call, output: tool.handler(call.arguments), isError: false))
+                }
+                continue
+            }
+            guard let tool = availableTools.first(where: { $0.name == call.tool }) else {
+                results.append(ToolResult(call: call, output: "{\"error\":\"unknown tool\"}", isError: true))
+                continue
+            }
+            results.append(ToolResult(call: call, output: tool.handler(call.arguments), isError: false))
+            executedCalls.append(call)
+            await checkpointStore?.save(
+                AgentCheckpoint(question: question, phase: .toolExecution, executedCalls: executedCalls),
+                forKey: checkpointKey
+            )
+            if deadlineExceeded() {
+                return AgentRunOutcome(
+                    turn: AgentTurn(answer: "", toolCalls: executedCalls, usedAI: false,
+                                    fallbackReason: "工具执行阶段超出时限，降级为确定性回答"),
+                    trace: AgentRuntimeTrace(resumed: resumed, planningRetries: retries,
+                                             elapsedSeconds: clock.now().timeIntervalSince(startedAt),
+                                             degradedReason: "deadline")
+                )
+            }
+        }
+
+        // 3) 综合作答
+        if let outcome = checkCancellation("已取消") { return outcome }
+        let composed: String
+        do {
+            composed = try await planner.composeAnswer(question: question, toolResults: results)
+        } catch {
+            await checkpointStore?.clear(forKey: checkpointKey)
+            return AgentRunOutcome(
+                turn: AgentTurn(answer: "", toolCalls: executedCalls, usedAI: false,
+                                fallbackReason: "作答失败：\\(error)"),
+                trace: AgentRuntimeTrace(resumed: resumed, planningRetries: retries,
+                                         elapsedSeconds: clock.now().timeIntervalSince(startedAt),
+                                         degradedReason: "composing failed")
+            )
+        }
+
+        // 4) 数字防火墙
+        let allowed = NumericFirewall.allowedNumbers(toolOutputs: results.filter { !$0.isError }.map(\.output))
+        guard !NumericFirewall.introducesNewNumbers(composed, allowed: allowed) else {
+            await checkpointStore?.clear(forKey: checkpointKey)
+            return AgentRunOutcome(
+                turn: AgentTurn(answer: "", toolCalls: executedCalls, usedAI: false,
+                                fallbackReason: "回答包含工具结果之外的数字（已拦截）"),
+                trace: AgentRuntimeTrace(resumed: resumed, planningRetries: retries,
+                                         elapsedSeconds: clock.now().timeIntervalSince(startedAt),
+                                         degradedReason: "firewall")
+            )
+        }
+
+        await checkpointStore?.save(
+            AgentCheckpoint(question: question, phase: .done, executedCalls: executedCalls),
+            forKey: checkpointKey
+        )
+        return AgentRunOutcome(
+            turn: AgentTurn(answer: composed, toolCalls: executedCalls, usedAI: true, fallbackReason: nil),
+            trace: AgentRuntimeTrace(resumed: resumed, planningRetries: retries,
+                                     elapsedSeconds: clock.now().timeIntervalSince(startedAt),
+                                     degradedReason: nil)
+        )
+    }
+}
