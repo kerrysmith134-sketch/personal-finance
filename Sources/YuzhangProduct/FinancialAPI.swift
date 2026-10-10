@@ -12,6 +12,15 @@ public struct HomeState: Sendable {
         case exact(Int64)         // ¥X（精确）
         case approximate(Int64)   // 约 ¥X
         case unavailable          // 暂无法可靠估算
+
+        /// 数值（不可估算时为 nil）。用于把首页卡上这**同一个数**传给别的入口
+        /// （如 Ask 回答"还能花多少"），避免同一件事两处各算一遍而口径漂移。
+        public var minorValue: Int64? {
+            switch self {
+            case .exact(let value), .approximate(let value): return value
+            case .unavailable: return nil
+            }
+        }
     }
 
     public let monthSpentMinor: Int64
@@ -123,11 +132,15 @@ public final class FinancialAPI: Sendable {
     public func ask(
         _ question: String,
         transactions: [Transaction],
-        categories: [CategoryRecord]
+        categories: [CategoryRecord],
+        safeToSpendMinor: Int64? = nil
     ) -> FinancialAnswer {
         let context = AskContext(
             transactions: transactions, categories: categories,
-            currency: .cny, timeZone: timeZone
+            currency: .cny, timeZone: timeZone,
+            // 首页「可放心使用」卡上的同一个数字：Ask 回答"还能花多少"必须与卡片一致，
+            // 不允许在 Ask 里另算一遍（同一件事两处各算一遍迟早对不上）。
+            safeToSpendMinor: safeToSpendMinor
         )
         return AskEngine.answer(question, context: context, reference: clock.now(), calendar: calendar)
     }

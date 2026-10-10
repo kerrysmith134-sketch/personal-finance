@@ -54,6 +54,8 @@ public enum ChineseRuleParser {
         if text.range(of: "[一二三四五六七八九两][十百千]|万", options: .regularExpression) != nil { // 含「两」
             text = Self.expandChineseNumerals(text)
         }
+        // 「1万5」这类口语尾数：要在中文数字展开**之后**做（「1万五」会先变成「1万五」→ 这里补成 15000）
+        text = Self.expandColloquialTenThousands(text)
 
         var notes: [String] = []
         var confidence = 0.4
@@ -192,11 +194,57 @@ public enum ChineseRuleParser {
     private static func detectType(_ text: String) -> (TransactionType, Bool, String?) {
         for keyword in Knowledge.transferKeywords where text.contains(keyword) { return (.transfer, true, keyword) }
         for keyword in Knowledge.incomeKeywords where text.contains(keyword) { return (.income, true, keyword) }
+        // **结构性问题**：收入分类表（incomeCategoryKeywords）里已经有「月薪/薪水/年终奖/提成/压岁钱」，
+        // 但类型判定只看 incomeKeywords 那张表，两张表互不相通——于是「月薪2万」被判成支出、
+        // 而分类器又认得它是工资。这类"两张表必须一致"的地方，让类型判定直接复用分类表，
+        // 以后往分类表加词就自动生效，不会再漏。
+        for (_, keywords) in Knowledge.incomeCategoryKeywords {
+            for keyword in keywords where text.contains(keyword) { return (.income, true, keyword) }
+        }
         for keyword in Knowledge.expenseKeywords where text.contains(keyword) { return (.expense, true, keyword) }
         return (.expense, false, nil) // PRD §6.2：无法判断默认支出
     }
 
     // MARK: - 金额扫描
+
+    /// 「1万5」「3万2」这类口语：万后面跟一位数表示"千"（1万5 = 15000）。
+    /// 不处理的话通用扫描只会读到「1万」=10000，少掉尾数。
+    /// 有意识地不处理「1万5千」这种叠写（口语输入里罕见，且规则一多容易互相打架）。
+    static func expandColloquialTenThousands(_ input: String) -> String {
+        guard let regex = try? NSRegularExpression(
+            // 尾数后面**不能跟单位/量词**：`贷款 20 万 5 年` 里的 5 属于"年"，
+            // 不是"20万5千"的尾数（贪婪匹配会把本金算成 20.5 万——真实回归）。
+            // 「块/元」不算排除项，因为"1万5块"恰恰是常见的口语说法。
+            // 排除判断要**跳过空格**：`20 万 5 年` 里紧跟 5 的是空格，
+            // 只看紧邻字符会漏判（真实回归：本金被算成 20.5 万，债务解析直接失败）。
+            // 空格必须写在 lookahead **内部**：写在外面会被正则回溯掉
+            // （`\s*` 回溯成"不吃空格"，lookahead 看到的就是空格本身、不在排除集里 → 命中）。
+            // 这个坑我按"看起来对"的写法改了两次都没生效，最后用探针把中间结果打出来才定位到。
+            pattern: "(\\d+)\\s*万\\s*([1-9一二三四五六七八九])"
+                   + "(?!\\s*[0-9一二三四五六七八九十百千万年月日个点条张件位次杯瓶盒份碗盘套本台部斤克升米双只])"
+        ) else { return input }
+        let nsInput = input as NSString
+        var out = ""
+        var location = 0
+        let digits: [Character: Int] = ["一": 1, "二": 2, "三": 3, "四": 4, "五": 5,
+                                        "六": 6, "七": 7, "八": 8, "九": 9]
+        while location < nsInput.length {
+            let searchRange = NSRange(location: location, length: nsInput.length - location)
+            guard let match = regex.firstMatch(in: input, range: searchRange) else {
+                out += nsInput.substring(from: location)
+                break
+            }
+            if match.range.location > location {
+                out += nsInput.substring(with: NSRange(location: location, length: match.range.location - location))
+            }
+            let head = Int(nsInput.substring(with: match.range(at: 1))) ?? 0
+            let tailText = nsInput.substring(with: match.range(at: 2))
+            let tail = Int(tailText) ?? tailText.first.flatMap { digits[$0] } ?? 0
+            out += String(head * 10_000 + tail * 1_000)
+            location = match.range.location + match.range.length
+        }
+        return out
+    }
 
     private static func scanAmounts(_ text: String, defaultCurrency: CurrencyCode) -> [MoneyCandidate] {
         // 数字 + 可选小数 + 可选「万」+ 可选币种后缀；符号前缀单独处理
@@ -311,7 +359,9 @@ public enum ChineseRuleParser {
             let afterLoc = match.range.location + match.range.length
             let after = afterLoc < nsInput.length ? String((input as NSString).substring(from: afterLoc).prefix(1)) : ""
             let followedByMoneyUnit = after == "万" || after == "块" || after == "元"
-            let containsUnit = run.contains("十") || run.contains("百") || run.contains("千")
+            // 注意必须含「万」：原先只查十/百/千，导致「一万二」「两万」这类
+            // 整个词原样留下、扫描不到 → 金额为 nil（压力语料扫出来的）。
+            let containsUnit = run.contains("十") || run.contains("百") || run.contains("千") || run.contains("万")
             if let value = chineseNumeralValue(run[...]), (containsUnit && run.count >= 2) || (followedByMoneyUnit && run.first != "十") {
                 out += String(value)
                 if after == "万" {

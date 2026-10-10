@@ -11,6 +11,9 @@ public enum AskIntent: String, Sendable {
     case howMuchSpent         // 花了多少
     case howMuchIncome        // 收入多少
     case netFlow              // 结余
+    /// 「我还能花多少」——用户问得最多的一句。此前没有这个意图，会被「花」字
+    /// 带偏去回答"本月花了多少"：数字对、问题不对，用户会觉得没听懂。
+    case safeToSpend
     case unknown
 }
 
@@ -53,15 +56,22 @@ public struct AskContext: Sendable {
     public let categories: [CategoryRecord]
     public let currency: CurrencyCode
     public let timeZone: TimeZone
+    /// 首页那张「可放心使用」卡上的数字，**原样透传**。
+    ///
+    /// 为什么要传进来而不是在 Ask 里另算一遍：同一件事两处各算一遍，迟早会因为
+    /// 口径微小差异而对不上（本项目已经栽过两次）。Ask 回答必须与用户看到的卡片一致。
+    public let safeToSpendMinor: Int64?
 
     public init(
         transactions: [Transaction], categories: [CategoryRecord],
-        currency: CurrencyCode, timeZone: TimeZone = .current
+        currency: CurrencyCode, timeZone: TimeZone = .current,
+        safeToSpendMinor: Int64? = nil
     ) {
         self.transactions = transactions
         self.categories = categories
         self.currency = currency
         self.timeZone = timeZone
+        self.safeToSpendMinor = safeToSpendMinor
     }
 }
 
@@ -156,11 +166,44 @@ public enum AskEngine {
 
     public static func route(_ question: String) -> AskIntent {
         let q = question.lowercased()
-        if q.contains("为什么") || q.contains("咋这么多") || q.contains("怎么这么多") || q.contains("花多了") { return .whySpendingMore }
-        if q.contains("收入") || q.contains("赚") || q.contains("到账多少") { return .howMuchIncome }
+        // 「为什么…这么多」中间常夹着主语（"怎么**这个月**花这么多"）——
+        // 原来要求"为什么"和"这么多"紧挨着，于是只落到普通支出问法上，答非所问。
+        let asksWhy = q.contains("为什么") || q.contains("咋") || q.contains("怎么")
+        let asksTooMuch = q.contains("这么多") || q.contains("多钱") || q.contains("花多")
+        if asksWhy && asksTooMuch { return .whySpendingMore }
+        if q.contains("花多了") || q.contains("花超了") || q.contains("花超支") { return .whySpendingMore }
+        // 「还能花」必须在「花」之前判定，否则永远被通用支出问法抢走
+        if q.contains("还能花") || q.contains("能花多少") || q.contains("放心花")
+            || q.contains("可以花多少") || q.contains("能不能花") { return .safeToSpend }
+        // 收进口语说法写全：进账/入账/挣 都表示"钱进来"（压力语料扫出「进账多少」漏了）
+        if q.contains("收入") || q.contains("赚") || q.contains("挣")
+            || q.contains("进账") || q.contains("入账") || q.contains("到账") { return .howMuchIncome }
         if q.contains("结余") || q.contains("剩") || q.contains("存") { return .netFlow }
         if q.contains("花") || q.contains("支出") || q.contains("消费") { return .howMuchSpent }
         return .unknown
+    }
+
+    /// 「还能花多少」：**原样复述首页那张卡的数字**，并说清它随记账更新。
+    /// 拿不到数字时如实说拿不到，绝不临时拍一个（禁假精确）。
+    static func safeToSpendAnswer(context: AskContext) -> FinancialAnswer {
+        guard let value = context.safeToSpendMinor else {
+            return FinancialAnswer(
+                intent: .safeToSpend,
+                headline: "暂时估算不出来——需要更多记账数据，或者还没设置现金底线。",
+                keyMetrics: [],
+                evidence: [],
+                calculations: ["SafeToSpendEngine：数据不足时不给数字（禁假精确）"],
+                caveats: ["可以先记几笔账，或在「我的 · 安全底线」里设置现金缓冲"]
+            )
+        }
+        return FinancialAnswer(
+            intent: .safeToSpend,
+            headline: "本月还能放心花约 ¥\(minor(value))。",
+            keyMetrics: [AskMetric(label: "本月还能放心花", valueMinor: value, currency: context.currency)],
+            evidence: ["与首页「可放心使用」卡上的数字一致（同一处计算，不重复算）"],
+            calculations: ["SafeToSpendEngine.compute(可用现金 − 现金底线 − 已预估支出)"],
+            caveats: ["会随每天的记账与月底临近而更新"]
+        )
     }
 
     // MARK: - 作答
@@ -175,6 +218,8 @@ public enum AskEngine {
         switch intent {
         case .whySpendingMore:
             return whySpendingMore(context: context, reference: reference, calendar: calendar)
+        case .safeToSpend:
+            return safeToSpendAnswer(context: context)
         case .howMuchSpent, .howMuchIncome, .netFlow, .unknown:
             return periodSummary(intent: intent, context: context, reference: reference, calendar: calendar)
         }
@@ -204,6 +249,9 @@ public enum AskEngine {
                 calculations: ["CashflowEngine.cashflow(本月)", "统计 income 类型，转账与退款不计入"],
                 caveats: []
             )
+        case .safeToSpend:
+            // 已在 answer() 里前置处理；这里兜住 switch 穷尽性（不会被走到）
+            return safeToSpendAnswer(context: context)
         case .netFlow:
             return FinancialAnswer(
                 intent: intent,

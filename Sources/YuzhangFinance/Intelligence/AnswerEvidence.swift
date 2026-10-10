@@ -81,7 +81,7 @@ public enum AnswerGrounding {
         // 主张：headline 的性质由意图决定（花多少=数值；为什么=对比/描述）
         let kind: ClaimKind = {
             switch answer.intent {
-            case .howMuchSpent, .howMuchIncome, .netFlow: return .numeric
+            case .howMuchSpent, .howMuchIncome, .netFlow, .safeToSpend: return .numeric
             case .whySpendingMore: return .descriptive
             case .unknown: return .descriptive
             }

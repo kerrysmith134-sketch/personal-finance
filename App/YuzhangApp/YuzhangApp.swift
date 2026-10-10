@@ -146,6 +146,7 @@ final class AppModel {
             case .howMuchSpent: return ["和上月比怎么样", "哪个分类涨得最多", "这个月还能花多少"]
             case .whySpendingMore: return ["哪个分类涨得最多", "如果少花 500 会怎样", "和上月比怎么样"]
             case .howMuchIncome: return ["这个月结余多少", "收入稳定吗", "能存下多少"]
+            case .safeToSpend: return ["这个月花了多少", "哪个分类花得最多", "和上月比怎么样"]
             case .netFlow: return ["这个月还能花多少", "如果每月多存 1000 会怎样", "目标进度如何"]
             case .unknown: return []
             }
@@ -1748,7 +1749,11 @@ final class AppModel {
         }
 
         if let api {
-            let answer = api.ask(question, transactions: transactions, categories: categories)
+            let answer = api.ask(
+                question, transactions: transactions, categories: categories,
+                // 与首页卡片同一个数（口径一致）
+                safeToSpendMinor: homeState?.safeToSpend.minorValue
+            )
             // Trust Plane：答案必须变成「主张 + 证据链」才允许离开引擎（INV-16，coverage 100%）
             lastGrounded = AnswerGrounding.ground(
                 answer, ledgerVersion: ledgerVersion, transactions: transactions, reference: Date()
