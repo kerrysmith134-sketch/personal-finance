@@ -1528,13 +1528,19 @@ final class AppModel {
         return calendar
     }
 
-    /// 从草稿建立/更新重复计划。`nextDueAt` 从**这笔交易之后**开始算——
-    /// 刚记的这笔就是本期，下一期才是未来的。
+    /// 从草稿建立重复计划。
+    ///
+    /// **当期算进来**：刚记的这笔就是本期的记录，会被写进计划的期次表，
+    /// 下期从**本期之后**开始自动生成。判"这笔算哪一期"用"离交易日最近的账期"——
+    /// 人是提前几天交或拖几天才记都不会正好落在账期当天，
+    /// 只看最近的账期，两种情况都自然归到本期（不需要额外的宽限参数）。
     @MainActor
     @discardableResult
     func createRecurringPlan(from draft: TransactionDraft, name: String, cadence: RecurrenceCadence) async -> Bool {
         guard let store, let amount = draft.resolvedAmount, amount.minorUnits > 0 else { return false }
         let anchor = draft.resolvedDate ?? clock.now()
+        let currentPeriod = RecurringPlanEngine.closestPeriod(cadence: cadence, near: anchor, calendar: appCalendar)
+        let nextDue = RecurringPlanEngine.nextDue(after: currentPeriod, cadence: cadence, calendar: appCalendar)
         let plan = RecurringPlan(
             name: name,
             amountMinor: amount.minorUnits,
@@ -1542,18 +1548,29 @@ final class AppModel {
             categoryID: draft.resolvedCategoryID,
             accountID: draft.resolvedAccountID ?? accounts.first?.id,
             cadence: cadence,
-            nextDueAt: RecurringPlanEngine.nextDue(after: anchor, cadence: cadence, calendar: appCalendar),
+            nextDueAt: nextDue,
             note: nil,
-            createdAt: clock.now()
+            createdAt: clock.now(),
+            generatedCount: 1
         )
         do {
             try await store.upsertRecurringPlan(plan)
+            // 把"本期已记"写进期次表：这样即便交易被更正/删除，也不会因为重算而把本期
+            // 再生成一次草稿；同时计划的期数统计包含本期。
+            let occurrence = RecurringOccurrence(
+                planID: plan.id, name: plan.name, amountMinor: plan.amountMinor, currency: plan.currency,
+                categoryID: plan.categoryID, accountID: plan.accountID,
+                dueDate: currentPeriod,
+                periodKey: RecurringPlanEngine.periodKey(planID: plan.id, dueDate: currentPeriod, calendar: appCalendar),
+                nextDueAfter: nextDue
+            )
+            try await store.recordRecurringOccurrence(occurrence, planNextDueAt: nextDue, generatedCount: 1)
         } catch {
             notice("保存重复计划失败：\(error.localizedDescription)", isError: true)
             return false
         }
         await reloadRecurringPlans()
-        notice("已设为\(cadence.summary)自动记账")
+        notice("已设为\(cadence.summary)自动记账（这一笔算本期，下期起自动生成）")
         return true
     }
 

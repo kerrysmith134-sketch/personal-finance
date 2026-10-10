@@ -1215,7 +1215,7 @@ struct DraftEditorSheet: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("以后\(detected.cadence.summary)自动记一笔")
                                 Text(detected.isExplicit
-                                     ? "来自你的原话「\(detected.evidence)」"
+                                     ? "来自你的原话「\(detected.evidence)」。这一笔算本期，下期起自动生成待确认的一笔"
                                      : "看起来像固定支出（命中「\(detected.evidence)」），默认不开启，需要就打开")
                                     .font(YZTypography.micro).foregroundStyle(.secondary)
                             }

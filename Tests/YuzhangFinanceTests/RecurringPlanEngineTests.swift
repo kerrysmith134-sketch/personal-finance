@@ -207,3 +207,77 @@ final class RecurringPlanEngineTests: XCTestCase {
         XCTAssertEqual(RecurrenceCadence.daily(every: 1).summary, "每天")
     }
 }
+
+// MARK: - 当期判定（这笔交易算哪一期）
+
+extension RecurringPlanEngineTests {
+    private func day(_ date: Date) -> Int { calendar.component(.day, from: date) }
+    private func month(_ date: Date) -> Int { calendar.component(.month, from: date) }
+
+    /// 提前几天交：10 号记账、账期 15 号 → 算本月这一期（否则本期会被跳过）
+    func testClosestPeriodForEarlyPayment() {
+        let period = RecurringPlanEngine.closestPeriod(cadence: .monthly(day: 15), near: date(2026, 10, 10), calendar: calendar)
+        XCTAssertEqual(month(period), 10)
+        XCTAssertEqual(day(period), 15)
+    }
+
+    /// 拖几天才记：20 号记账、账期 15 号 → 同样算本月这一期
+    func testClosestPeriodForLateRecord() {
+        let period = RecurringPlanEngine.closestPeriod(cadence: .monthly(day: 15), near: date(2026, 10, 20), calendar: calendar)
+        XCTAssertEqual(month(period), 10)
+        XCTAssertEqual(day(period), 15)
+    }
+
+    func testClosestPeriodWhenOnTime() {
+        let period = RecurringPlanEngine.closestPeriod(cadence: .monthly(day: 15), near: date(2026, 10, 15), calendar: calendar)
+        XCTAssertEqual(day(period), 15)
+        XCTAssertEqual(month(period), 10)
+    }
+
+    /// 月末账期：2 月只有 28 天，账期 31 号要夹到 28
+    func testClosestPeriodClampsMonthEnd() {
+        let period = RecurringPlanEngine.closestPeriod(cadence: .monthly(day: 31), near: date(2026, 2, 28), calendar: calendar)
+        XCTAssertEqual(month(period), 2)
+        XCTAssertEqual(day(period), 28)
+    }
+
+    /// 跨年：1 月 1 号的账期，在 12 月底记账 → 算次年 1 月那一期
+    func testClosestPeriodAcrossYearBoundary() {
+        let period = RecurringPlanEngine.closestPeriod(cadence: .monthly(day: 1), near: date(2026, 12, 30), calendar: calendar)
+        XCTAssertEqual(calendar.component(.year, from: period), 2027)
+        XCTAssertEqual(month(period), 1)
+        XCTAssertEqual(day(period), 1)
+    }
+
+    func testClosestPeriodForYearly() {
+        let period = RecurringPlanEngine.closestPeriod(cadence: .yearly(month: 3, day: 1), near: date(2026, 2, 20), calendar: calendar)
+        XCTAssertEqual(calendar.component(.year, from: period), 2026)
+        XCTAssertEqual(month(period), 3)
+        XCTAssertEqual(day(period), 1)
+    }
+
+    func testClosestPeriodForWeekly() {
+        // 周三 = weekday 4；2026-08-03 是周一 → 最近的是 8/5（周三）
+        let period = RecurringPlanEngine.closestPeriod(cadence: .weekly(weekday: 4), near: date(2026, 8, 3), calendar: calendar)
+        XCTAssertEqual(day(period), 5)
+    }
+
+    /// 完整闭环：从"当月记账"建立计划后，引擎不应再把本期重复补出来。
+    func testPlanCreatedFromCurrentPeriodDoesNotRegenerateIt() {
+        let anchor = date(2026, 10, 10)                       // 提前 5 天交
+        let currentPeriod = RecurringPlanEngine.closestPeriod(cadence: .monthly(day: 15), near: anchor, calendar: calendar)
+        let nextDue = RecurringPlanEngine.nextDue(after: currentPeriod, cadence: .monthly(day: 15), calendar: calendar)
+        XCTAssertEqual(month(nextDue), 11, "下期是 11/15")
+
+        // 本期已作为"已生成"写入（App 会这么做）后再跑一次生成：只应产出 10/15 之后到期的期次
+        let plan = RecurringPlan(
+            name: "房贷还款", amountMinor: 482_300, currency: .cny,
+            cadence: .monthly(day: 15), nextDueAt: nextDue, createdAt: date(2026, 10, 10)
+        )
+        let materialization = RecurringPlanEngine.materialize(
+            plans: [plan], now: date(2026, 10, 20), existingPeriodKeys: [], calendar: calendar,
+            periodKeyFor: { RecurringPlanEngine.periodKey(planID: $0, dueDate: $1, calendar: self.calendar) }
+        )
+        XCTAssertTrue(materialization.occurrences.isEmpty, "11/15 还没到，本期（10/15）已记录，不该再产出任何期次")
+    }
+}

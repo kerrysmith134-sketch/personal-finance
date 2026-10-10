@@ -219,9 +219,92 @@ public enum RecurringPlanEngine {
                 return thisYear
             }
             return nextDue(after: today, cadence: cadence, calendar: calendar)
-        case .daily, .weekly:
+        case .weekly(let weekday):
+            guard let weekday else { return today }
+            var candidate = today
+            var guardCount = 0
+            while calendar.component(.weekday, from: candidate) != weekday && guardCount < 7 {
+                candidate = calendar.date(byAdding: .day, value: 1, to: candidate) ?? candidate
+                guardCount += 1
+            }
+            return candidate
+        case .daily:
             return today
         }
+    }
+
+    /// 距离 `date` **最近的那个账期**。
+    ///
+    /// 用来判定"这笔交易算哪一期"。真实场景里人不会正好在账期当天记账：
+    ///   - 提前几天交（今天 10 号，账期 15 号）→ 应算作本月这一期；
+    ///   - 拖几天才记（今天 20 号，账期 15 号）→ 同样应算作本月这一期。
+    /// 只看"最近"这一个判据，两种情况都自然落在本期，不需要额外的宽限期参数。
+    public static func closestPeriod(
+        cadence: RecurrenceCadence,
+        near date: Date,
+        calendar: Calendar = .current
+    ) -> Date {
+        let candidates = [firstDue(cadence: cadence, from: date, calendar: calendar),
+                          previousDue(cadence: cadence, before: date, calendar: calendar)]
+        return candidates.min { abs($0.timeIntervalSince(date)) < abs($1.timeIntervalSince(date)) } ?? date
+    }
+
+    /// 严格早于 `date` 的最近一个账期。
+    public static func previousDue(
+        cadence: RecurrenceCadence,
+        before date: Date,
+        calendar: Calendar = .current
+    ) -> Date {
+        let components = calendar.dateComponents([.year, .month], from: date)
+        guard let year = components.year, let month = components.month else { return date }
+
+        /// 往前第 `back` 个月的账期日（日期用 **cadence 自己的账期日**，
+        /// 而不是当前日期的"日"——用后者会把"账期 15 号"算成"上月 20 号"）。
+        func monthsBack(_ back: Int, day: Int) -> Date? {
+            var targetMonth = month - back
+            var targetYear = year
+            while targetMonth < 1 { targetMonth += 12; targetYear -= 1 }
+            return makeDate(year: targetYear, month: targetMonth, day: day, calendar: calendar)
+        }
+
+        switch cadence {
+        case .monthly(let targetDay):
+            // 本月账期日还没到 → 上一个就是上个月的
+            if let thisMonth = makeDate(year: year, month: month, day: targetDay, calendar: calendar),
+               thisMonth < date {
+                return thisMonth
+            }
+            return monthsBack(1, day: targetDay) ?? date
+        case .quarterly(let targetDay):
+            for back in [0, 3, 6] {
+                if let value = monthsBack(back, day: targetDay), value < date { return value }
+            }
+        case .yearly(let targetMonth, let targetDay):
+            if let thisYear = makeDate(year: year, month: targetMonth, day: targetDay, calendar: calendar),
+               thisYear < date {
+                return thisYear
+            }
+            if let lastYear = makeDate(year: year - 1, month: targetMonth, day: targetDay, calendar: calendar) {
+                return lastYear
+            }
+        case .weekly(let weekday):
+            var value = calendar.date(byAdding: .day, value: -7, to: date) ?? date
+            if let weekday {
+                var guardCount = 0
+                while calendar.component(.weekday, from: value) != weekday && guardCount < 7 {
+                    value = calendar.date(byAdding: .day, value: -1, to: value) ?? value
+                    guardCount += 1
+                }
+            }
+            return value
+        case .daily(let every):
+            return calendar.date(byAdding: .day, value: -max(1, every), to: date) ?? date
+        }
+        return cadencePeriodFallback(cadence: cadence, date: date, calendar: calendar)
+    }
+
+    private static func cadencePeriodFallback(cadence: RecurrenceCadence, date: Date, calendar: Calendar) -> Date {
+        calendar.date(byAdding: .month, value: -1, to: date) ?? date
     }
 
     // MARK: - 到期生成
