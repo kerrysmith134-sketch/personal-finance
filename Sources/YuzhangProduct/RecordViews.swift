@@ -273,6 +273,10 @@ public struct RecordInputView<Accessory: View>: View {
     /// 图标也会因为固定 16pt 字号而完全不跟着变（无障碍验收实测出来的问题）。
     @ScaledMetric(relativeTo: .body) private var controlSide: CGFloat = YZSpacing.barControlSide
     let onSubmit: (String) -> Void
+    /// QA/截图用：置 true 时自动开始聆听（消费后由本视图置回 false）。正常路径永远为 false。
+    @Binding var autoStartListening: Bool
+    /// QA/截图用：直接摆出某个语音状态（listening/heardNothing/denied/autoFinished…）。
+    let debugSpeechState: String?
     /// 附件槽：由 App 注入（如票据识别）。默认空，包内不依赖具体能力。
     @ViewBuilder let accessory: () -> Accessory
 
@@ -284,10 +288,14 @@ public struct RecordInputView<Accessory: View>: View {
     public init(
         session: Binding<RecordSession>,
         onSubmit: @escaping (String) -> Void,
+        autoStartListening: Binding<Bool> = .constant(false),
+        debugSpeechState: String? = nil,
         @ViewBuilder accessory: @escaping () -> Accessory = { EmptyView() }
     ) {
         _session = session
         self.onSubmit = onSubmit
+        _autoStartListening = autoStartListening
+        self.debugSpeechState = debugSpeechState
         self.accessory = accessory
     }
 
@@ -303,11 +311,13 @@ public struct RecordInputView<Accessory: View>: View {
 
     /// 权限被拒 / 识别失败必须**说出来**。此前点麦克风什么都不发生，
     /// 用户分不清"没授权"还是"坏了"——静默失败是最伤信任的一类问题。
-    private var failureMessage: String? {
+    /// 语音出问题时的说明文案。**要区分"没听到"和"没权限"**：
+    /// 前者重说一次就行，后者只能去设置——给错按钮等于把用户送去一个没用的页面。
+    private var speechNotice: (message: String, showsSettings: Bool)? {
         switch speech.state {
-        case .denied: return "没有麦克风或语音识别权限"
-        case .failed(let reason) where !reason.isEmpty: return "语音识别不可用"
-        case .failed: return "语音识别不可用"
+        case .denied: return ("没有麦克风或语音识别权限", true)
+        case .heardNothing: return ("没听到声音，再说一次或直接打字", false)
+        case .failed: return ("语音识别不可用，可以直接打字", false)
         default: return nil
         }
     }
@@ -337,16 +347,39 @@ public struct RecordInputView<Accessory: View>: View {
             .overlay(barStroke)
             .shadow(color: .black.opacity(0.16), radius: 10, y: 3)
 
-            if let message = failureMessage {
-                failureRow(message)
+            if let notice = speechNotice {
+                failureRow(notice.message, showsSettings: notice.showsSettings)
             } else if !isListening, input.isEmpty {
                 exampleRow
             }
         }
         .padding(.horizontal, YZSpacing.large)
+        // 自动收尾（说完静音）→ 直接走记账，用户不必再点停止；
+        // 这是本次修复的核心：此前只能手动点，用户反馈"语音必需点停止才停止"。
+        .onChange(of: speech.state) { _, newState in
+            guard case .autoFinished(let text) = newState else { return }
+            speech.acknowledge()
+            guard !text.isEmpty else { return }
+            input = text
+            submit()
+        }
+        // 开始打字就撤掉"没听到声音"的提示（用户已经改用键盘了，不必再占一行）
+        .onChange(of: input) { _, _ in
+            if case .heardNothing = speech.state { speech.acknowledge() }
+        }
+        // QA/截图：自动开始聆听一次（正常路径这个绑定恒为 false）
+        .onAppear {
+            if let raw = debugSpeechState {
+                Task { await speech.debugForceState(raw) }
+                return
+            }
+            guard autoStartListening else { return }
+            autoStartListening = false
+            Task { await speech.start() }
+        }
         .animation(.snappy(duration: 0.24), value: isListening)
         .animation(.snappy(duration: 0.24), value: canSend)
-        .animation(.snappy(duration: 0.24), value: failureMessage)
+        .animation(.snappy(duration: 0.24), value: speechNotice?.message)
     }
 
     // MARK: - 条内元素
@@ -384,7 +417,7 @@ public struct RecordInputView<Accessory: View>: View {
                 .font(.body.weight(.semibold))
                 .foregroundStyle(.red)
                 .symbolEffect(.variableColor.iterative, isActive: isListening)
-            Text(transcript.isEmpty ? "聆听中…" : transcript)
+            Text(transcript.isEmpty ? "聆听中…（说完会自动结束）" : transcript)
                 .font(.body)
                 .foregroundStyle(transcript.isEmpty ? .secondary : .primary)
                 .lineLimit(1)
@@ -432,15 +465,17 @@ public struct RecordInputView<Accessory: View>: View {
         .transition(.opacity.combined(with: .move(edge: .top)))
     }
 
-    private func failureRow(_ message: String) -> some View {
+    private func failureRow(_ message: String, showsSettings: Bool) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(YZTypography.micro).foregroundStyle(.orange)
             Text(message).font(YZTypography.meta).foregroundStyle(.secondary)
             Spacer(minLength: 0)
-            Button("去设置") { SystemSettings.open() }
-                .font(YZTypography.meta.weight(.semibold))
-                .foregroundStyle(Color.accentColor)
+            if showsSettings {
+                Button("去设置") { SystemSettings.open() }
+                    .font(YZTypography.meta.weight(.semibold))
+                    .foregroundStyle(Color.accentColor)
+            }
         }
         .transition(.opacity)
     }

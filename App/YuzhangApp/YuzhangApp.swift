@@ -2166,6 +2166,9 @@ struct RootView: View {
         return tab >= 0 ? tab : nil
     }
     @State private var selectedTab: Int = RootView.debugTabOverride ?? 0
+    /// QA/截图：语音自动开始聆听（`yuzhang.debugVoice`，直接读沙盒 plist）。由输入条消费后置回 false。
+    @State private var voiceAutoStartRequested = UserDefaults.standard.bool(forKey: "yuzhang.debugVoice")
+
     /// QA/截图：把证据链默认展开（`yuzhang.debugExpandEvidence`）。
     /// 证据链藏在折叠里是刻意的，但要核验它渲染成什么样，就得先能看到它。
     @State private var evidenceChainExpanded = UserDefaults.standard.bool(forKey: "yuzhang.debugExpandEvidence")
@@ -2290,9 +2293,13 @@ struct RootView: View {
                             .onAppear { LaunchMetrics.mark("home-first-frame") }
                     }
 
-                    RecordInputView(session: $model.session) { text in
-                        Task { await model.submitRecord(text) }
-                    } accessory: {
+                    RecordInputView(
+                        session: $model.session,
+                        onSubmit: { text in Task { await model.submitRecord(text) } },
+                        autoStartListening: $voiceAutoStartRequested,
+                        // QA/截图：把语音的各个状态直接摆出来（模拟器无法授予语音识别权限）
+                        debugSpeechState: UserDefaults.standard.string(forKey: "yuzhang.debugSpeechState")
+                    ) {
                         // 票据识别：用户只做「选一张图」，OCR/解析/容错在设备端完成。
                         // 外观走 yzBarControl()（与语音同尺寸、描边层级），否则会与条内其他控件脱节。
                         PhotosPicker(selection: $receiptPickerItem, matching: .images, photoLibrary: .shared()) {
