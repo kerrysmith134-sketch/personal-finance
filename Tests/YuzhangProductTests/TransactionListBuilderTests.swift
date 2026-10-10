@@ -1,6 +1,7 @@
 import XCTest
 import Foundation
 import YuzhangDomain
+import YuzhangFinance
 @testable import YuzhangProduct
 
 /// 交易列表的查询与分组：正确性 + **性能**（它被抽出来的主要原因就是性能）。
@@ -47,7 +48,10 @@ final class TransactionListBuilderTests: XCTestCase {
             TransactionListBuilder.label(for: withMerchant, categoryNames: names, merchantNames: [merchantID: "星巴克"]),
             "星巴克", "没分类时应显示商户名"
         )
-        XCTAssertEqual(TransactionListBuilder.label(for: withMerchant, categoryNames: names), "支出")
+        // 没有分类时显示**兜底分类名**，与报表口径一致（此前显示"支出"——
+        // 那是类型不是分类，同一笔账在报表里叫"其他"、在列表里叫"支出"，两处对不上）。
+        XCTAssertEqual(TransactionListBuilder.label(for: withMerchant, categoryNames: names),
+                       CategoryFallback.name)
     }
 
     /// 金额文本：收入 +、支出 −、转账不带符号；负号在 ¥ 之前（统一走 MoneyText）。

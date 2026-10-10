@@ -1,5 +1,6 @@
 import Foundation
 import YuzhangDomain
+import YuzhangFinance
 import YuzhangShared
 
 // 交易列表的查询与分组（从视图里抽出来，因为它同时是**性能热点**和**可测逻辑**）。
@@ -42,11 +43,14 @@ public enum TransactionListBuilder {
     ) -> String {
         if let categoryID = transaction.categoryID, let name = categoryNames[categoryID] { return name }
         if let merchantID = transaction.merchantID, let name = merchantNames[merchantID], !name.isEmpty { return name }
+        // 没有分类的支出统一显示**兜底分类名**（与报表、与"删除分类后归到其他"同一处口径）。
+        // 此前这里回落到交易类型「支出」，于是同一笔账在列表里叫「支出」、
+        // 在报表里叫「其他」——用户没法把两处对上，而且「支出」是类型不是分类
+        // （用户正是抱怨过"只显示支出，没有直接分类"）。
         switch transaction.type {
         case .income: return "收入"
-        case .expense: return "支出"
         case .transfer: return "转账"
-        case .refund: return "退款"
+        case .expense, .refund: return CategoryFallback.name
         }
     }
 

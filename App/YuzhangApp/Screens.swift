@@ -499,8 +499,11 @@ struct LedgerScreen: View {
     @ViewBuilder
     private var categoryTrendSection: some View {
         let trends = model.categoryTrends(for: period)
+        // 没有上期数据时**不能叫"变化"**：标题「环比上月」配上每行只有「占本期 79%」，
+        // 是承诺了一个数据里并不存在的对比（新用户/首月必然遇到）。
+        let hasBaseline = trends.contains { $0.changePercent != nil }
         if !trends.isEmpty {
-            Section("分类变化（环比\(periodTitle)）") {
+            Section(hasBaseline ? "分类变化（环比\(periodTitle)）" : "分类构成（\(periodName)）") {
                 ForEach(trends, id: \.name) { trend in
                     VStack(alignment: .leading, spacing: 5) {
                         HStack(spacing: 10) {
@@ -672,6 +675,15 @@ struct LedgerScreen: View {
         }
     }
 
+    /// 当前期自身的名字（与"对比期"区分：一期一对比，两个名字都要有）。
+    private var periodName: String {
+        switch period {
+        case .month: return "本月"
+        case .last30: return "近 30 天"
+        case .year: return "今年"
+        }
+    }
+
     private func legendDot(_ color: Color, _ title: String) -> some View {
         HStack(spacing: 4) {
             Circle().fill(color).frame(width: 7, height: 7)
@@ -706,8 +718,10 @@ struct LedgerScreen: View {
 
     @ViewBuilder
     private func transactionRow(_ tx: YuzhangDomain.Transaction) -> some View {
-        // 统一走 YZMoney：符号在外面（支出 −、收入 +），金额本身由同一处格式化
-        let amountText = sign(tx.type) + YZMoney.format(minor: tx.amount.minorUnits)
+        // 统一走 TransactionListBuilder.amountText：符号口径（收入 +、支出 −、转账不带）只定义一次。
+        // 此前这里自己拼 sign + 金额，于是同一笔账在「明细」里是「¥45」、
+        // 点「查看全部」进全部交易页又变成「−¥45」——差一次点击，两种写法。
+        let amountText = TransactionListBuilder.amountText(tx)
         let amountColor: Color = tx.type == .income ? .green : .primary
         // 已更正（删除/冲销）的记录仍然可见但明确标注：
         // 直接隐藏会让用户以为"没生效"，也不利于回查——账本要可审计。
@@ -767,9 +781,6 @@ struct LedgerScreen: View {
         }
     }
 
-    private func sign(_ type: TransactionType) -> String {
-        type == .income ? "+" : ""
-    }
 }
 
 // MARK: - Me Tab

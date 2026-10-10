@@ -288,7 +288,7 @@ public enum PersonalModelModulesBuilder {
         var byCategory: [String: Int64] = [:]
         for t in input.transactions where t.type == .expense && t.countsTowardTotals {
             guard containsHalfOpen(t.occurredAt, interval) else { continue }
-            let name = t.categoryID.flatMap { nameByID[$0] } ?? "其他"
+            let name = t.categoryID.flatMap { nameByID[$0] } ?? CategoryFallback.name
             byCategory[name, default: 0] += t.amount.minorUnits
         }
         let total = byCategory.values.reduce(Int64(0), +)

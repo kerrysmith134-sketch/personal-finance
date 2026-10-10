@@ -246,4 +246,55 @@ final class SourceHygieneTests: XCTestCase {
         XCTAssertTrue(offenders.isEmpty,
                       "账本事实被渲染成了近似值（旁边往往还有精确值，两个数对不上）：\n" + offenders.joined(separator: "\n"))
     }
+
+    /// 「交易的符号 + 金额」只能由 `TransactionListBuilder.amountText` 决定。
+    ///
+    /// 缺陷来源：账本页自己拼 `sign(tx.type) + YZMoney.format(...)`，
+    /// 于是同一笔账在「明细」里是「¥45」、点进「全部交易」又变成「−¥45」。
+    /// 判定方式：一行里同时出现符号函数与金额格式化 = 又一份实现（不看行号）。
+    func testTransactionAmountTextHasSingleImplementation() throws {
+        let allowed = ["Sources/YuzhangProduct/TransactionListBuilder.swift"]
+        var offenders: [String] = []
+        for file in swiftFiles(under: "Sources") + swiftFiles(under: "App") {
+            let relative = file.path.replacingOccurrences(of: repositoryRoot.path + "/", with: "")
+            if allowed.contains(relative) { continue }
+            let text = try String(contentsOf: file, encoding: String.Encoding.utf8)
+            for (index, line) in text.components(separatedBy: .newlines).enumerated() {
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.hasPrefix("//") { continue }
+                let hasSignHelper = line.contains("sign(")
+                let hasMoneyText = line.contains("Money.format(") || line.contains("MoneyText.format(")
+                if hasSignHelper && hasMoneyText {
+                    offenders.append("\(relative):\(index + 1)  \(trimmed)")
+                }
+            }
+        }
+        XCTAssertTrue(offenders.isEmpty,
+                      "又自己拼了「符号 + 金额」，请改用 TransactionListBuilder.amountText：\n" + offenders.joined(separator: "\n"))
+    }
+
+    /// 兜底分类名「其他」只能有一处定义（`CategoryFallback.name`）。
+    ///
+    /// 缺陷来源：报表里把"没有分类"的支出记作「其他」（三处硬编码），
+    /// 而交易行回落到类型名「支出」——同一笔账两处对不上。
+    /// 这个常量是产品概念（写入时兜底 + 删分类后归入 + 不可删除），不能各处各写一份。
+    func testCategoryFallbackNameIsDefinedOnce() throws {
+        let allowed = ["Sources/YuzhangFinance/NL/Knowledge.swift"]   // CategoryFallback 唯一定义
+        var offenders: [String] = []
+        for file in swiftFiles(under: "Sources") + swiftFiles(under: "App") {
+            let relative = file.path.replacingOccurrences(of: repositoryRoot.path + "/", with: "")
+            if allowed.contains(relative) { continue }
+            let text = try String(contentsOf: file, encoding: String.Encoding.utf8)
+            for (index, line) in text.components(separatedBy: .newlines).enumerated() {
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.hasPrefix("//") { continue }
+                // 只看"兜底"语境的写法：?? "其他" / == "其他" / = "其他" 等赋值/比较左侧不是分类表数据。
+                if line.contains("?? \"其他\"") {
+                    offenders.append("\(relative):\(index + 1)  \(trimmed)")
+                }
+            }
+        }
+        XCTAssertTrue(offenders.isEmpty,
+                      "又硬编码了兜底分类名，请用 CategoryFallback.name：\n" + offenders.joined(separator: "\n"))
+    }
 }

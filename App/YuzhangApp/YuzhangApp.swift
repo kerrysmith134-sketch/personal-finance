@@ -2896,18 +2896,23 @@ struct RootView: View {
                 // 只列有效记录（首页是概览）；被更正的记录在账本页可见并带状态标注
                 // 只留 5 笔：明细归账本页（交付清单的首页约定），首页越短越好
                 ForEach(model.transactions.filter { $0.financialStatus == .active }.suffix(5).reversed(), id: \.id) { tx in
+                    // 行标题与金额文本都共用 TransactionListBuilder：此前首页自己查分类表、
+                    // 自己拼金额，于是同一笔账在首页是「¥45」、在全部交易页是「−¥45」。
+                    let title = TransactionListBuilder.label(
+                        for: tx, categoryNames: model.categoryNameByID, merchantNames: model.merchantNames
+                    )
                     Button { model.detailTransaction = tx } label: {
                     HStack(spacing: 10) {
                         // 显示**分类**而不是"支出/收入"：用户反馈"每次支出就只显示支出，
                         // 没有直接分类"——类型是账本的记账口径，分类才是用户认得的语言。
-                        CategoryBadge(name: Self.rowTitle(tx, model: model))
+                        CategoryBadge(name: title)
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(Self.rowTitle(tx, model: model)).font(YZTypography.meta)
+                            Text(title).font(YZTypography.meta)
                             Text(DateFormatter.shortString(tx.occurredAt))
                                 .font(YZTypography.meta).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Text(YZMoney.format(minor: tx.amount.minorUnits))
+                        Text(TransactionListBuilder.amountText(tx))
                             .monospacedDigit()
                             .foregroundStyle(tx.type == .income ? .green : .primary)
                         Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
@@ -2992,18 +2997,6 @@ struct RootView: View {
 
     /// 列表里显示的名字：**分类优先**，没有分类才退到"支出/收入"。
     /// 用户口中的"这是什么账"指的就是分类。
-    static func rowTitle(_ tx: YuzhangDomain.Transaction, model: AppModel) -> String {
-        if let categoryID = tx.categoryID,
-           let name = model.categories.first { $0.id == categoryID }?.name {
-            return name
-        }
-        if let merchantID = tx.merchantID,
-           let name = model.merchantNames[merchantID], !name.isEmpty {
-            return name
-        }
-        return typeLabel(tx.type)
-    }
-
     static func typeLabel(_ type: TransactionType) -> String {
         switch type {
         case .expense: return "支出"

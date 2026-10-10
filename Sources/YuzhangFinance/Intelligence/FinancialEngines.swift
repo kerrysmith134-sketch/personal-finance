@@ -74,7 +74,7 @@ public enum SpendingEngine {
             guard containsHalfOpen(t.occurredAt, period), t.amount.currency == currency,
                   t.type == .expense || t.type == .refund else { continue }
             let signed = t.type == .refund ? -t.amount.minorUnits : t.amount.minorUnits
-            let name = t.categoryID.flatMap { names[$0.rawValue] } ?? "其他"
+            let name = t.categoryID.flatMap { names[$0.rawValue] } ?? CategoryFallback.name
             let entry = buckets[name] ?? (0, 0)
             buckets[name] = (entry.total + signed, entry.count + 1)
         }
@@ -148,7 +148,7 @@ public enum SpendingEngine {
         var baselineByCategory: [String: Int64] = [:]
         for t in transactions where t.countsTowardTotals {
             guard t.amount.currency == currency, t.type == .expense else { continue }
-            let name = t.categoryID.flatMap { names[$0.rawValue] } ?? "其他"
+            let name = t.categoryID.flatMap { names[$0.rawValue] } ?? CategoryFallback.name
             if containsHalfOpen(t.occurredAt, current) { currentByCategory[name, default: 0] += t.amount.minorUnits }
             if containsHalfOpen(t.occurredAt, baseline) { baselineByCategory[name, default: 0] += t.amount.minorUnits }
         }
