@@ -11,6 +11,34 @@ import Foundation
 /// 用法：
 ///   YZ_RECEIPT_IMAGE=/path/to/receipt.jpg swift test --filter ReceiptOCRDiagnostic
 final class ReceiptOCRDiagnostic: XCTestCase {
+    /// 分辨率对比：降采样上限对识别质量的影响（真实小票文字很小，降采样会先毁掉它）。
+    func testDumpResolutionComparison() async throws {
+        guard let path = ProcessInfo.processInfo.environment["YZ_RECEIPT_IMAGE"] else {
+            throw XCTSkip("未设置 YZ_RECEIPT_IMAGE")
+        }
+        let data = try Data(contentsOf: URL(fileURLWithPath: path))
+        for maxPixel in [2_400, 4_032] {
+            let ocr = try await ReceiptOCR.recognize(imageData: data, maxPixel: maxPixel)
+            let total = ReceiptOCR.extractTotal(in: ocr.lines, heights: ocr.lineHeights, amountHeights: ocr.lineAmountHeights)
+            print("\n########## maxPixel=\(maxPixel) 行数=\(ocr.lines.count) 金额=\(total?.amountMinor ?? -1) 关键词=\(total?.keyword ?? "nil") 置信=\(total?.confidence.rawValue ?? "nil") 依据=\(total?.line ?? "nil") ##########")
+            print(">>> \(ReceiptOCR.orderedPairDebug(in: ocr.lines))")
+            for line in ocr.lines { print("| \(line)") }
+        }
+    }
+
+    /// 原始字块几何：判断行重建错位是"几何本身错位"还是"聚类合并错位"。
+    func testDumpRawFragmentGeometry() async throws {
+        guard let path = ProcessInfo.processInfo.environment["YZ_RECEIPT_IMAGE"] else {
+            throw XCTSkip("未设置 YZ_RECEIPT_IMAGE")
+        }
+        let data = try Data(contentsOf: URL(fileURLWithPath: path))
+        let fragments = try await ReceiptOCR.rawFragments(imageData: data)
+        print("\n===== 原始字块（midY 从大到小）=====")
+        for f in fragments {
+            print(String(format: "midY=%.4f h=%.4f x=[%.3f,%.3f] | %@", f.midY, f.height, f.minX, f.maxX, f.text))
+        }
+    }
+
     func testDumpRealReceiptOCR() async throws {
         guard let path = ProcessInfo.processInfo.environment["YZ_RECEIPT_IMAGE"] else {
             throw XCTSkip("未设置 YZ_RECEIPT_IMAGE")

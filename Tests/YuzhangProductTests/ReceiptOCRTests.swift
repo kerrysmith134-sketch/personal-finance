@@ -510,3 +510,83 @@ extension ReceiptOCRTests {
         XCTAssertEqual(ReceiptOCR.receiptKind(in: ["POS 001", "TOTAL 20.00"]).fallbackMerchantName, "商户")
     }
 }
+
+// MARK: 设备实测行（第二张：芙蓉堂·中国菜，用户 iPhone 识别成 ¥1）
+
+extension ReceiptOCRTests {
+    /// 这张票的真实失败：打印版式把**金额列整体上移了一个行距**
+    /// （标签 midY 与金额 midY 稳定相差 ≈0.0195，而行距就是 0.0205）。
+    /// 于是「最近的金额」永远配到上一行：实收取到「收款」的 0.00，
+    /// 最后走到兜底又抓到地址里的「660号」→ ¥660；App 上表现为 ¥1。
+    ///
+    /// 正确做法不是"找最近的金额"，而是把标签列与金额列各当作一条序列，
+    /// 用**算术自洽**（应收 − 优惠 ≈ 实收）来挑选偏移量。
+    static let furongReceiptLines = [
+            "预結单",
+            "YY000102-260514-0003  客位：301-陆",
+            "二楼包间",
+            "服务员：  2026/5/14 墨期四 上午 11:19:3€",
+            "开始时间：",
+            "結束时间：  008-安相相 打印次数：第1次打印",
+            "打印人：",
+            "品项發：  697.00  最低消费补齐：0.00",
+            "服务费：  0.00",
+            "品项  数選 单位 单价 小汁",
+            "凉菜  例  58.00  58.00",
+            "捞汁河虾仁空心1.00  例  88.00  88.00",
+            "五香川牛肉  1.00  88.00  赠",
+            "1.00 例  88.00",
+            "大果盘",
+            "热菜  例48.00  48.00",
+            "白灼西兰薈  1.00  128.00",
+            "萬盤煎酸羊肚菌1.00  例 128.00  138.00",
+            "1.00  例138.00",
+            "蒜蓉糊鑫您球",
+            "面点  5.00  10.00",
+            "米饭  2.00位",
+            "酒水  1.00  壶139.00 139.00",
+            "汉中仙囊",
+            "优惠會應  88.00",
+            "赠送优惠",
+            "697.00",
+            "应收：  88.00",
+            "优惠；  609.00",
+            "实收：  0.00",
+            "收款：  -609.00",
+            "找零：  ＊*******＊**＊**＊火*＊＊＊＊＊*た*＊六＊＊＊",
+            "收款员：安相相",
+            "电话：  陕西省西安市长安区国家民用航天产！",
+            "地址：  基地东长安街660号陕建航天新天地i",
+            "天财商龙 Wh为FCSL.COM.CN"
+    ]
+
+    func testOffsetAmountColumnIsRealignedByArithmetic() {
+        // 纯文本即可（顺序配对不依赖字高）
+        let total = ReceiptOCR.extractTotal(in: Self.furongReceiptLines)
+        XCTAssertEqual(total?.amountMinor, 60_900, "实收应为 609.00，实际依据行：\(total?.line ?? "nil")")
+        XCTAssertEqual(total?.keyword, "实收")
+        XCTAssertNotEqual(total?.amountMinor, 100, "不能取「第1次打印」里的 1")
+        XCTAssertNotEqual(total?.amountMinor, 66_000, "不能取地址里的「660号」")
+        XCTAssertNotEqual(total?.amountMinor, 0)
+    }
+
+    /// 这张票的票头读不出店名（首行是「预结单」，其余是包间/服务员/时间），
+    /// 必须返回 nil 让调用方回退为「餐厅」——不能把「二楼包间」当成商户。
+    func testFurongHeaderYieldsNoMerchantSoCallerFallsBack() {
+        XCTAssertNil(ReceiptOCR.merchantCandidate(in: Self.furongReceiptLines))
+        XCTAssertEqual(ReceiptOCR.receiptKind(in: Self.furongReceiptLines).fallbackMerchantName, "餐厅")
+    }
+
+    /// 地址里的门牌号不是金额。
+    func testAddressHouseNumberIsNotAnAmount() {
+        XCTAssertEqual(ReceiptOCR.parseAmounts("基地东长安街660号陕建航天新天地"), [])
+        XCTAssertEqual(ReceiptOCR.parseAmounts("东长安街 660 号"), [])
+    }
+
+    /// 紧贴字母的整数是编号/次数，不是金额；带小数点的金额不受影响。
+    func testLetterAdjacentIntegersAreNotAmounts() {
+        XCTAssertEqual(ReceiptOCR.parseAmounts("第1次打印"), [], "「第1次」的 1 不是金额")
+        XCTAssertEqual(ReceiptOCR.parseAmounts("-llllll1111"), [], "分隔线被读成字母时的 1111 不是金额")
+        XCTAssertEqual(ReceiptOCR.parseAmounts("例138.00"), [13_800], "带小数的金额即使是紧贴单位也要认")
+    }
+}

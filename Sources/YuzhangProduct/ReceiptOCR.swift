@@ -100,6 +100,49 @@ public enum ReceiptOCR {
         public let amountHeight: Double
     }
 
+    /// 诊断用：把 Vision 的原始字块（文本 + 位置）打出来。
+    ///
+    /// 为什么需要它：行重建一旦错位，只看"重建后的行"无法判断是**几何本身就错位**
+    /// （标签与金额不同高）还是**聚类算法把相邻行合并了**。必须看原始包围盒才能分辨。
+    public struct RawFragment: Sendable {
+        public let text: String
+        public let midY: Double
+        public let height: Double
+        public let minX: Double
+        public let maxX: Double
+    }
+
+    public static func rawFragments(imageData: Data, maxPixel: Int = 2_400) async throws -> [RawFragment] {
+        guard let source = CGImageSourceCreateWithData(imageData as CFData, nil),
+              let cgImage = downsample(source: source, maxPixel: maxPixel) else {
+            throw OCRError.undecodableImage
+        }
+        return try await withCheckedThrowingContinuation { continuation in
+            let request = VNRecognizeTextRequest { request, error in
+                if let error {
+                    continuation.resume(throwing: OCRError.recognitionFailed(String(describing: error)))
+                    return
+                }
+                let observations = (request.results ?? []).compactMap { $0 as? VNRecognizedTextObservation }
+                let fragments = observations.compactMap { observation -> RawFragment? in
+                    guard let text = observation.topCandidates(1).first?.string else { return nil }
+                    let box = observation.boundingBox
+                    return RawFragment(text: text, midY: Double(box.midY), height: Double(box.height),
+                                       minX: Double(box.minX), maxX: Double(box.maxX))
+                }
+                continuation.resume(returning: fragments.sorted { $0.midY > $1.midY })
+            }
+            request.recognitionLevel = .accurate
+            request.recognitionLanguages = ["zh-Hans", "en-US"]
+            request.usesLanguageCorrection = false
+            let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+            DispatchQueue.global(qos: .userInitiated).async {
+                do { try handler.perform([request]) }
+                catch { continuation.resume(throwing: OCRError.recognitionFailed(String(describing: error))) }
+            }
+        }
+    }
+
     /// 兼容旧调用：只要文本。
     static func reconstructLines(from observations: [VNRecognizedTextObservation]) -> [String] {
         reconstructRows(from: observations).map(\.text)
@@ -117,18 +160,21 @@ public enum ReceiptOCR {
         }
         // y 从大到小 = 从上到下
         let sorted = fragments.sorted { $0.box.midY > $1.box.midY }
+        // 行距的自动标定：容差取"字高中位数 × 0.6"。
+        // 这个相对容差比定值可靠——不同照片的分辨率/字号差异极大。
+        let heights = sorted.map { Double($0.box.height) }.sorted()
+        let typicalHeight = heights.isEmpty ? 0.02 : heights[heights.count / 2]
+        let tolerance = typicalHeight * 0.6
+
         var rows: [[Fragment]] = []
-        // 同一行判定：垂直区间重叠 ≥ 较矮者的 50%。
-        // 不用"固定 midY 容差"——小票上「合计」是小字、金额是大字，两者 midY 能差出
-        // 半个行高，固定容差会把它们判成两行，导致关键字行读不到金额（真机上踩到过）。
-        var rowBounds: [CGRect] = []
+        var rowReference: [CGFloat] = []        // 每行的参照 midY（**首个字块**，不随吞并变化）
         for fragment in sorted {
-            if let index = rows.indices.last, overlaps(rowBounds[index], fragment.box) {
+            if let index = rows.indices.last,
+               abs(rowReference[index] - fragment.box.midY) <= tolerance {
                 rows[index].append(fragment)
-                rowBounds[index] = rowBounds[index].union(fragment.box)
             } else {
                 rows.append([fragment])
-                rowBounds.append(fragment.box)
+                rowReference.append(fragment.box.midY)
             }
         }
         var result = rows.map { row -> TextRow in
@@ -166,13 +212,10 @@ public enum ReceiptOCR {
         return merged
     }
 
-    /// 两个包围盒是否属于同一视觉行（垂直重叠足够）。
-    static func overlaps(_ a: CGRect, _ b: CGRect) -> Bool {
-        let overlap = min(a.maxY, b.maxY) - max(a.minY, b.minY)
-        guard overlap > 0 else { return false }
-        let shorter = min(a.height, b.height)
-        return shorter > 0 && overlap >= shorter * 0.5
-    }
+    // 行聚类曾用"包围盒垂直重叠 ≥ 较矮者 50%"。已废弃：它要拿**行的并集**做参照，
+    // 而并集随吞并不断变大，紧行距的小票会把下一行的字块也吞进来——
+    // 实测一张 4032×3024 的餐厅票，金额列被整体串上一行，
+    // 「实收」因此取到 0.00（那是「收款」的金额）。现在改用首字块 midY + 相对容差。
 
     /// 缩略图降采样（ImageIO 原生，跨平台且省内存）。
     static func downsample(source: CGImageSource, maxPixel: Int) -> CGImage? {
@@ -202,8 +245,13 @@ public enum ReceiptOCR {
     /// 关键词层级：**实际支付的金额**优先于"合计"，"小计"只能兜底。
     /// 真实小票里三者经常并存且不等（原价 50 / 优惠 -5 / 实付 45），
     /// 取错层级就会把原价或小计当成消费额——这正是用户遇到的金额错误。
-    static let paidKeywords = ["实付", "应付", "收款", "已付", "微信支付", "支付宝", "云闪付", "现金", "刷卡", "银行卡", "total"]
-    static let sumKeywords = ["合计", "总计", "消费金额", "金额"]
+    /// **顺序即优先级**（越小越优先）：实付/实收是"真正收到的钱"，
+    /// 收款/刷卡是支付方式行，应收/合计是折扣前的金额。
+    /// 一条小票上常同时出现多个（应收 697 / 优惠 88 / 实收 609 / 收款 0 / 找零 -609），
+    /// 取错层级就全错——所以按优先级取最靠前的那一个，而不是"最后遇到的"。
+    static let paidKeywords = ["实付", "实收", "已付", "应付", "收款", "微信支付", "支付宝",
+                               "云闪付", "现金", "刷卡", "银行卡", "total"]
+    static let sumKeywords = ["应收", "合计", "总计", "品项费", "消费金额", "金额"]
     static let subtotalKeywords = ["小计", "小計"]
 
     /// 抽取消费金额：按层级选行 → 取关键词**之后**的数字 → 支付行与合计行交叉校验。
@@ -230,22 +278,28 @@ public enum ReceiptOCR {
         // 必须先算出来——关键字行本身没有金额时，它是跨行取值的唯一可靠依据。
         let emphasis = emphasizedAmount(in: lines, heights: amountHeights.isEmpty ? heights : amountHeights)
 
-        var paid: (amount: Int64, line: String, keyword: String)?
-        var sum: (amount: Int64, line: String, keyword: String)?
-        var subtotal: (amount: Int64, line: String, keyword: String)?
+        // 汇总区的"标签列 ↔ 金额列"按顺序配对（应对金额列整体偏移的小票）
+        let orderedPairs = orderedSummaryPairs(in: lines)
+
+        var paid: (amount: Int64, line: String, keyword: String, priority: Int)?
+        var sum: (amount: Int64, line: String, keyword: String, priority: Int)?
+        var subtotal: (amount: Int64, line: String, keyword: String, priority: Int)?
 
         for (index, line) in lines.enumerated() {
             if let keyword = matches(line, paidKeywords) {
-                if let amount = resolveAmount(keyword: keyword, line: line, index: index, lines: lines, emphasis: emphasis) {
-                    paid = (amount.value, amount.line, keyword)
+                if let amount = resolveAmount(keyword: keyword, line: line, index: index, lines: lines,
+                                             emphasis: emphasis, ordered: orderedPairs[index]) {
+                    paid = better(paid, (amount.value, amount.line, keyword, paidKeywords.firstIndex(of: keyword) ?? 0))
                 }
             } else if let keyword = matches(line, sumKeywords) {
-                if let amount = resolveAmount(keyword: keyword, line: line, index: index, lines: lines, emphasis: emphasis) {
-                    sum = (amount.value, amount.line, keyword)
+                if let amount = resolveAmount(keyword: keyword, line: line, index: index, lines: lines,
+                                             emphasis: emphasis, ordered: orderedPairs[index]) {
+                    sum = better(sum, (amount.value, amount.line, keyword, sumKeywords.firstIndex(of: keyword) ?? 0))
                 }
             } else if let keyword = matches(line, subtotalKeywords) {
-                if let amount = resolveAmount(keyword: keyword, line: line, index: index, lines: lines, emphasis: emphasis) {
-                    subtotal = (amount.value, amount.line, keyword)
+                if let amount = resolveAmount(keyword: keyword, line: line, index: index, lines: lines,
+                                             emphasis: emphasis, ordered: orderedPairs[index]) {
+                    subtotal = better(subtotal, (amount.value, amount.line, keyword, subtotalKeywords.firstIndex(of: keyword) ?? 0))
                 }
             }
         }
@@ -287,8 +341,10 @@ public enum ReceiptOCR {
             return ReceiptTotal(amountMinor: subtotal.amount, line: subtotal.line, keyword: subtotal.keyword,
                                 confidence: .low, mismatch: true)
         }
-        // 没有可识别的关键字：先看字高强调（真实长票的主力信号）
-        if let emphasis {
+        // 没有可识别的关键字：先看字高强调（真实长票的主力信号）。
+        // 同样要过量级护栏——实测"第1次打印"里的 1 因为字块高被判成"最大字号金额"，
+        // 在票面最大金额 697 元的情况下取 ¥1 显然荒谬。
+        if let emphasis, !implausiblySmall(emphasis.amount) {
             return ReceiptTotal(amountMinor: emphasis.amount, line: emphasis.line, keyword: "最大字号金额",
                                 confidence: .medium, mismatch: false)
         }
@@ -316,6 +372,15 @@ public enum ReceiptOCR {
         return nil
     }
 
+    /// 同一层级里**按关键字优先级**取，而不是"最后遇到的"。
+    /// 小票上 应收/优惠/实收/收款/找零 常常全都在，取最后一个会拿到「找零」。
+    static func better(_ current: (amount: Int64, line: String, keyword: String, priority: Int)?,
+                          _ candidate: (amount: Int64, line: String, keyword: String, priority: Int))
+        -> (amount: Int64, line: String, keyword: String, priority: Int) {
+        guard let current else { return candidate }
+        return candidate.priority < current.priority ? candidate : current
+    }
+
     /// 关键字行上的金额。
     ///
     /// 行内没有正数时（真实小票常把总额单独排版：「应付金额」一行、大号数字另起一行），
@@ -329,7 +394,8 @@ public enum ReceiptOCR {
         line: String,
         index: Int,
         lines: [String],
-        emphasis: (amount: Int64, line: String)?
+        emphasis: (amount: Int64, line: String)?,
+        ordered: (amount: Int64, sourceLine: String)? = nil
     ) -> (value: Int64, line: String)? {
         let tailText: String
         if let range = line.range(of: keyword, options: .caseInsensitive) {
@@ -339,6 +405,8 @@ public enum ReceiptOCR {
         }
         if let best = parseAmounts(tailText).max() { return (best, line) }
         if let best = parseAmounts(line).max() { return (best, line) }
+        // 情形 0（最可靠）：汇总区按顺序配对的结果——金额列整体偏移时，几何邻近必然配错
+        if let ordered { return (ordered.amount, ordered.sourceLine) }
 
         // 情形 1：邻近的纯金额行
         let lower = max(0, index - 2)
@@ -414,6 +482,65 @@ public enum ReceiptOCR {
         "\\d{4}\\s*年",
     ]
 
+    /// 数字后面最近的**非空白**字符（用于判断单位/门牌，如 "660 号"）。
+    static func nextNonSpaceCharacter(in text: String, after index: String.Index) -> Character? {
+        var cursor = index
+        while cursor < text.endIndex {
+            let character = text[cursor]
+            if character == " " { cursor = text.index(after: cursor); continue }
+            return character
+        }
+        return nil
+    }
+
+    /// 数字前面最近的**非空白**字符（用于判断是否紧贴字母，如 "llllll1111" / "第1次"）。
+    static func previousNonSpaceCharacter(in text: String, before index: String.Index) -> Character? {
+        var cursor = index
+        while cursor > text.startIndex {
+            cursor = text.index(before: cursor)
+            let character = text[cursor]
+            if character == " " { return nil }        // 空格隔开 → 与前面的词无关
+            return character
+        }
+        return nil
+    }
+
+    /// 原始数字序列（**含负号与零**，已剔除日期/单号/门牌号）。
+    ///
+    /// 只用于"标签列 ↔ 金额列"的顺序对齐：流水号对齐需要完整序列，
+    /// 而 parseAmounts 出于取金额的目的会剔除零和负数，那会让序列长度对不上。
+    static func parseAmountTokens(_ text: String) -> [Int64] {
+        var cleaned = text.replacingOccurrences(of: ",", with: "")
+        for pattern in dateTimePatterns {
+            cleaned = cleaned.replacingOccurrences(of: pattern, with: " ", options: .regularExpression)
+        }
+        var results: [Int64] = []
+        guard let regex = try? NSRegularExpression(pattern: "(?<![\\d.])[\\-−－﹣]?\\d+(?:\\.\\d{1,2})?") else { return [] }
+        let characters = Array(cleaned)
+        for match in regex.matches(in: cleaned, range: NSRange(cleaned.startIndex..., in: cleaned)) {
+            guard let range = Range(match.range, in: cleaned) else { continue }
+            let raw = String(cleaned[range])
+            let hasDecimal = raw.contains(".")
+            let digitsOnly = raw.hasPrefix("-") || raw.hasPrefix("−") || raw.hasPrefix("－") || raw.hasPrefix("﹣")
+                ? String(raw.dropFirst()) : raw
+            if !hasDecimal && digitsOnly.count >= 5 { continue }
+            if digitsOnly.count > 1 && digitsOnly.hasPrefix("0") && !hasDecimal { continue }   // 008-安相相：打印人工号
+            if !hasDecimal, let previous = previousNonSpaceCharacter(in: cleaned, before: range.lowerBound),
+               previous.isLetter { continue }
+            let lowerBound = cleaned.distance(from: cleaned.startIndex, to: range.lowerBound)
+            if !hasDecimal, range.upperBound < cleaned.endIndex,
+               "号路街室楼层栋幢".contains(cleaned[range.upperBound]) { continue }
+            // 减号必须紧贴数字（否则是区间符号/破折号）
+            if lowerBound > 0 {
+                let previous = characters[lowerBound - 1]
+                if previous == "-" || previous == "−" || previous == "－" || previous == "﹣" { continue }
+            }
+            guard let value = Double(raw) else { continue }
+            results.append(Int64((value * 100).rounded()))
+        }
+        return results
+    }
+
     /// 行内金额解析（元 → 分）。
     ///
     /// 三条排除规则，都是真实小票上踩出来的：
@@ -434,6 +561,16 @@ public enum ReceiptOCR {
             let raw = String(cleaned[range])
             let hasDecimal = raw.contains(".")
             if !hasDecimal && raw.count >= 5 { continue }
+            // 前导零的整数是编号（"008-安相相" 打印人工号），不是金额
+            if !hasDecimal && raw.count > 1 && raw.hasPrefix("0") { continue }
+            // 紧贴字母的**无小数点**整数是编号/次数，不是金额：
+            // "llllll1111"（分隔线被读成字母）→ 1111、"第1次打印"→1、"YY000102"→000102。
+            // 带小数点的金额（"例138.00"）不受影响——这是区分"编号"与"金额"的关键。
+            if !hasDecimal, let previous = previousNonSpaceCharacter(in: cleaned, before: range.lowerBound),
+               previous.isLetter { continue }
+            // 门牌号/路名/楼层：地址里的数字不是金额（实测"东长安街660号"被当成 ¥660）
+            if !hasDecimal, let next = nextNonSpaceCharacter(in: cleaned, after: range.upperBound),
+               "号路街室楼层栋幢座馆弄巷".contains(next) { continue }
             // 负号检测：紧邻数字左侧的字符是减号（含全角）即为折扣，不计入
             let lowerBound = cleaned.distance(from: cleaned.startIndex, to: range.lowerBound)
             if lowerBound > 0 {
@@ -445,6 +582,102 @@ public enum ReceiptOCR {
             if minor > 0 { results.append(minor) }
         }
         return results
+    }
+
+    /// 汇总区里「标签行」与「纯金额行」按顺序配对。
+    ///
+    /// 为什么需要：真实小票的标签列与金额列常常是**两段独立的打印序列**，
+    /// 金额整列相对标签偏移可达一个行距。实测这张餐厅票（4032×3024）：
+    ///   标签 midY: 赠送优惠 0.3437 / 应收 0.3103 / 优惠 0.2871 / 实收 0.2666 / 收款 0.2463 / 找零 0.2251
+    ///   金额 midY:           88.00 0.3625 / 697.00 0.3297 / 88.00 0.3081 / 609.00 0.2844 / 0.00 0.2664 / -609.00 0.2450
+    /// 六行稳定偏移 ≈ 0.0195，而行距就是 0.0205——于是"最近的金额"永远配到上一行，
+    /// 「实收」会取到「收款」的 0.00。**几何邻近在这里从原理上就是错的**，
+    /// 必须把两列各当成一条序列、按顺序配对（第 i 个标签 ↔ 第 i 个金额）。
+    ///
+    /// 只在"区块内标签数比金额数多 1"时跳过首个标签——多出来的是区块标题（如「优惠信息」）。
+    static let summaryLabelCues = ["应收", "实收", "实付", "应付", "已付", "收款", "找零",
+                                   "合计", "总计", "小计", "优惠", "服务费", "品项", "抹零", "折扣"]
+
+    static func orderedSummaryPairs(in lines: [String]) -> [Int: (amount: Int64, sourceLine: String)] {
+        let strong = ["应收", "实收", "实付", "应付", "已付", "合计", "总计", "找零", "收款", "小计", "优惠"]
+        guard let first = lines.firstIndex(where: { line in strong.contains { line.contains($0) } }),
+              let last = lines.lastIndex(where: { line in strong.contains { line.contains($0) } }),
+              first < last else { return [:] }
+
+        // 两条独立序列：标签序列（含汇总字样）与金额序列（含数字）。
+        // 注意两者**可以落在同一行**（本票的标签行已与错位的金额并在一起），
+        // 所以不能要求"金额行不含文字"。
+        var labelSeq: [(row: Int, key: String)] = []
+        var amountSeq: [(row: Int, amount: Int64, line: String)] = []
+        for index in first...last {
+            let line = lines[index]
+            if let key = strong.first(where: { line.contains($0) }) {
+                labelSeq.append((index, key))
+            }
+            if let amount = parseAmountTokens(line).last {
+                amountSeq.append((index, amount, line))
+            }
+        }
+        guard amountSeq.count >= 3, labelSeq.count >= 3 else { return [:] }
+
+        // 偏移搜索：金额列整体错位一个行距时，"最近的行"必然配错，而**算术自洽**能分辨。
+        // 例：应收 697 − 优惠 88 = 实收 609 自洽；若配成 应收 88 / 优惠 609 / 实收 0 则荒谬。
+        var best: (score: Int, pairs: [Int: (amount: Int64, sourceLine: String)])?
+        for shift in 0...2 where shift < labelSeq.count {
+            var pairs: [Int: (amount: Int64, sourceLine: String)] = [:]
+            var keyed: [String: Int64] = [:]
+            for k in 0..<amountSeq.count {
+                let labelIndex = k + shift
+                guard labelIndex < labelSeq.count else { break }
+                let label = labelSeq[labelIndex]
+                let amount = amountSeq[k]
+                keyed[label.key] = amount.amount
+                if amount.amount > 0 {
+                    pairs[label.row] = (amount.amount, amount.line)
+                }
+            }
+            var score = 0
+            if keyed["实收"] == nil && keyed["实付"] == nil && keyed["应收"] == nil && keyed["合计"] == nil {
+                score += 3                       // 一个强字段都没配上 → 这个偏移没意义
+            }
+            if let paid = keyed["实收"] ?? keyed["实付"], paid <= 0 { score += 2 }
+            if let due = keyed["应收"] ?? keyed["合计"], let paid = keyed["实收"], due < paid { score += 2 }
+            if let due = keyed["应收"] ?? keyed["合计"], let discount = keyed["优惠"], let paid = keyed["实收"] {
+                let tolerance = max(100, due / 100)
+                if abs(due - discount - paid) > tolerance { score += 2 }
+            }
+            if best == nil || score < best!.score {
+                best = (score, pairs)
+            }
+        }
+        return best?.pairs ?? [:]
+    }
+
+    /// 诊断：顺序配对的结果快照（定位"配对为何没生效/配错"）。
+    public static func orderedPairDebug(in lines: [String]) -> String {
+        let pairs = orderedSummaryPairs(in: lines)
+        let detail = pairs.sorted { $0.key < $1.key }
+            .map { "行\($0.key)=\($0.value.amount)分" }
+            .joined(separator: " ")
+        return "配对 \(pairs.count) 项: \(detail)"
+    }
+
+    /// 繁简归一（只覆盖小票上真正会出现的那批字）。
+    ///
+    /// 为什么需要：OCR 会输出**繁简混排**——实测本票的「预結单」是"简+繁+简"，
+    /// 穷举变体不可靠。匹配噪声词前先归一，两边都过一遍。
+    static let traditionalToSimplified: [Character: Character] = [
+        "結": "结", "單": "单", "帳": "账", "賬": "账", "點": "点", "銷": "销",
+        "員": "员", "間": "间", "廳": "厅", "臺": "台", "電": "电", "話": "话",
+        "時": "时", "預": "预", "務": "务", "廂": "厢", "區": "区", "賣": "卖",
+        "營": "营", "業": "业", "發": "发", "票": "票", "號": "号", "樓": "楼",
+        "開": "开", "關": "关", "費": "费", "額": "额", "總": "总", "計": "计",
+        "優": "优", "惠": "惠", "贈": "赠", "送": "送", "現": "现", "銀": "银",
+        "網": "网", "飲": "饮", "鋪": "铺",
+    ]
+
+    static func normalizedForMatching(_ text: String) -> String {
+        String(text.map { traditionalToSimplified[$0] ?? $0 })
     }
 
     /// 票面类型：决定读不出店名时该回退成什么。
@@ -487,7 +720,9 @@ public enum ReceiptOCR {
     public static func merchantCandidate(in lines: [String], heights: [Double] = []) -> String? {
         let noise = ["单号", "订单", "时间", "日期", "电话", "手机", "收银", "操作员", "欢迎",
                      "谢谢", "光临", "小票", "会员", "备注", "桌号", "人数", "地址", "发票",
-                     "合计", "总计", "小计", "应付", "实付", "找零"]
+                     "合计", "总计", "小计", "应付", "实付", "找零",
+                     "预结", "结单", "结账", "账单", "点单", "销售单", "菜单", "服务员", "打印",
+                     "包间", "包厢", "大厅", "堂食", "外卖", "台号", "区域"]
         // 票头窗口 = **第一条出现金额的行之前**的所有行。
         // 小票的版式就是"票头在上、明细表在下"，所以这个边界比"取前 N 行"可靠得多：
         // 实测用固定 6 行会把第 5 行的一道菜名（純烤。鲜切牛肉）也纳入票头。
@@ -497,7 +732,8 @@ public enum ReceiptOCR {
         for (index, line) in window.enumerated() {
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
             guard trimmed.count >= 2 else { continue }
-            if noise.contains(where: { trimmed.contains($0) }) { continue }
+            let normalized = Self.normalizedForMatching(trimmed)
+            if noise.contains(where: { normalized.contains(Self.normalizedForMatching($0)) }) { continue }
             // 含金额的行基本是明细/汇总行，不是店名
             if !parseAmounts(trimmed).isEmpty { continue }
             // 必须主要是文字，且不像"4人""第3桌"这类计数行
