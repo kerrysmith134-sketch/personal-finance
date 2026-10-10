@@ -1475,6 +1475,21 @@ struct RootView: View {
             ForEach(decision.options, id: \.label) { option in
                 decisionOptionRow(option)
             }
+            // 分解置信度：展示最短板，而不是一个笼统百分数
+            if let confidence = decision.confidence, let limiting = confidence.limitingFactor {
+                HStack(spacing: 6) {
+                    Image(systemName: "gauge.medium").font(.caption2).foregroundStyle(.secondary)
+                    Text("可信度短板：\(limiting.name)（\(limiting.reason)）")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            if let gate = decision.hardGate, gate.blocked, let level = gate.blockingLevel {
+                HStack(spacing: 6) {
+                    Image(systemName: "lock.fill").font(.caption2).foregroundStyle(.red)
+                    Text(gate.reason ?? "\(level.title)目标未满足")
+                        .font(.caption2).foregroundStyle(.red)
+                }
+            }
             // Minimum Cash Path 四要素：最低现金 / 最低点日期 / 击穿 / 恢复日
             if let option = decision.options.first(where: { !$0.isNoAction }),
                let minDate = option.minimumCashDate {

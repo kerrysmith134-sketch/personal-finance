@@ -32,11 +32,14 @@ public struct DecisionOption: Hashable, Sendable {
     public let minimumCashDate: Date?
     /// 若中途击穿缓冲，回到缓冲线之上的日期（Recovery Date）；未击穿或 30 天内未恢复则 nil。
     public let recoveryDate: Date?
+    /// 该选项触碰的目标层级检查（O0-O9，硬门 O0-O4 失败即不可行）。
+    public let objectiveChecks: [ObjectiveCheck]
 
     public init(
         label: String, isNoAction: Bool, verdict: DecisionOption.Verdict,
         minimumCashAfterMinor: Int64?, impact: String,
-        minimumCashDate: Date? = nil, recoveryDate: Date? = nil
+        minimumCashDate: Date? = nil, recoveryDate: Date? = nil,
+        objectiveChecks: [ObjectiveCheck] = []
     ) {
         self.label = label
         self.isNoAction = isNoAction
@@ -45,6 +48,7 @@ public struct DecisionOption: Hashable, Sendable {
         self.impact = impact
         self.minimumCashDate = minimumCashDate
         self.recoveryDate = recoveryDate
+        self.objectiveChecks = objectiveChecks
     }
 }
 
@@ -59,6 +63,29 @@ public struct DecisionAnswer: Hashable, Sendable {
     public let calculations: [String]
     public let caveats: [String]
     public let sufficiency: DecisionDataSufficiency
+    /// 分解置信度（规格 186990：不是单一数字，是各维度 + 最短板）。
+    public let confidence: DecisionConfidence?
+    /// 「现在买」选项的硬门评估结果（INV-12 的显式编码）。
+    public let hardGate: ObjectiveGateResult?
+
+    public init(
+        question: String, item: String, amountMinor: Int64, headline: String,
+        options: [DecisionOption], whatWouldChange: [String], calculations: [String],
+        caveats: [String], sufficiency: DecisionDataSufficiency,
+        confidence: DecisionConfidence? = nil, hardGate: ObjectiveGateResult? = nil
+    ) {
+        self.question = question
+        self.item = item
+        self.amountMinor = amountMinor
+        self.headline = headline
+        self.options = options
+        self.whatWouldChange = whatWouldChange
+        self.calculations = calculations
+        self.caveats = caveats
+        self.sufficiency = sufficiency
+        self.confidence = confidence
+        self.hardGate = hardGate
+    }
 }
 
 public enum DecisionEngine {
@@ -122,6 +149,25 @@ public enum DecisionEngine {
             obligations += series.medianAmountMinor * Int64(occurrences)
         }
         let dailyPace = dailyExpensePace(transactions: transactions, reference: reference, currency: currency)
+        // 日支出 σ（置信度「预测稳定度」维度用）：近 30 天逐日支出的标准差
+        let dailySigma: Double = {
+            let window = DateInterval(start: reference.addingTimeInterval(-30 * 86_400), end: reference)
+            var daily: [Double] = []
+            for offset in 0..<30 {
+                let dayStart = window.start.addingTimeInterval(Double(offset) * 86_400)
+                let dayInterval = DateInterval(start: dayStart, duration: 86_400)
+                let total = transactions.reduce(Double(0)) { sum, t in
+                    guard t.type == .expense, t.financialStatus == .active, t.workflowStatus == .confirmed,
+                          t.amount.currency == currency, containsHalfOpen(t.occurredAt, dayInterval) else { return sum }
+                    return sum + Double(t.amount.minorUnits)
+                }
+                daily.append(total)
+            }
+            let count = Double(daily.count)
+            guard count > 0 else { return 0 }
+            let mean = daily.reduce(0, +) / count
+            return sqrt(daily.reduce(0) { $0 + pow($1 - mean, 2) } / count)
+        }()
         let routinePace = Int64((dailyPace * 30).rounded())
         let buyable = availableCash - buffer - obligations - routinePace - amount.minorUnits
 
@@ -144,6 +190,26 @@ public enum DecisionEngine {
         let buyNowMin = buyNowPath.minimum
         let noActionMin = noActionPath.minimum
 
+        // O0-O9 目标检查（INV-12：O0-O4 硬门失败即不可行，不可被效用抵消）
+        let buyNowChecks: [ObjectiveCheck] = [
+            ObjectiveCheck(
+                level: .o2HardConstraint,
+                passed: buffer == 0 || buyNowPath.minimum >= buffer,
+                reason: buffer == 0 ? "未设置最低现金缓冲" : "30 天最低现金 \(minor(buyNowPath.minimum)) \(buyNowPath.minimum >= buffer ? "≥" : "<") 缓冲 \(minor(buffer))"
+            ),
+            ObjectiveCheck(
+                level: .o3Liquidity,
+                passed: buyNowPath.minimum >= 0,
+                reason: buyNowPath.minimum >= 0 ? "现金路径全程为正" : "现金将在 30 天内耗尽"
+            ),
+            ObjectiveCheck(
+                level: .o8Optimization,
+                passed: buyable >= 0,
+                reason: buyable >= 0 ? "有 \(minor(buyable)) 余量" : "超出预算 \(minor(-buyable))"
+            ),
+        ]
+        let hardGate = ObjectiveGate.evaluate(buyNowChecks)
+
         var options: [DecisionOption] = []
         var headline: String
         var whatWouldChange: [String] = []
@@ -155,7 +221,8 @@ public enum DecisionEngine {
                 isNoAction: false, verdict: .feasible,
                 minimumCashAfterMinor: buyNowMin,
                 impact: "买后 30 天最低现金约 ¥\(minor(buyNowMin))，仍在缓冲线之上。",
-                minimumCashDate: buyNowPath.minimumDate, recoveryDate: buyNowPath.recoveryDate
+                minimumCashDate: buyNowPath.minimumDate, recoveryDate: buyNowPath.recoveryDate,
+                objectiveChecks: buyNowChecks
             ))
             options.append(DecisionOption(
                 label: "再等 30 天看看",
@@ -174,7 +241,8 @@ public enum DecisionEngine {
                 minimumCashAfterMinor: buyNowMin,
                 impact: "会击穿你的最低现金缓冲：买后最低点 ¥\(minor(buyNowMin)) < 缓冲 ¥\(minor(buffer))。"
                     + (buyNowPath.recoveryDate.map { "预计 \(Self.shortDate($0, calendar: calendar(for: timeZone))) 回到缓冲线之上。" } ?? "30 天内不会自然恢复。"),
-                minimumCashDate: buyNowPath.minimumDate, recoveryDate: buyNowPath.recoveryDate
+                minimumCashDate: buyNowPath.minimumDate, recoveryDate: buyNowPath.recoveryDate,
+                objectiveChecks: buyNowChecks
             ))
             let daysToAfford = dailyPace > 0 ? Int(ceil(Double(shortfall) / (dailyPace * 0.5))) : 0
             options.append(DecisionOption(
@@ -200,13 +268,25 @@ public enum DecisionEngine {
             minimumCashDate: noActionPath.minimumDate, recoveryDate: noActionPath.recoveryDate
         ))
 
+        // 分解置信度（规格 186990）：数据充分度 / 历史覆盖 / 预测稳定度 / 义务可见度
+        let confidence = DecisionConfidenceBuilder.build(
+            sufficiency: sufficiency,
+            transactions: transactions,
+            recurringCount: recurring.count,
+            dailyPace: dailyPace,
+            dailySigma: dailySigma,
+            currency: currency,
+            reference: reference
+        )
         return DecisionAnswer(
             question: question, item: item, amountMinor: amount.minorUnits,
             headline: headline, options: options,
             whatWouldChange: whatWouldChange,
             calculations: calculations,
             caveats: caveats,
-            sufficiency: sufficiency
+            sufficiency: sufficiency,
+            confidence: confidence,
+            hardGate: hardGate
         )
     }
 
