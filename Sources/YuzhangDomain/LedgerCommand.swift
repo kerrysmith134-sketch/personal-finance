@@ -30,6 +30,26 @@ public enum LedgerError: Error, Equatable, Sendable {
     case idempotencyConflict(existingTransactionID: TransactionID)
 }
 
+/// 用户编辑分类时的参数错误。
+///
+/// 为什么单独一个类型（而不是塞进 `LedgerError`）：它由**用户输入**直接触发，
+/// 必须有话可说——界面用 `error.localizedDescription` 直接展示，
+/// 所以实现 `LocalizedError` 并给出中文说明（`LedgerError` 是给程序分支用的，没有文案）。
+public enum CategoryEditError: LocalizedError, Equatable, Sendable {
+    case emptyName
+    case duplicateName(String)
+    /// 兜底分类「其他」缺失（预置数据被破坏）——删除分类要把账目迁到它那里，没有就不能动手。
+    case fallbackCategoryMissing
+
+    public var errorDescription: String? {
+        switch self {
+        case .emptyName: return "分类名不能为空"
+        case .duplicateName(let name): return "已经有「\(name)」这个分类了"
+        case .fallbackCategoryMissing: return "缺少兜底分类「其他」，无法安全迁移该分类下的账目"
+        }
+    }
+}
+
 /// 入账命令：确认卡片「右滑确认」最终编译成它。
 public struct LedgerRecordCommand: Sendable {
     public let id: TransactionID

@@ -179,7 +179,7 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory {
     /// 重命名分类（同名单向重名拒绝）。
     public func renameCategory(_ id: CategoryID, to newName: String) async throws {
         if let existing = try await findCategory(named: newName), existing.id != id {
-            throw LedgerError.categoryNameTaken(newName)
+            throw CategoryEditError.duplicateName(newName)
         }
         try db.run("UPDATE categories SET name = ? WHERE id = ?",
                    [.text(newName), .text(id.rawValue.uuidString)])
@@ -187,8 +187,11 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory {
 
     /// 删除分类（PRD §7.3：该分类下交易移至「其他」）。
     public func deleteCategory(_ id: CategoryID) async throws {
-        guard let fallback = try await findCategory(named: "其他") else {
-            throw LedgerError.accountNotFound(AccountID()) // 复用错误通道；「其他」必存在（冷启动预置）
+        guard let fallback = try await findCategory(named: CategoryFallback.name) else {
+            // 此前这里复用 `accountNotFound(AccountID())` 并**现场造了一个随机账户 ID**——
+            // 于是用户看到的是「删除分类失败：accountNotFound(386C2413-…)」：
+            // 说的不是这件事，还带一串没人看得懂的 UUID。分类的问题就用分类的错误说。
+            throw CategoryEditError.fallbackCategoryMissing
         }
         if fallback.id == id { return } // 「其他」本身不可删
         try db.execute("BEGIN IMMEDIATE")
@@ -291,6 +294,31 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory {
             id: CategoryID(id), name: name_, isDefault: (row["is_default"]?.int ?? 0) == 1,
             kind: CategoryKind(rawValue: row["kind"]?.text ?? "expense") ?? .expense
         )
+    }
+
+    /// 新建分类（用户显式创建：**必须带 kind**）。
+    ///
+    /// `ensureCategory` 是为"管道兜底"用的（只保证存在，kind 落成默认的 expense），
+    /// 用户手动新建时收入分类会被错落成支出——所以这里单独一条写路径，并做两项校验：
+    /// 名字非空、不与现有分类重名（重名会让"按名字反查分类"变得不确定）。
+    @discardableResult
+    public func createCategory(name: String, kind: CategoryKind) async throws -> CategoryRecord {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw CategoryEditError.emptyName }
+        if try await findCategory(named: trimmed) != nil { throw CategoryEditError.duplicateName(trimmed) }
+        let record = CategoryRecord(name: trimmed, kind: kind)
+        try db.run(
+            "INSERT INTO categories (id, name, sort_order, is_default, kind) VALUES (?,?,?,0,?)",
+            [.text(record.id.rawValue.uuidString), .text(trimmed),
+             .int(Int64(recordSortOrder(for: kind))), .text(kind.rawValue)]
+        )
+        return record
+    }
+
+    /// 新分类排在同 kind 的末尾（不打断既有顺序）。
+    private func recordSortOrder(for kind: CategoryKind) -> Int {
+        let rows = try? db.rows("SELECT COALESCE(MAX(sort_order), 0) AS m FROM categories WHERE kind = ?", [.text(kind.rawValue)])
+        return Int(rows?.first?["m"]?.int ?? 0) + 1
     }
 
     @discardableResult

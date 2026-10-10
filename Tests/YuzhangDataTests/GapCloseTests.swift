@@ -164,8 +164,9 @@ extension GapCloseTests {
         do {
             try await store.renameCategory(dining.id, to: "交通") // 与已有分类重名
             XCTFail("重名应被拒绝")
-        } catch let error as LedgerError {
-            XCTAssertEqual(error, .categoryNameTaken("交通"))
+        } catch let error as CategoryEditError {
+            XCTAssertEqual(error, .duplicateName("交通"))
+            XCTAssertEqual(error.errorDescription, "已经有「交通」这个分类了")
         }
     }
 }

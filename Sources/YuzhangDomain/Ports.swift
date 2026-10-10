@@ -27,6 +27,19 @@ public enum CategoryKind: String, Codable, Sendable, CaseIterable {
     case income
 }
 
+/// 兜底分类名（**唯一定义**）。
+///
+/// 它是产品概念而不只是一个显示名：录不出来的支出在**写入时**就归到这一类（RecordPipeline），
+/// 删除分类时其交易也移到这一类（且「其他」本身不可删除）。
+/// 界面上凡是"没有分类"的记录都必须显示同一个词——此前报表里写「其他」、交易行写「支出」，
+/// 同一笔账两处对不上。
+///
+/// 放在 Domain（而不是 Finance）：Data 层的删除分类要用它，
+/// 而 Data 只依赖 Domain——放在 Finance 会让 Data 够不着。
+public enum CategoryFallback {
+    public static let name = "其他"
+}
+
 public struct CategoryRecord: Hashable, Codable, Sendable {
     public let id: CategoryID
     public let name: String

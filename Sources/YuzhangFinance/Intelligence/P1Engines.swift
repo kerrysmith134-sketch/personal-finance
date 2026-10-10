@@ -165,7 +165,9 @@ public enum AutonomyLevel: String, Codable, Sendable, Comparable {
     public static func < (lhs: AutonomyLevel, rhs: AutonomyLevel) -> Bool {
         order.firstIndex(of: lhs)! < order.firstIndex(of: rhs)!
     }
-    static let order: [AutonomyLevel] = [.observe, .explain, .suggest, .prepare, .confirm, .auto, .delegate]
+    /// 档位的规范顺序（单调递增）。公开是因为它同时也是界面的选择顺序与上限裁切依据——
+    /// 在别处再写一份顺序就会漂移。
+    public static let order: [AutonomyLevel] = [.observe, .explain, .suggest, .prepare, .confirm, .auto, .delegate]
 }
 
 public struct AutonomyPolicy: Codable, Sendable {

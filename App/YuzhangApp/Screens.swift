@@ -796,435 +796,6 @@ struct LedgerScreen: View {
 
 // MARK: - Me Tab
 
-struct MeScreen: View {
-    @Environment(AppModel.self) private var model
-    @State private var newAccountName = ""
-    @State private var showExportShare = false
-    @State private var showBillImporter = false
-    @State private var showBackupImporter = false
-    @State private var showBufferEditor = false
-    @State private var bufferInput = ""
-    @State private var showWipeConfirm = false
-
-    var body: some View {
-        NavigationStack {
-            ScrollViewReader { proxy in
-            List {
-                Section(header: Label("账户", systemImage: "creditcard")) {
-                    ForEach(model.accounts, id: \.id) { account in
-                        HStack(spacing: 12) {
-                            Image(systemName: "creditcard.fill")
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .frame(width: 34, height: 34)
-                                .background(Color.indigo.gradient, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            Text(account.name)
-                            if account.isDefault { Text("默认").font(YZTypography.meta).padding(3).background(Color.accentColor.opacity(0.15), in: Capsule()).foregroundStyle(Color.accentColor) }
-                            Spacer()
-                            // 显示重放后的当前余额（与账本 Tab 一致）；账户管理场景看的就是「现在有多少钱」
-                            Text(YZMoney.format(yuan: model.balanceYuan(for: account)))
-                                .monospacedDigit().foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                // 大字号（辅助功能级）下金额不应折行——缩一点比断行可读
-                                .minimumScaleFactor(0.75)
-                        }
-                        .swipeActions(edge: .trailing) {
-                            if !account.isDefault {
-                                Button {
-                                    Task { await model.setDefaultAccount(account) }
-                                } label: { Label("设默认", systemImage: "star") }
-                                .tint(.yellow)
-                            }
-                        }
-                    }
-                    HStack {
-                        TextField("新账户名称", text: $newAccountName)
-                        Button("添加") {
-                            Task {
-                                await model.addAccount(name: newAccountName)
-                                newAccountName = ""
-                            }
-                        }
-                        .disabled(newAccountName.trimmingCharacters(in: .whitespaces).isEmpty)
-                    }
-                }
-
-                if let profile = model.profile {
-                    Section(header: Label("重复记账", systemImage: "arrow.triangle.2.circlepath")) {
-                    NavigationLink {
-                        RecurringPlansScreen()
-                    } label: {
-                        HStack(spacing: 10) {
-                            Label("订阅 / 房贷 / 房租…", systemImage: "repeat")
-                            Spacer()
-                            if model.recurringPlans.isEmpty {
-                                Text("未设置").font(YZTypography.meta).foregroundStyle(.tertiary)
-                            } else {
-                                Text("\(model.recurringPlans.filter(\.isActive).count) 个进行中")
-                                    .font(YZTypography.meta).foregroundStyle(.secondary)
-                            }
-                            // 不加自定义箭头：NavigationLink 自带 disclosure indicator，
-                            // 自己再加一个就出现两个箭头（截图里看到的「未设置 › ›」）。
-                        }
-                        .frame(minHeight: 44)
-                    }
-                }
-
-                Section(header: Label("我的财务画像", systemImage: "person.text.rectangle")) {
-                        let columns = [GridItem(.flexible(), alignment: .leading),
-                                       GridItem(.flexible(), alignment: .leading)]
-                        LazyVGrid(columns: columns, spacing: 12) {
-                            profileMetric("月收入", profile.monthlyIncomeMinor.map { YZMoney.format(minor: $0, approximate: true) }, tint: .green)
-                            profileMetric("固定支出", profile.monthlyFixedMinor > 0 ? YZMoney.format(minor: profile.monthlyFixedMinor, approximate: true) : nil, tint: .orange)
-                            profileMetric("月均支出", profile.monthlyAverageExpenseMinor.map { YZMoney.format(minor: $0, approximate: true) }, tint: .indigo)
-                            profileMetric("储蓄率", profile.savingsRatePercent.map { String(format: "%.0f%%", $0) }, tint: .teal)
-                            profileMetric("日均消费", profile.dailyPaceMinor > 0 ? YZMoney.format(minor: profile.dailyPaceMinor) : nil, tint: .purple)
-                            profileMetric("周末强度", profile.weekendIntensity.map { String(format: "%.1f×", $0) }, tint: .pink)
-                        }
-                        .padding(.vertical, 4)
-
-                        ForEach(profile.insights, id: \.self) { line in
-                            Label(line, systemImage: "sparkle")
-                                .font(YZTypography.meta).foregroundStyle(.secondary)
-                        }
-
-                        if !profile.topMerchants.isEmpty {
-                            ForEach(profile.topMerchants, id: \.name) { merchant in
-                                HStack {
-                                    Text(merchant.name).font(.subheadline)
-                                    Spacer()
-                                    Text("\(merchant.count) 笔").font(YZTypography.meta).foregroundStyle(.tertiary)
-                                    // 商户金额是账本事实（旁边的"2 笔"也是精确的），不用近似值。
-                                    Text(YZMoney.format(minor: merchant.amountMinor))
-                                        .font(.subheadline).foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                        Text("画像由确定性引擎从你近 90 天的账本推导（数据充分度 \(profile.sufficiency)），不推测、不猜测。")
-                            .font(YZTypography.meta).foregroundStyle(.tertiary)
-
-                        if let model = model.personalModel {
-                            Divider()
-                            HStack {
-                                Text("个人模型").font(YZTypography.meta).foregroundStyle(.secondary)
-                                Spacer()
-                                Text(model.maturityStage)
-                                    .font(YZTypography.meta.weight(.semibold))
-                                    .padding(.horizontal, 8).padding(.vertical, 3)
-                                    .background(Color.indigo.opacity(0.14), in: Capsule())
-                                    .foregroundStyle(.indigo)
-                            }
-                            ForEach(model.patterns, id: \.key) { pattern in
-                                HStack(alignment: .top, spacing: 8) {
-                                    Image(systemName: "waveform.path.ecg")
-                                        .font(YZTypography.meta).foregroundStyle(.indigo).frame(width: 14)
-                                    VStack(alignment: .leading, spacing: 1) {
-                                        Text(pattern.statement).font(YZTypography.meta)
-                                        Text("\(pattern.evidenceCount) 次证据 · 置信 \(Int(pattern.confidence * 100))% · 近 \(pattern.scopeDays) 天")
-                                            .font(.system(size: 11)).foregroundStyle(.tertiary)
-                                    }
-                                }
-                            }
-                            if model.patterns.isEmpty {
-                                Text("行为模式还在积累（至少需要约一周的记账）")
-                                    .font(YZTypography.meta).foregroundStyle(.tertiary)
-                            }
-                        }
-                    }
-                }
-
-                Section(header: Label("学习防火墙", systemImage: "shield.checkered")) {
-                    NavigationLink {
-                        LearningFirewallScreen()
-                    } label: {
-                        HStack {
-                            itemRow("学习判决记录", icon: "shield.checkered", tint: .indigo)
-                            Spacer()
-                            Text(model.learningLog.isEmpty ? "暂无判决" : "\(model.learningLog.count) 条")
-                                .foregroundStyle(.secondary)
-                        }
-                        .frame(minHeight: 44)
-                    }
-                    Text("语账只把「证据充足、前后一致、与你显式设定不冲突」的行为记入长期记忆；被拒的也留档。")
-                        .font(YZTypography.meta).foregroundStyle(.tertiary)
-                }
-
-                Section(header: Label("语账如何理解我", systemImage: "brain.head.profile")) {
-                    // 映射数量随使用增长 → 索引页只给入口，明细下钻（页面不随数据变长）
-                    NavigationLink {
-                        LearnedMappingsScreen()
-                    } label: {
-                        HStack {
-                            itemRow("已记住的商户分类", icon: "brain.head.profile", tint: .teal)
-                            Spacer()
-                            Text(model.learnedMappings.isEmpty ? "还没有" : "\(model.learnedMappings.count) 项")
-                                .foregroundStyle(.secondary)
-                        }
-                        .frame(minHeight: 44)
-                    }
-                    Text("这些映射来自你的确认，随时可撤销（AI 学到的东西你能收回）。")
-                        .font(YZTypography.meta).foregroundStyle(.tertiary)
-                }
-
-                Section(header: Label("安全底线（现金缓冲）", systemImage: "shield.lefthalf.filled")) {
-                    HStack {
-                        Text("最低现金保有")
-                        Spacer()
-                        Text(model.bufferMinorValue().map { YZMoney.format(minor: $0) } ?? "未设置")
-                            .foregroundStyle(.secondary)
-                        Button("设置") {
-                            bufferInput = model.bufferMinorValue().map { String($0 / 100) } ?? ""
-                            showBufferEditor = true
-                        }
-                        .font(YZTypography.meta)
-                    }
-                    Text("设置后再计算「可放心使用」即为精确值（6 项输入齐全）。")
-                        .font(YZTypography.meta).foregroundStyle(.tertiary)
-                }
-
-                Section(header: Label("分类", systemImage: "tag")) {
-                    // 27 个分类不再内联平铺（太长）——索引页保持一行，明细下钻
-                    NavigationLink {
-                        CategoryManagerScreen()
-                    } label: {
-                        HStack {
-                            itemRow("管理分类", icon: "tag.fill", tint: .teal)
-                            Spacer()
-                            Text("\(model.categories.count) 个").foregroundStyle(.secondary)
-                        }
-                        .frame(minHeight: 44)
-                    }
-                }
-
-                Section(header: Label("数据与换机", systemImage: "square.and.arrow.up.on.square")) {
-                    // 两个按钮都要**先产出文件再弹面板**：
-                    // 此前「导出 CSV」只开 sheet 不生成内容（sheet 里是空的），
-                    // 「导出 JSON 备份」写完不提示——都属于"点了没反应"。
-                    Button {
-                        model.exportCSV()
-                        if model.exportFileURL != nil { showExportShare = true }
-                    } label: { itemRow("导出 CSV", icon: "tablecells", tint: .teal) }
-                    Button {
-                        Task {
-                            await model.exportBackup()
-                            if model.exportFileURL != nil { showExportShare = true }
-                        }
-                    } label: { itemRow("导出 JSON 备份", icon: "shippingbox.fill", tint: .indigo) }
-                    Button { showBackupImporter = true } label: { itemRow("从 JSON 备份恢复", icon: "arrow.counterclockwise.circle.fill", tint: .green) }
-                    Button { showBillImporter = true } label: { itemRow("导入支付宝/微信账单", icon: "arrow.down.doc.fill", tint: .orange) }
-                    Text("换手机或重装前先导出备份；在新设备上选择「从 JSON 备份恢复」即可迁移。恢复只补齐缺失记录，不覆盖已有数据。")
-                        .font(YZTypography.meta).foregroundStyle(.tertiary)
-                    if let message = model.importMessage {
-                        Text(message).font(YZTypography.meta).foregroundStyle(.secondary)
-                    }
-                }
-
-                // 危险区：隐私政策承诺"你可以删除全部数据"，就必须真有这个入口
-                Section(header: Label("订阅", systemImage: "sparkles")) {
-                    // 供 QA 截图定位（首页/我的页都很长）
-                    Button {
-                        model.showPaywall = true
-                    } label: {
-                        HStack(spacing: 10) {
-                            Label("语账 Pro", systemImage: "sparkles")
-                            Spacer()
-                            Text(model.subscriptionStatusText)
-                                .font(YZTypography.meta).foregroundStyle(.secondary)
-                        }
-                        .frame(minHeight: 44)
-                    }
-                }
-                .id("subscription")
-
-                Section(header: Label("关于与条款", systemImage: "doc.text")) {
-                    NavigationLink {
-                        LegalDocumentScreen(title: "隐私政策", body_: LegalText.privacyPolicy)
-                    } label: {
-                        Label("隐私政策", systemImage: "hand.raised").frame(minHeight: 44)
-                    }
-                    NavigationLink {
-                        LegalDocumentScreen(title: "用户协议", body_: LegalText.termsOfService)
-                    } label: {
-                        Label("用户协议", systemImage: "doc.plaintext").frame(minHeight: 44)
-                    }
-                    // 政策里承诺"数据只存本机"，这里把**当前的联网事实**直接摊开给用户看：
-                    // 说清"现在会不会联网"比让人自己去读政策更有用。
-                    LabeledContent("联网状态", value: model.networkUsageSummary)
-                }
-
-                Section(header: Label("危险区", systemImage: "exclamationmark.triangle")) {
-                    Button(role: .destructive) {
-                        showWipeConfirm = true
-                    } label: {
-                        Label("清空所有数据", systemImage: "trash")
-                            .frame(minHeight: 44)
-                    }
-                    .confirmationDialog("确定清空所有数据？", isPresented: $showWipeConfirm, titleVisibility: .visible) {
-                        Button("清空全部数据", role: .destructive) {
-                            Task { await model.wipeAllData() }
-                        }
-                        Button("取消", role: .cancel) {}
-                    } message: {
-                        Text("会删除：全部账目、账户、目标、重复计划、小票图片、云端 AI 密钥。此操作不可撤销，也没有服务端副本可恢复。（只想删某几笔，用账本页左滑删除。）")
-                    }
-                }
-
-                Section(header: Label("iCloud 同步", systemImage: "icloud")) {
-                    HStack {
-                        itemRow("同步状态", icon: "arrow.triangle.2.circlepath.icloud", tint: .blue)
-                        Spacer()
-                        Text("未启用").foregroundStyle(.secondary)
-                    }
-                    Text("自动多设备同步需要 iCloud 容器（需付费开发者账号）。当前请用上方 JSON 备份迁移；开启 iCloud 后历史数据会自动上传，无需重新记账。")
-                        .font(YZTypography.meta).foregroundStyle(.tertiary)
-                }
-
-                // 次级区（两层披露的上限）：常看不点，但标签要让人知道里面有什么
-                DisclosureGroup {
-                    HStack { itemRow("数据存储", icon: "internaldrive.fill", tint: .gray); Spacer(); Text("仅本机（SQLite）").foregroundStyle(.secondary) }
-                    HStack { itemRow("追踪", icon: "eye.slash.fill", tint: .gray); Spacer(); Text("无").foregroundStyle(.secondary) }
-                    HStack { itemRow("收集", icon: "hand.raised.fill", tint: .gray); Spacer(); Text("无").foregroundStyle(.secondary) }
-                } label: {
-                    Label("隐私：数据只在本机，不追踪、不收集", systemImage: "lock.shield")
-                }
-
-                DisclosureGroup {
-                    ForEach(model.autonomySummary, id: \.0) { capability, level in
-                        LabeledContent(capability, value: level)
-                    }
-                } label: {
-                    Label("自主授权：语账能自己做什么", systemImage: "slider.horizontal.3")
-                }
-
-                DisclosureGroup {
-                    // 门控 3/3：云端 AI 要调用第三方模型（有真实成本）→ Pro
-                    if !model.allows(.cloudAI) {
-                        ProLockedCard(feature: .cloudAI)
-                    }
-                    Toggle("开启云端 AI", isOn: Binding(
-                        get: { model.cloudAIEnabled },
-                        set: { model.cloudAIEnabled = $0 }
-                    ))
-                    if model.cloudAIEnabled {
-                        TextField("API 地址", text: Binding(
-                            get: { model.cloudBaseURL },
-                            set: { model.cloudBaseURL = $0 }
-                        ))
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        TextField("模型名", text: Binding(
-                            get: { model.cloudModel },
-                            set: { model.cloudModel = $0 }
-                        ))
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        SecureField("API Key", text: Binding(
-                            get: { model.cloudAPIKey },
-                            set: { model.cloudAPIKey = $0 }
-                        ))
-                        Button("保存并生效") { Task { await model.saveCloudSettings() } }
-                        // 说实话：开关开着但没配好时，实际仍走本地规则
-                        let status = CloudAIStatus.resolve(
-                            enabled: model.cloudAIEnabled,
-                            hasKey: !model.cloudAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                            baseURL: model.cloudBaseURL,
-                            model: model.cloudModel
-                        )
-                        Label(status.headline, systemImage: status.isDegraded ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                            .font(YZTypography.meta)
-                            .foregroundStyle(status.isDegraded ? Color.orange : Color.secondary)
-                    } else {
-                        Text("默认：本地规则 + 端侧 AI（免费/离线/私有）。云端仅在低置信度时补充。")
-                            .font(YZTypography.meta).foregroundStyle(.secondary)
-                    }
-                } label: {
-                    Label("云端 AI（可选增强）", systemImage: "cloud")
-                }
-
-                DisclosureGroup {
-                    if model.recentAIRuns.isEmpty {
-                        Text("暂无记录（本地规则引擎调用不产生云端审计）").font(YZTypography.meta).foregroundStyle(.secondary)
-                    }
-                    ForEach(model.recentAIRuns, id: \.id) { run in
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack {
-                                Text(run.model).font(YZTypography.meta)
-                                Spacer()
-                                Text(run.status.rawValue).font(YZTypography.meta)
-                                    .foregroundStyle(run.status == .completed ? .green : .orange)
-                            }
-                            Text(DateFormatter.short.string(from: run.startedAt))
-                                .font(YZTypography.meta).foregroundStyle(.secondary)
-                        }
-                    }
-                } label: {
-                    Label("AI 运行记录（审计链）", systemImage: "cpu")
-                }
-
-                DisclosureGroup {
-                    LabeledContent("版本", value: "0.1.0 (架构冻结 v1.0)")
-                    LabeledContent("Ledger 版本", value: "\(model.ledgerVersion)")
-                    // 冷启动实测（真机验证性能用——不必翻容器就能读到）
-                    LabeledContent("上次冷启动",
-                                   value: LaunchMetrics.lastLaunchMs.map { "\($0) ms" } ?? "未记录")
-                    if let stages = LaunchMetrics.lastStagesSummary {
-                        Text(stages).font(YZTypography.meta).foregroundStyle(.secondary)
-                    }
-                } label: {
-                    Label("关于", systemImage: "info.circle")
-                }
-            }
-            .navigationTitle("我的")
-        .task {
-            // QA/截图：滚到指定区块（我的页也很长）
-            guard let target = UserDefaults.standard.string(forKey: "yuzhang.debugScrollTo"), !target.isEmpty else { return }
-            try? await Task.sleep(for: .seconds(1.2))
-            proxy.scrollTo(target, anchor: .top)
-        }
-        }
-        
-            .task {
-                await model.loadEventsIfNeeded()
-                await model.loadAIRuns()
-            }
-            .alert("安全底线（元）", isPresented: $showBufferEditor) {
-                TextField("例如 20000", text: $bufferInput)
-                    .keyboardType(.numberPad)
-                Button("取消", role: .cancel) {}
-                Button("保存") {
-                    let yuan = Int64(bufferInput.trimmingCharacters(in: .whitespaces)) ?? 0
-                    Task { await model.setCashBuffer(yuan: yuan > 0 ? yuan : nil) }
-                }
-            } message: {
-                Text("这笔钱永远不会被建议花掉")
-            }
-            .sheet(isPresented: $showExportShare, onDismiss: { model.exportFileURL = nil }) {
-                if let url = model.exportFileURL {
-                    ShareSheet(items: [url])
-                }
-            }
-            .fileImporter(isPresented: $showBillImporter, allowedContentTypes: [.data]) { result in
-                if case let .success(url) = result {
-                    let secured = url.startAccessingSecurityScopedResource()
-                    defer { if secured { url.stopAccessingSecurityScopedResource() } }
-                    if let data = try? Data(contentsOf: url) {
-                        Task { model.importMessage = await model.importBillFile(data) }
-                    }
-                }
-            }
-            .fileImporter(isPresented: $showBackupImporter, allowedContentTypes: [.json, .data]) { result in
-                if case let .success(url) = result {
-                    let secured = url.startAccessingSecurityScopedResource()
-                    defer { if secured { url.stopAccessingSecurityScopedResource() } }
-                    if let data = try? Data(contentsOf: url) {
-                        Task { model.importMessage = await model.restoreBackupFile(data) }
-                    }
-                }
-            }
-        }
-    }
-}
-
 struct ShareSheet: UIViewControllerRepresentable {
     let items: [Any]
     func makeUIViewController(context: Context) -> UIActivityViewController {
@@ -1253,34 +824,6 @@ struct UserNotificationReminderPort: ReminderSchedulingPort {
 
 
 // MARK: - Evidence 下钻（INV-16：每条结论可追溯到交易）
-
-extension MeScreen {
-    /// 行前彩色小图标（数据/隐私等设置行统一视觉）。
-    @ViewBuilder
-    func itemRow(_ title: String, icon: String, tint: Color) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: icon)
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 29, height: 29)
-                .background(tint.gradient, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            Text(title).foregroundStyle(.primary)
-        }
-    }
-
-    /// 财务画像的单个指标格（值缺失时显示「积累中」而非空白/编造）。
-    @ViewBuilder
-    func profileMetric(_ title: String, _ value: String?, tint: Color) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title).font(YZTypography.meta).foregroundStyle(.tertiary)
-            Text(value ?? "积累中")
-                .font(.title3.weight(.semibold))
-                .foregroundStyle(value == nil ? AnyShapeStyle(.tertiary) : AnyShapeStyle(tint))
-                .monospacedDigit()
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
 
 struct EvidenceTitle: Identifiable {
     let value: String
@@ -1764,6 +1307,9 @@ struct CategoryManagerScreen: View {
     @Environment(AppModel.self) private var model
     @State private var renameTarget: CategoryRecord?
     @State private var renameText = ""
+    @State private var showCreate = false
+    @State private var newName = ""
+    @State private var newKind: CategoryKind = .expense
 
     private var expenseCategories: [CategoryRecord] { model.categories.filter { $0.kind == .expense } }
     private var incomeCategories: [CategoryRecord] { model.categories.filter { $0.kind == .income } }
@@ -1780,10 +1326,34 @@ struct CategoryManagerScreen: View {
             } header: {
                 Text("收入分类（\(incomeCategories.count)）")
             } footer: {
-                Text("左滑重命名或删除。删除后该分类的交易会归入「其他」，账本不丢数据。")
+                // 左滑/右滑是 iOS 惯例，但**发现不了就等于没有**（用户报过"这里也做不了编辑"），
+                // 所以：右上角给显式「新增」，每行也给显式「编辑」按钮。
+                Text("左滑或点「编辑」重命名，右滑删除。删除后该分类的交易会归入「其他」，账本不丢数据。")
             }
         }
         .navigationTitle("分类")
+        // 显式入口：此前只能新建不了（store 有 rename/delete 但没有 create 的界面）
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button { showCreate = true } label: { Label("新增分类", systemImage: "plus") }
+            }
+        }
+        .alert("新增分类", isPresented: $showCreate) {
+            TextField("分类名（例如：咖啡）", text: $newName)
+            Picker("类型", selection: $newKind) {
+                Text("支出").tag(CategoryKind.expense)
+                Text("收入").tag(CategoryKind.income)
+            }
+            Button("取消", role: .cancel) { newName = "" }
+            Button("添加") {
+                let name = newName
+                newName = ""
+                Task { await model.createCategory(name: name, kind: newKind) }
+            }
+            .disabled(newName.trimmingCharacters(in: .whitespaces).isEmpty)
+        } message: {
+            Text("支出与收入分开；重名会被拒绝（否则「按名字找分类」就不确定了）。")
+        }
         .alert("重命名分类", isPresented: Binding(
             get: { renameTarget != nil },
             set: { if !$0 { renameTarget = nil } }
@@ -1804,8 +1374,15 @@ struct CategoryManagerScreen: View {
             CategoryBadge(name: category.name)
             Text(category.name)
             Spacer()
-            Text(category.kind == .income ? "收入" : "")
-                .font(YZTypography.meta).foregroundStyle(.secondary)
+            // 每行一个显式「编辑」：滑动操作藏起来就等于没做
+            Button {
+                renameTarget = category
+                renameText = category.name
+            } label: {
+                Text("编辑").font(YZTypography.meta)
+            }
+            .buttonStyle(.borderless)
+            .foregroundStyle(Color.accentColor)
         }
         .frame(minHeight: 44)
         .swipeActions(edge: .leading) {

@@ -479,10 +479,41 @@ final class AppModel {
         }
     }
     /// 自主授权矩阵（AutonomyPolicy 的冻结默认表，逐能力可解释）。
+    /// 自主授权的用户选择（覆盖冻结默认）。`autonomyRevision` 用来让 @Observable 感知内部写入。
+    let autonomy = AutonomySettings()
+    private(set) var autonomyRevision = 0
+
+    @MainActor
+    func setAutonomy(_ level: AutonomyLevel, for capability: Capability) {
+        autonomy.set(level, for: capability)
+        autonomyRevision += 1
+    }
+
+    @MainActor
+    func resetAutonomy() {
+        autonomy.resetToFrozenDefaults()
+        autonomyRevision += 1
+        notice("自主授权已恢复默认档位")
+    }
+
+    @MainActor
+    func createCategory(name: String, kind: CategoryKind) async {
+        guard let store else { return }
+        do {
+            let record = try await store.createCategory(name: name, kind: kind)
+            notice("已新增分类「\(record.name)」")
+            await refresh()
+        } catch {
+            notice("新建分类失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    /// 自主授权摘要（读**用户设置**，不再是写死的冻结默认）。
     var autonomySummary: [(String, String)] {
         let policy = AutonomyPolicy()
+        let settings = AutonomySettings(defaults: .standard, frozenDefaults: policy)
         func label(_ capability: Capability) -> String {
-            switch policy.level(for: capability) {
+            switch settings.level(for: capability) {
             case .observe: return "仅观察"
             case .explain: return "仅解释"
             case .suggest: return "建议"
