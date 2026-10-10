@@ -23,6 +23,8 @@ targets:
           - YuzhangData
           - YuzhangProduct
           - YuzhangShared
+    entitlements:
+      path: YuzhangApp/YuzhangApp.entitlements
     info:
       path: YuzhangApp/Info.plist
       properties:
