@@ -2,6 +2,7 @@ import Foundation
 import CoreSpotlight
 import UniformTypeIdentifiers
 import YuzhangDomain
+import YuzhangShared
 
 // Spotlight 索引：让交易出现在系统搜索里，点一下直接回到账本。
 // 这是"系统级惊喜"——用户不必打开 App 也能找到某笔账，而 App 无需为此增加任何按钮。
@@ -72,12 +73,9 @@ enum SpotlightIndex {
         return UUID(uuidString: raw).map(TransactionID.init)
     }
 
+    /// 统一走 Shared 的 MoneyText（Spotlight 里显示的钱也必须和 App 里一模一样）。
     static func formatYuan(_ minorUnits: Int64) -> String {
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .decimal
-        formatter.minimumFractionDigits = minorUnits % 100 == 0 ? 0 : 2
-        formatter.maximumFractionDigits = 2
-        return "¥" + (formatter.string(from: NSNumber(value: Double(minorUnits) / 100)) ?? "0")
+        MoneyText.format(minor: minorUnits)
     }
 
     static func dateText(_ date: Date) -> String {

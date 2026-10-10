@@ -11,18 +11,24 @@ final class AppServices: @unchecked Sendable {
     static let shared = AppServices()
     private init() {}
 
-    private(set) lazy var pipeline: RecordPipeline = {
+    /// 组合根：**不用 `try!`**。
+    /// 账本打不开是真实会发生的（数据库版本比 App 新、文件损坏、磁盘满），
+    /// 而这是 Siri 的入口——`try!` 会让"问一句还能花多少"直接崩掉，
+    /// 用户只会看到「快捷指令没反应」。改成返回 nil，由各入口给出人话说明。
+    private(set) lazy var pipeline: RecordPipeline? = {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        // 构造失败属于致命环境问题（磁盘不可写），App 组合根选择 fatalError 语义由调用方兜底
-        let store = try! LedgerStore(path: docs.appending(path: "yuzhang.sqlite").path)
+        guard let store = try? LedgerStore(path: docs.appending(path: "yuzhang.sqlite").path) else {
+            return nil
+        }
         return RecordPipeline(ledger: store, merchants: store, categories: store)
     }()
 
     /// 「还能花多少」的可播报摘要（Siri/快捷指令用）。
     /// 输入装配走 SafeToSpendInputBuilder——与首页卡片同一份实现，不复制公式。
     func safeToSpendSummary() async -> String {
-        guard let store = pipeline.ledger as? LedgerStore else {
-            return "语账还没准备好，打开 App 一下就好。"
+        guard let pipeline, let store = pipeline.ledger as? LedgerStore else {
+            // 打不开≠没记过账：说清是"打不开"，别让用户以为账丢了
+            return "暂时读不到你的账本（可能是数据库被更高版本的语账更新过）。打开 App 看一眼更清楚。"
         }
         let transactions = (try? await store.fetchTransactions()) ?? []
         let accounts = (try? await store.fetchAccounts()) ?? []
@@ -49,21 +55,21 @@ final class AppServices: @unchecked Sendable {
         }
     }
 
+    /// 金额统一走 Shared 的 MoneyText——这样 Siri 播报的数字与首页卡片**逐字一致**。
+    /// （这里原本是第三份自己写的格式化，结果 Siri 说"¥14200"、卡片写"¥14,200"。）
     private func yuanText(_ minorUnits: Int64) -> String {
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .decimal
-        formatter.maximumFractionDigits = 0
-        formatter.groupingSeparator = ","
-        return formatter.string(from: NSNumber(value: Double(minorUnits) / 100)) ?? "0"
+        MoneyText.format(minor: minorUnits)
     }
 
     /// 记录一句话并自动确认（Siri 场景无确认卡片，靠幂等键 + 学习闭环兜底）。
     func quickRecord(_ text: String) async throws -> String {
+        guard let pipeline else {
+            return "暂时读不到你的账本，打开 App 看一眼再试。"
+        }
         let draft = try await pipeline.draft(from: text)
         let tx = try await pipeline.confirm(draft, rawInput: text, source: .siri)
         let merchant = draft.extraction.merchant ?? "一笔"
-        let amount = Double(tx.amount.minorUnits) / 100
-        return String(format: "%@ ¥%.2f", merchant, amount)
+        return "\(merchant) \(MoneyText.format(minor: tx.amount.minorUnits))"
     }
 }
 

@@ -156,7 +156,7 @@ public enum BriefEngine {
         if let comparison = SpendingEngine.compareWithBaseline(
             transactions: transactions, current: current, baseline: baseline, currency: currency
         ) {
-            calculations.append("当前 \(comparison.currentDays) 天 ¥\(comparison.currentMinor / 100)，基线 \(comparison.baselineDays) 天 ¥\(comparison.baselineMinor / 100)，按日均折算差 \(String(format: "%.0f", comparison.deltaPercent))%")
+            calculations.append("当前 \(comparison.currentDays) 天 \(MoneyText.format(minor: comparison.currentMinor))，基线 \(comparison.baselineDays) 天 \(MoneyText.format(minor: comparison.baselineMinor))，按日均折算差 \(String(format: "%.0f", comparison.deltaPercent))%")
             if comparison.deltaPercent >= policy.spikeDeltaPercent
                 && comparison.deltaMinor >= policy.spikeDeltaMinor {
                 let slices = SpendingEngine.contribution(

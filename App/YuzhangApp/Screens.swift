@@ -265,7 +265,7 @@ struct LedgerScreen: View {
                             CategoryBadge(name: status.categoryName)
                             Text(status.categoryName)
                             Spacer()
-                            Text("¥\(status.spentMinor / 100) / ¥\(status.budgetMinor / 100)")
+                            Text("\(MoneyText.format(minor: status.spentMinor)) / \(MoneyText.format(minor: status.budgetMinor))")
                                 .font(.subheadline).monospacedDigit()
                                 .foregroundStyle(status.pace == .over ? .red : .primary)
                         }
@@ -314,11 +314,11 @@ struct LedgerScreen: View {
     private func budgetConclusion(_ status: CategoryBudgetStatus) -> String {
         switch status.pace {
         case .over:
-            return "已超预算 ¥\(status.overMinor / 100)（按当前节奏月末约 ¥\(status.projectedMonthEndMinor / 100)）"
+            return "已超预算 \(MoneyText.format(minor: status.overMinor))（按当前节奏月末约 \(MoneyText.format(minor: status.projectedMonthEndMinor))）"
         case .watch:
-            return "花得比计划快（月内进度 \(Int(status.monthProgressPercent))%）· 余下每天约 ¥\(status.suggestedDailyRemainingMinor / 100)"
+            return "花得比计划快（月内进度 \(Int(status.monthProgressPercent))%）· 余下每天约 \(MoneyText.format(minor: status.suggestedDailyRemainingMinor))"
         case .onTrack:
-            return "节奏正常 · 余下每天约 ¥\(status.suggestedDailyRemainingMinor / 100)"
+            return "节奏正常 · 余下每天约 \(MoneyText.format(minor: status.suggestedDailyRemainingMinor))"
         case .noBudget:
             return ""
         }
@@ -330,7 +330,7 @@ struct LedgerScreen: View {
         let subscriptions = model.subscriptionSummary
         if !subscriptions.isEmpty {
             let total = subscriptions.reduce(Int64(0)) { $0 + $1.monthlyMinor }
-            Section("订阅与周期（每月固定 ¥\(String(format: "%.0f", Double(total) / 100))）") {
+            Section("订阅与周期（每月固定 \(MoneyText.format(minor: total))）") {
                 ForEach(subscriptions, id: \.name) { subscription in
                     HStack(spacing: 12) {
                         Image(systemName: "repeat.circle.fill")
@@ -345,7 +345,7 @@ struct LedgerScreen: View {
                                 .font(YZTypography.meta).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Text("¥\(String(format: "%.0f", Double(subscription.monthlyMinor) / 100))/月")
+                        Text("\(MoneyText.format(minor: subscription.monthlyMinor))/月")
                             .monospacedDigit().foregroundStyle(.secondary)
                     }
                 }
@@ -507,11 +507,11 @@ struct LedgerScreen: View {
                             .background(Color.orange.gradient, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                         VStack(alignment: .leading, spacing: 1) {
                             Text(Self.dayLabel(anomaly.day)).font(.subheadline)
-                            Text("日常约 ¥\(String(format: "%.0f", Double(anomaly.baselineMinor) / 100)) · 当日 \(String(format: "%.1f", anomaly.multiple)) 倍")
+                            Text("日常约 \(MoneyText.format(minor: anomaly.baselineMinor)) · 当日 \(String(format: "%.1f", anomaly.multiple)) 倍")
                                 .font(YZTypography.meta).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Text("¥\(String(format: "%.0f", Double(anomaly.amountMinor) / 100))")
+                        Text(MoneyText.format(minor: anomaly.amountMinor))
                             .monospacedDigit().foregroundStyle(.orange)
                     }
                 }
@@ -536,7 +536,7 @@ struct LedgerScreen: View {
                             Text("\(rank.count) 笔").font(YZTypography.meta).foregroundStyle(.tertiary)
                         }
                         Spacer()
-                        Text("¥\(String(format: "%.0f", Double(rank.amountMinor) / 100))")
+                        Text(MoneyText.format(minor: rank.amountMinor))
                             .monospacedDigit()
                     }
                 }
@@ -589,7 +589,7 @@ struct LedgerScreen: View {
                 .accessibilityLabel("累计结余曲线")
                 .accessibilityValue(curve.last.map { "期末累计 \(YZMoney.format(minor: $0.cumulativeMinor))" } ?? "暂无数据")
                 if let last = curve.last {
-                    Text("期末累计 ¥\(String(format: "%.0f", Double(last.cumulativeMinor) / 100))")
+                    Text("期末累计 \(MoneyText.format(minor: last.cumulativeMinor))")
                         .font(YZTypography.meta).foregroundStyle(.secondary)
                 }
             }

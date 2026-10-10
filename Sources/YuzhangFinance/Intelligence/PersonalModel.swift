@@ -1,5 +1,6 @@
 import Foundation
 import YuzhangDomain
+import YuzhangShared
 
 // Personal Financial Model（规格 L3，docs/13 §1.04）——语账的「长期记忆」。
 // 六层模型（Sprint 52 / 92 冻结）：
@@ -344,7 +345,7 @@ public enum LearningFirewall {
         let evaluationOK = candidate.isUserStated || candidate.materialityMinor >= minMaterialityMinor
         results.append(LearningGateResult(
             gate: .evaluation, passed: evaluationOK,
-            reason: evaluationOK ? "影响足够显著" : "影响过小（< ¥\(minMaterialityMinor / 100)），不值得记入长期记忆"
+            reason: evaluationOK ? "影响足够显著" : "影响过小（< \(MoneyText.format(minor: minMaterialityMinor))），不值得记入长期记忆"
         ))
 
         let accepted = results.allSatisfy(\.passed)

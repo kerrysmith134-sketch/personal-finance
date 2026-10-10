@@ -59,13 +59,52 @@ final class SourceHygieneTests: XCTestCase {
                 let trimmed = line.trimmingCharacters(in: .whitespaces)
                 if trimmed.hasPrefix("//") { continue }
                 // 输入框需要固定两位小数（那是可编辑文本，不是展示），显式标注了 input 的放行
-                if line.contains("String(format: \"¥%") || line.contains("String(format: \"%@¥") {
+                // 精确到**格式串本身**：只有格式串里同时含货币符号与占位符才算重复实现。
+                // 早先按"整行是否含 ¥"判断会误报——同一行里的百分比格式化会被带上。
+                let moneyFormat = line.range(of: #"String\(format:\s*"[^"]*[¥￥][^"]*%"#, options: .regularExpression) != nil
+                    || line.range(of: #"String\(format:\s*"[^"]*%[^"]*[¥￥]"#, options: .regularExpression) != nil
+                // 另一种形态：插值里直接做「分 → 元」的除法（没有千分位，也不会带 ¥ 的格式规则）
+                // 「同一行既有货币符号又有 /100」= 手写分→元换算（几乎不可能误报）
+                let handRolledYuan = (line.contains("¥") || line.contains("￥"))
+                    && (line.contains("/ 100") || line.contains("/100"))
+                if moneyFormat || handRolledYuan {
                     offenders.append("\(relative):\(index + 1)  \(trimmed)")
                 }
             }
         }
         XCTAssertTrue(offenders.isEmpty,
                       "金额展示格式又出现第二处实现，请改用 YZMoney / MoneyText：\n" + offenders.joined(separator: "\n"))
+    }
+
+    /// **联网面必须被钉住**：产品承诺「数据只存本机 · 不上传」，这句话必须能被代码证明。
+    ///
+    /// 做法：源码里出现任何新的出网调用点（URLSession / dataTask / NWConnection…），
+    /// 而不在白名单里 → 测试失败。防止"顺手加个统计 SDK / 崩溃上报"把承诺悄悄破掉。
+    func testNetworkSurfaceIsPinnedToTheDeclaredCalls() throws {
+        // 白名单：文件 + 该文件允许的出网理由
+        let allowlist: [String: String] = [
+            "Sources/YuzhangAI/OpenAICompatibleProvider.swift":
+                "云端 AI（用户显式开启并自填 Key 才会调用；默认关闭）",
+            "App/YuzhangApp/YuzhangApp.swift":
+                "汇率查询（仅在记录外币金额时懒加载一次，只发货币对，不发任何账目数据）",
+        ]
+        let markers = ["URLSession", "dataTask(", "NWConnection(", "CFStreamCreatePair"]
+        var offenders: [String] = []
+        for file in swiftFiles(under: "Sources") + swiftFiles(under: "App") {
+            let relative = file.path.replacingOccurrences(of: repositoryRoot.path + "/", with: "")
+            guard allowlist[relative] == nil else { continue }
+            let text = try String(contentsOf: file, encoding: String.Encoding.utf8)
+            for (index, line) in text.components(separatedBy: .newlines).enumerated() {
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.hasPrefix("//") || trimmed.hasPrefix("///") { continue }
+                if markers.contains(where: { line.contains($0) }) {
+                    offenders.append("\(relative):\(index + 1)  \(trimmed)")
+                }
+            }
+        }
+        XCTAssertTrue(offenders.isEmpty,
+                      "出现了未申报的出网调用点。产品承诺「数据只存本机·不上传」，"
+                      + "新增联网行为必须同时更新隐私说明并加入白名单：\n" + offenders.joined(separator: "\n"))
     }
 
     /// 交易对象的每个字段都要**要么被界面用上、要么明确列入"不展示"清单**。

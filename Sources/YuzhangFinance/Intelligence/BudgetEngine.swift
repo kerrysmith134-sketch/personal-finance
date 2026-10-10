@@ -1,5 +1,6 @@
 import Foundation
 import YuzhangDomain
+import YuzhangShared
 
 // 分类预算引擎（对标 YNAB Category Templates，按语账原则实现）：
 //   - 预算只是"用户设的上限"，**实际支出永远由账本现算**（预算不是真值）
@@ -110,9 +111,9 @@ public enum BudgetEngine {
                 return IntelligenceCandidate(
                     source: "budget",
                     title: "「\(status.categoryName)」花得比计划快",
-                    detail: String(format: "已用 %.0f%%（月内进度 %.0f%%），剩余 ¥%.0f",
-                                   status.usagePercent * 100, status.monthProgressPercent,
-                                   Double(status.remainingMinor) / 100),
+                    detail: "已用 \(String(format: "%.0f", status.usagePercent * 100))%"
+                        + "（月内进度 \(String(format: "%.0f", status.monthProgressPercent))%），"
+                        + "剩余 \(MoneyText.format(minor: status.remainingMinor))",
                     priority: .p2,
                     materiality: min(1.0, status.usagePercent),
                     interventionValue: 0.6,
@@ -124,9 +125,9 @@ public enum BudgetEngine {
                 return IntelligenceCandidate(
                     source: "budget",
                     title: "「\(status.categoryName)」已超预算",
-                    detail: String(format: "超支 ¥%.0f（预算 ¥%.0f，已花 ¥%.0f）",
-                                   Double(status.overMinor) / 100, Double(status.budgetMinor) / 100,
-                                   Double(status.spentMinor) / 100),
+                    detail: "超支 \(MoneyText.format(minor: status.overMinor))"
+                        + "（预算 \(MoneyText.format(minor: status.budgetMinor))，"
+                        + "已花 \(MoneyText.format(minor: status.spentMinor))）",
                     priority: .p2,
                     materiality: 1.0,
                     interventionValue: 0.7,

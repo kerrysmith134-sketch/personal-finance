@@ -1,5 +1,6 @@
 import Foundation
 import YuzhangDomain
+import YuzhangShared
 
 // Personal Financial Model 的 14 模块分解（规格 192250）。
 // 此前只有 IncomeModelEngine + 六层聚合（2/14）。本文件补齐其余 12 个模块。
@@ -177,7 +178,7 @@ public enum PersonalModelModulesBuilder {
         // ExpenseModel
         if let profile = input.profile, let avg = profile.monthlyAverageExpenseMinor {
             labels["ExpenseModel"] = """
-            月均 ¥\(avg / 100) · Top3 占比 \(String(format: "%.0f", top3Share(input)))% · \
+            月均 \(MoneyText.format(minor: avg)) · Top3 占比 \(String(format: "%.0f", top3Share(input)))% · \
             波动 CV \(String(format: "%.2f", expenseCV(input, calendar: calendar)))
             """
         }
@@ -186,7 +187,7 @@ public enum PersonalModelModulesBuilder {
         if let sheet = input.sheet {
             let coverage = input.bufferTargetMinor.map { Double(sheet.liquidAssetsMinor) / Double($0) }
             labels["CashBufferModel"] = """
-            流动性 ¥\(sheet.liquidAssetsMinor / 100) · \
+            流动性 \(MoneyText.format(minor: sheet.liquidAssetsMinor)) · \
             覆盖 \(sheet.liquidityDays.map { "\($0) 天" } ?? "未知")\
             \(coverage.map { String(format: " · 达底线目标 %.0f%%", $0 * 100) } ?? "")
             """
@@ -222,7 +223,7 @@ public enum PersonalModelModulesBuilder {
             .filter { $0 < 0 }
             .reduce(Int64(0), +)
         if creditOutstanding > 0 {
-            labels["DebtBehaviorModel"] = "信用卡未偿 ¥\(-creditOutstanding / 100)"
+            labels["DebtBehaviorModel"] = "信用卡未偿 \(MoneyText.format(minor: -creditOutstanding))"
         }
 
         // SpendingElasticityModel
