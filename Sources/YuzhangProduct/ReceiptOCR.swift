@@ -167,10 +167,30 @@ public enum ReceiptOCR {
                                 confidence: .medium, mismatch: false)
         }
         if let subtotal {
+            let total = maxPlausibleAmount(in: lines)
+            let mismatch = total.map { $0.amount != subtotal.amount } ?? false
             return ReceiptTotal(amountMinor: subtotal.amount, line: subtotal.line, keyword: subtotal.keyword,
-                                confidence: .low, mismatch: false)
+                                confidence: .low, mismatch: mismatch)
+        }
+        // 兜底（真实小票踩到过）：整张票没有可识别的合计关键词（OCR 把"合计"读错、或版式特殊），
+        // 此时**绝不能取第一个数字**——那是一道菜的价格。消费小票的总金额一定 ≥ 任何单项，
+        // 因此取"票面最大合理金额"作为估计，并标注为最低置信度、请用户核对。
+        if let largest = maxPlausibleAmount(in: lines) {
+            return ReceiptTotal(amountMinor: largest.amount, line: largest.line, keyword: "最大金额",
+                                confidence: .low, mismatch: true)
         }
         return nil
+    }
+
+    /// 票面最大合理金额（排除日期时间与订单号/手机号）——总金额的可靠上界估计。
+    static func maxPlausibleAmount(in lines: [String]) -> (amount: Int64, line: String)? {
+        var best: (amount: Int64, line: String)?
+        for line in lines {
+            for amount in parseAmounts(line) where best == nil || amount > best!.amount {
+                best = (amount, line)
+            }
+        }
+        return best
     }
 
     /// 行内金额解析（元 → 分）：排除日期时间（2026-10-10 / 09:12）与长数字串（订单号/手机号）。

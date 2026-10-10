@@ -58,7 +58,6 @@ final class ReceiptOCRTests: XCTestCase {
     func testLikelyTotalLinePreference() {
         let lines = ["星巴克咖啡", "合计", "合计 45.00", "微信支付 45.00"]
         XCTAssertEqual(ReceiptOCR.likelyTotalLine(in: lines), "微信支付 45.00")
-        XCTAssertNil(ReceiptOCR.likelyTotalLine(in: ["星巴克", "拿铁 32.00"]))
     }
 }
 
@@ -133,8 +132,13 @@ extension ReceiptOCRTests {
         XCTAssertEqual(total?.amountMinor, 4_500, "只认合计行的 45.00")
     }
 
-    func testReturnsNilWhenNoKeywordLine() {
-        XCTAssertNil(ReceiptOCR.extractTotal(in: ["拿铁 32.00", "燕麦曲奇 18.00"]))
+    /// 没有合计关键词时**不返回 nil**（旧行为会让调用方退回"取第一个数字"，
+    /// 正是真机上把第一道菜价当总价的根因）：改为取票面最大金额并标注需核对。
+    func testNoKeywordFallsBackToLargestWithLowConfidence() {
+        let total = ReceiptOCR.extractTotal(in: ["拿铁 32.00", "燕麦曲奇 18.00"])
+        XCTAssertEqual(total?.amountMinor, 3_200, "取较大者作为总价估计")
+        XCTAssertEqual(total?.confidence, .low)
+        XCTAssertTrue(total?.mismatch == true)
     }
 
     /// 真机回归用的整张小票：应取到 45.00（此前会取错）。
@@ -144,5 +148,31 @@ extension ReceiptOCRTests {
         let total = ReceiptOCR.extractTotal(in: lines)
         XCTAssertEqual(total?.amountMinor, 4_500)
         XCTAssertFalse(total?.mismatch == true)
+    }
+}
+
+// MARK: 兜底取数（真实小票：10 道菜、OCR 没读出"合计"）
+
+extension ReceiptOCRTests {
+    /// 用户真机案例：一张有 10 道菜的票，OCR 没识别出合计行，
+    /// 之前会取**第一道菜**的单价（¥12），正确做法是取票面最大金额（总价）。
+    func testFallsBackToLargestAmountWhenNoTotalKeyword() {
+        let lines = [
+            "湘菜馆", "小炒黄牛肉 68.00", "干锅花菜 32.00", "农家小炒肉 45.00",
+            "剁椒鱼头 88.00", "清炒时蔬 22.00", "米饭 3.00", "茶位 5.00",
+            "酸辣土豆丝 18.00", "紫菜蛋花汤 16.00", "拍黄瓜 12.00",
+        ]
+        let total = ReceiptOCR.extractTotal(in: lines)
+        XCTAssertEqual(total?.amountMinor, 8_800, "应取最大项（88）作为总价估计，而不是第一道菜 12")
+        XCTAssertEqual(total?.confidence, .low)
+        XCTAssertTrue(total?.mismatch == true, "兜底结果必须标记为需核对")
+    }
+
+    /// 有合计行时不受"最大金额"干扰（合计未必是票面最大值？也要以合计为准）。
+    func testKeywordWinsOverLargestAmount() {
+        let lines = ["套餐 128.00", "合计 98.00"]
+        let total = ReceiptOCR.extractTotal(in: lines)
+        XCTAssertEqual(total?.amountMinor, 9_800, "有合计就以合计为准")
+        XCTAssertEqual(total?.keyword, "合计")
     }
 }

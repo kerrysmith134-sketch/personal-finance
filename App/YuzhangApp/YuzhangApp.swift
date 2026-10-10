@@ -243,9 +243,16 @@ final class AppModel {
 
     /// 单笔编辑（分类/备注）：金额不可改（改金额 = 删除重记，保不变量）。
     @MainActor
+    /// 只改分类/备注（不动金额与时间）：走元数据更新，不冲销重记，账本更干净。
+    /// 写失败必须让用户看见——静默吞掉会导致"我明明改了啊"。（交付清单：不许 try? 吞写失败）
     func updateTransactionMetadata(_ tx: YuzhangDomain.Transaction, categoryID: CategoryID?, note: String?) async {
         guard let store else { return }
-        try? await store.updateTransactionMetadata(tx.id, categoryID: categoryID, note: note)
+        do {
+            try await store.updateTransactionMetadata(tx.id, categoryID: categoryID, note: note)
+        } catch {
+            session.fail("保存失败：\(error.localizedDescription)")
+            return
+        }
         detailTransaction = nil
         await refresh()
     }
@@ -689,7 +696,10 @@ final class AppModel {
             receiptScanNote = "没找到明确的合计算行，金额来自文本解析，请核对"
         }
         session.showDraft(draft)
-        pendingDrafts.append((draft, ocr.text))
+        receiptRawText = ocr.text
+        if !pendingDrafts.contains(where: { $0.draft == draft }) {   // 防重复：同一张票只入队一次
+            pendingDrafts.append(PendingDraft(draft: draft, raw: ocr.text))
+        }
         // 极端情况：连金额都没有 → 明确告诉用户怎么办
         if draft.resolvedAmount == nil {
             session.fail("这张小票没解析出金额。可以说一句「小票 128」补上，或换更清楚的照片。")
@@ -1212,7 +1222,7 @@ final class AppModel {
         do {
             let draft = try await api.draft(from: text)
             session.showDraft(draft)
-            pendingDrafts.append((draft, text))
+            pendingDrafts.append(PendingDraft(draft: draft, raw: text))
         } catch {
             session.fail(String(describing: error))
         }
@@ -1220,31 +1230,88 @@ final class AppModel {
 
     var pendingDraftCount: Int { pendingDrafts.count }
 
+    /// 待确认队列里某一笔（编辑器用）。
+    func pendingDraft(_ id: UUID) -> PendingDraft? {
+        pendingDrafts.first { $0.id == id }
+    }
+
+    /// 修改队列里某一笔（金额/分类/账户/日期/备注）——不确认就不进账本。
+    @MainActor
+    func updatePendingDraft(_ id: UUID, amountMinor: Int64?, categoryID: CategoryID?, accountID: AccountID?) {
+        guard let index = pendingDrafts.firstIndex(where: { $0.id == id }) else { return }
+        var draft = pendingDrafts[index].draft
+        if let amountMinor, amountMinor > 0 {
+            draft.resolvedAmount = Money(unchecked: amountMinor, currency: draft.resolvedAmount?.currency ?? .cny)
+        }
+        if let categoryID { draft.resolvedCategoryID = categoryID }
+        if let accountID { draft.resolvedAccountID = accountID }
+        pendingDrafts[index].draft = draft
+    }
+
+    /// 丢弃队列里某一笔。
+    @MainActor
+    func discardDraft(_ id: UUID) {
+        pendingDrafts.removeAll { $0.id == id }
+        if pendingDrafts.isEmpty {
+            session.reset()
+            receiptRawText = nil
+        }
+    }
+
+    /// 确认队列里某一笔（其余保留）。
+    @MainActor
+    func confirmPendingDraft(_ id: UUID) async {
+        guard let api, let entry = pendingDrafts.first(where: { $0.id == id }) else { return }
+        do {
+            _ = try await api.confirm(entry.draft, rawInput: entry.raw, source: .text)
+            pendingDrafts.removeAll { $0.id == id }
+            if pendingDrafts.isEmpty {
+                session.markRecorded()
+                receiptRawText = nil
+            }
+            await refresh()
+        } catch {
+            session.fail("确认失败：\(error)")
+        }
+    }
+
     /// 批量确认（PRD §9.2：连续多笔语音输入堆叠，可批量确认）。
     /// 批量确认。稳定性：逐笔收集失败原因，绝不「吞掉失败还报成功」——
     /// 未写进账本的草稿保留在队列里，用户可以重试。
     @MainActor
     func confirmAll() async {
         guard let api else { return }
-        var failed: [(TransactionDraft, String)] = []
+        var failed: [PendingDraft] = []
         var reasons: [String] = []
-        for (draft, raw) in pendingDrafts {
+        for entry in pendingDrafts {
             do {
-                _ = try await api.confirm(draft, rawInput: raw, source: .voice)
+                _ = try await api.confirm(entry.draft, rawInput: entry.raw, source: .voice)
             } catch {
-                failed.append((draft, raw))
+                failed.append(entry)
                 reasons.append(String(describing: error))
             }
         }
         pendingDrafts = failed
         if failed.isEmpty {
             session.markRecorded()
+            receiptRawText = nil
         } else {
             session.fail("有 \(failed.count) 笔未写入：" + (reasons.first ?? ""))
         }
         await refresh()
     }
-    private var pendingDrafts: [(TransactionDraft, String)] = []
+    /// 待确认草稿（带稳定 id：TransactionDraft 本身没有 id，队列的增删需要身份）。
+    struct PendingDraft: Identifiable {
+        let id = UUID()
+        var draft: TransactionDraft
+        /// 原始输入（文本或 OCR 全文）：确认时作为幂等键与学习信号。
+        var raw: String
+    }
+    private(set) var pendingDrafts: [PendingDraft] = []
+    /// 票据识别的原文（可展开自查，识别不准时用户能立刻看到读到了什么）
+    private(set) var receiptRawText: String?
+    /// 正在编辑的草稿（点队列任一笔打开）
+    var editingDraftID: UUID?
 
     @MainActor
     func confirmDraft() async {
@@ -1497,6 +1564,14 @@ struct RootView: View {
         .sheet(isPresented: $showWeeklyReview) {
             WeeklyReviewSheet(review: model.weeklyReview())
         }
+        // 交易详情挂根层：首页/账本/全部交易任一入口点开都在此弹出并可就地编辑。
+        // （此前只挂在 LedgerScreen，从二级页点开会静默无反应）
+        .sheet(item: Binding(
+            get: { model.detailTransaction.map(TransactionBox.init) },
+            set: { if $0 == nil { model.detailTransaction = nil } }
+        )) { box in
+            TransactionDetailSheet(transaction: box.value)
+        }
         .alert("新建目标", isPresented: $showGoalCreator) {
             TextField("例如：存 3 万旅行基金", text: $goalInput)
             Button("取消", role: .cancel) {}
@@ -1553,32 +1628,29 @@ struct RootView: View {
                     }
                     .popoverTip(VoiceRecordTip())
 
+                    // 票据识别的依据 + 识别原文（可展开自查：识别不准时用户能立刻看出读到了什么）
                     if let note = model.receiptScanNote {
-                        Label(note, systemImage: "doc.text.magnifyingglass")
-                            .font(YZTypography.meta).foregroundStyle(.secondary)
-                            .padding(.horizontal, YZSpacing.large)
-                    }
-
-                    ConfirmationCardView(
-                        session: $model.session,
-                        formatter: { money in
-                            String(format: "¥%.2f", Double(money.minorUnits) / 100)
-                        },
-                        categories: model.categories,
-                        accounts: model.accounts,
-                        onConfirm: { Task { await model.confirmDraft() } },
-                        onDiscard: { model.session.reset() }
-                    )
-                    .padding(.horizontal, YZSpacing.large)
-
-                    if model.pendingDraftCount > 1 {
-                        Button("全部确认（\(model.pendingDraftCount) 笔）") {
-                            Task { await model.confirmAll() }
+                        VStack(alignment: .leading, spacing: 6) {
+                            Label(note, systemImage: "doc.text.magnifyingglass")
+                                .font(YZTypography.meta).foregroundStyle(.secondary)
+                            if let raw = model.receiptRawText, !raw.isEmpty {
+                                DisclosureGroup {
+                                    ScrollView {
+                                        Text(raw).font(YZTypography.micro).textSelection(.enabled)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                    }
+                                    .frame(maxHeight: 180)
+                                } label: {
+                                    Text("查看识别原文").font(YZTypography.meta)
+                                }
+                            }
                         }
-                        .buttonStyle(.borderedProminent)
-                        .frame(maxWidth: .infinity)
                         .padding(.horizontal, YZSpacing.large)
                     }
+
+                    // 待确认队列：**每一笔都能点开看明细**（此前只显示最后一张卡，
+                    // 出现"提示 2 笔却点不开"的问题）
+                    draftQueueSection
 
                     // 第二层：需要我注意的事（合并洞察与干预队列，最多 2 条；无事时一行说明）
                     attentionSection
@@ -2002,6 +2074,7 @@ struct RootView: View {
                 Text("最近交易").font(YZTypography.meta).foregroundStyle(.secondary)
                 // 只列有效记录（首页是概览）；被更正的记录在账本页可见并带状态标注
                 ForEach(model.transactions.filter { $0.financialStatus == .active }.suffix(8).reversed(), id: \.id) { tx in
+                    Button { model.detailTransaction = tx } label: {
                     HStack(spacing: 10) {
                         Image(systemName: Self.typeSymbol(tx.type))
                             .font(.system(size: 12, weight: .bold))
@@ -2017,8 +2090,14 @@ struct RootView: View {
                         Text(String(format: "¥%.2f", Double(tx.amount.minorUnits) / 100))
                             .monospacedDigit()
                             .foregroundStyle(tx.type == .income ? .green : .primary)
+                        Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
                     }
+                    .frame(minHeight: 44)
+                    }
+                    .buttonStyle(.plain)
                 }
+                Text("点任意一笔可改金额、分类或删除")
+                    .font(YZTypography.micro).foregroundStyle(.tertiary)
             }
         }
     }
@@ -2027,6 +2106,73 @@ struct RootView: View {
 
     /// 第二层：需要你注意的事。合并「AI 观察」与干预队列（控制塔产物），
     /// 最多 1 条洞察 + 2 条干预；无事可做时明确说出来（Negative Assurance），不留空白。
+    /// 待确认队列：逐笔可点开编辑（金额/分类/账户），可逐笔删除，也可一次全确认。
+    /// 取代此前的"只显示最后一张确认卡"——那会让多笔草稿无法查看与修改。
+    @ViewBuilder
+    private var draftQueueSection: some View {
+        if !model.pendingDrafts.isEmpty {
+            VStack(alignment: .leading, spacing: YZSpacing.small) {
+                HStack {
+                    Label("待确认 \(model.pendingDrafts.count) 笔", systemImage: "checklist")
+                        .font(YZTypography.sectionHeader)
+                        .foregroundStyle(Color.accentColor)
+                    Spacer()
+                    Button("全部确认") { Task { await model.confirmAll() } }
+                        .font(YZTypography.meta.weight(.semibold))
+                        .frame(minHeight: 44)
+                }
+                ForEach(model.pendingDrafts) { entry in
+                    Button {
+                        model.editingDraftID = entry.id
+                    } label: {
+                        HStack(spacing: 12) {
+                            CategoryBadge(name: entry.draft.extraction.category ?? Self.typeLabel(entry.draft.type))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(entry.draft.extraction.merchant ?? Self.typeLabel(entry.draft.type))
+                                    .font(YZTypography.primary)
+                                Text(Self.draftSubtitle(entry.draft))
+                                    .font(YZTypography.meta).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Text(YZMoney.format(minor: entry.draft.resolvedAmount?.minorUnits ?? 0))
+                                .font(.body.weight(.semibold)).monospacedDigit()
+                            Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
+                        }
+                        .frame(minHeight: 44)
+                        .padding(YZSpacing.large)
+                        .background(.background.secondary, in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .swipeActions(edge: .trailing) {
+                        Button(role: .destructive) { model.discardDraft(entry.id) } label: {
+                            Label("不记这笔", systemImage: "trash")
+                        }
+                    }
+                }
+                Text("点任意一笔可改金额或分类；不确认就不会进账本。")
+                    .font(YZTypography.meta).foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, YZSpacing.large)
+        }
+    }
+
+    static func typeLabel(_ type: TransactionType) -> String {
+        switch type {
+        case .expense: return "支出"
+        case .income: return "收入"
+        case .transfer: return "转账"
+        case .refund: return "退款"
+        }
+    }
+
+    static func draftSubtitle(_ draft: TransactionDraft) -> String {
+        var parts: [String] = []
+        if let date = draft.resolvedDate { parts.append(DateFormatter.short.string(from: date)) }
+        if let category = draft.extraction.category { parts.append(category) }
+        if draft.type == .transfer { parts.append("转账") }
+        return parts.isEmpty ? "待确认" : parts.joined(separator: " · ")
+    }
+
     @ViewBuilder
     private var attentionSection: some View {
         let briefItems = model.brief?.items ?? []
@@ -2535,15 +2681,6 @@ struct RootView: View {
         case .income: return .green
         case .transfer: return .blue
         case .refund: return .orange
-        }
-    }
-
-    static func typeLabel(_ type: TransactionType) -> String {
-        switch type {
-        case .expense: return "支出"
-        case .income: return "收入"
-        case .transfer: return "转账"
-        case .refund: return "退款"
         }
     }
 

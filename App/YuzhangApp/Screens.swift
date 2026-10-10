@@ -219,12 +219,6 @@ struct LedgerScreen: View {
             }
             .refreshable { await model.refresh() }
             .task { await model.loadEventsIfNeeded() }
-            .sheet(item: Binding(
-                get: { model.detailTransaction.map(TransactionBox.init) },
-                set: { if $0 == nil { model.detailTransaction = nil } }
-            )) { box in
-                TransactionDetailSheet(transaction: box.value)
-            }
             .sheet(isPresented: $showBudgetEditor) {
                 BudgetEditorSheet()
             }
@@ -1142,11 +1136,6 @@ struct TransactionDetailSheet: View {
         }
     }
 
-    /// 当前是否有实际改动（无改动则"保存"不可点）。
-    private var hasChanges: Bool {
-        amendment?.differs(from: transaction) ?? false
-    }
-
     private var amendment: TransactionAmendment? {
         let trimmed = editAmountText.replacingOccurrences(of: ",", with: "")
         guard let yuan = Double(trimmed) else { return nil }
@@ -1161,12 +1150,22 @@ struct TransactionDetailSheet: View {
         )
     }
 
-    private func save() async {
+    /// 唯一的保存动作。「保存」按钮此前有两个：底部那个改金额，右上角那个只改分类/备注——
+    /// 用户改了金额点右上角，改动被静默丢弃（这就是"历史支出无法修改"的根因）。
+    /// 现在无论从哪按，都按同一逻辑落库：动了金额/时间/类型就冲销重记，只动分类备注就原地更新。
+    private func saveEverything() async {
         guard let amendment, amendment.amountMinor > 0 else {
             model.session.fail("金额要大于 0")
             return
         }
-        await model.amendTransaction(transaction.id, to: amendment)
+        if amendment.differs(from: transaction) {
+            await model.amendTransaction(transaction.id, to: amendment)
+        } else {
+            await model.updateTransactionMetadata(
+                transaction, categoryID: categoryID,
+                note: note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : note
+            )
+        }
         dismiss()
     }
 
@@ -1204,9 +1203,11 @@ struct TransactionDetailSheet: View {
                     TextField("备注", text: $note, axis: .vertical)
                 }
                 Section {
-                    Button("保存修改") { Task { await save() } }
-                        .disabled(!hasChanges)
-                        .frame(minHeight: 44)
+                    Button { Task { await saveEverything() } } label: {
+                        Text("保存修改").frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(amendment == nil)
                 }
                 Section {
                     Button(role: .destructive) {
@@ -1254,14 +1255,9 @@ struct TransactionDetailSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") {
-                        Task { await model.updateTransactionMetadata(transaction, categoryID: categoryID, note: note.isEmpty ? nil : note) }
-                    }
+                    Button("保存") { Task { await saveEverything() } }
+                        .disabled(amendment == nil)
                 }
-            }
-            .onAppear {
-                note = transaction.note ?? ""
-                categoryID = transaction.categoryID
             }
         }
     }
@@ -1437,15 +1433,59 @@ struct CategoryManagerScreen: View {
 /// 移到子页后，账本页不再随交易数量无限变长。
 struct AllTransactionsScreen: View {
     @Environment(AppModel.self) private var model
+    @State private var query = ""
+    @State private var filter: TypeFilter = .all
+
+    /// 类型筛选：账目多起来后"只看支出"是最常见诉求。
+    enum TypeFilter: String, CaseIterable, Identifiable {
+        case all = "全部"
+        case expense = "支出"
+        case income = "收入"
+        case transfer = "转账"
+        var id: String { rawValue }
+    }
+
+    /// 搜索命中分类名或金额字符串：用户手上的线索往往只有其中之一。
+    private var matches: [YuzhangDomain.Transaction] {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        return model.transactions.filter { tx in
+            switch filter {
+            case .all: break
+            case .expense: if tx.type != .expense { return false }
+            case .income: if tx.type != .income { return false }
+            case .transfer: if tx.type != .transfer { return false }
+            }
+            guard !q.isEmpty else { return true }
+            return Self.label(for: tx, model: model).localizedCaseInsensitiveContains(q)
+                || Self.amountText(tx).contains(q)
+        }
+    }
 
     private var grouped: [(day: Date, transactions: [YuzhangDomain.Transaction])] {
         let calendar = Calendar.current
-        let buckets = Dictionary(grouping: model.transactions) { calendar.startOfDay(for: $0.occurredAt) }
+        let buckets = Dictionary(grouping: matches) { calendar.startOfDay(for: $0.occurredAt) }
         return buckets.keys.sorted(by: >).map { ($0, (buckets[$0] ?? []).sorted { $0.occurredAt > $1.occurredAt }) }
+    }
+
+    /// 支出合计（筛选后）：列表页最容易缺的"这一段一共花了多少"。
+    private var expenseTotalMinor: Int64 {
+        matches.filter { $0.type == .expense && $0.financialStatus == .active }
+            .reduce(Int64(0)) { $0 + $1.amount.minorUnits }
     }
 
     var body: some View {
         List {
+            Section {
+                HStack {
+                    Text("\(matches.count) 笔").font(.subheadline)
+                    Spacer()
+                    if expenseTotalMinor > 0 {
+                        Text("支出合计 ").font(YZTypography.meta).foregroundStyle(.secondary)
+                        + Text(YZMoney.format(minor: expenseTotalMinor)).font(.subheadline.weight(.semibold)).monospacedDigit()
+                    }
+                }
+                .frame(minHeight: 44)
+            }
             ForEach(grouped, id: \.day) { group in
                 Section(Self.dayTitle(group.day)) {
                     ForEach(group.transactions, id: \.id) { tx in
@@ -1477,14 +1517,29 @@ struct AllTransactionsScreen: View {
                             .frame(minHeight: 44)
                         }
                         .buttonStyle(.plain)
+                        // 左滑直达编辑：改错一笔不该先"点进详情再找按钮"
+                        .swipeActions(edge: .trailing) {
+                            Button { model.detailTransaction = tx } label: {
+                                Label("编辑", systemImage: "pencil")
+                            }
+                            .tint(.accentColor)
+                        }
                     }
                 }
+            }
+        }
+        .searchable(text: $query, prompt: "搜分类或金额")
+        .searchScopes($filter) {
+            ForEach(TypeFilter.allCases) { option in
+                Text(option.rawValue).tag(option)
             }
         }
         .navigationTitle("全部交易")
         .overlay {
             if model.transactions.isEmpty {
                 ContentUnavailableView("还没有账目", systemImage: "tray", description: Text("回首页说一句「咖啡 35」"))
+            } else if matches.isEmpty {
+                ContentUnavailableView.search(text: query)
             }
         }
     }
