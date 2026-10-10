@@ -263,3 +263,119 @@ extension ReceiptOCRTests {
         XCTAssertEqual(total?.amountMinor, 2_000, "优惠行不应被计入明细和")
     }
 }
+
+// MARK: 真实小票回归（用户实拍：餐厅多列表格长票，曾经把会员价 -15.3 当成总额）
+
+extension ReceiptOCRTests {
+    /// 这张票的真实 OCR 逐行结果（手机号与单号已脱敏，长度保持不变以维持同样的数字串判定）。
+    ///
+    /// 版式特征与失败原因：
+    ///  - 多列表格（菜品名 / 单价 / 数量 / 小计分处不同高度），几何行重建必然错位；
+    ///  - 「应付金额」标签与隔壁列的会员价「-15.3」恰好同高 → 被并成一行；
+    ///  - 真正的总额 217.9 字号最大，却和下一行的「操作员：…」并排。
+    /// 因此抽取必须同时依赖三个信号：关键字、**邻行**取值、以及**金额字高**强调。
+    static let columnarReceiptLines = [
+            "味人",
+            "一会员价  免辣）  女き費魚（不能  特船  1/份  数尾  小汁  18",
+            "-会员价  純烤。鲜切盐筋  （10串）  -会员价  纯烤•招牌肉筋  22  3.5  10/串  1/份  $1.1  22  35",
+            "純烤•鮮切牛肉",
+            "-会员价  （纯瘦）  3.9  10/串  -2.1  39",
+            "魷鱼（甜辣）",
+            "-会员价  7  2/4",
+            "14",
+            "冰排  2.8  0.2",
+            "-冷员价  18",
+            "豆及黃m肪  1/份",
+            "•冷员价  23",
+            "-会员价  純烤。招牌海饼  8  1/份",
+            "“会员价  蒜包鸿肉串  3.5  1/份",
+            "娃哈哈AD何  6/串  -1.",
+            "-做法；冰  6  21",
+            "枝味）  汉斯小木屋（荔  6  1/瓶  *1.8  6",
+            "-做法：冰  1/ilA  6",
+            "青岛白哩",
+            "-做法：冰  12  1/瓶",
+            "-菜品原价  12",
+            "整单备注：烧烤一半辣一半免辣  233.2",
+            "-会员价",
+            "应付金额  -15.3",
+            "操作员：13800138000  217.9",
+            "单号：112609221908030539999999  打印时间：2026/09/22 19:46:47"
+    ]
+    static let columnarReceiptHeights: [Double] = [0.0105, 0.0263, 0.0288, 0.0262, 0.0225, 0.0237, 0.0165, 0.0132, 0.0146, 0.0147, 0.0176, 0.0148, 0.0252, 0.0248, 0.0275, 0.0267, 0.0313, 0.0280, 0.0262, 0.0289, 0.0320, 0.0534, 0.0312, 0.0616, 0.0429, 0.0540]
+    static let columnarReceiptAmountHeights: [Double] = [0.0000, 0.0191, 0.0204, 0.0000, 0.0193, 0.0000, 0.0165, 0.0132, 0.0146, 0.0135, 0.0176, 0.0147, 0.0203, 0.0238, 0.0204, 0.0177, 0.0231, 0.0193, 0.0000, 0.0244, 0.0174, 0.0295, 0.0000, 0.0235, 0.0429, 0.0540]
+
+    func testColumnarReceiptGetsPaidAmount() {
+        let total = ReceiptOCR.extractTotal(
+            in: Self.columnarReceiptLines,
+            heights: Self.columnarReceiptHeights,
+            amountHeights: Self.columnarReceiptAmountHeights
+        )
+        XCTAssertEqual(total?.amountMinor, 21_790, "应付金额是 217.9，不是第一个菜价 18、也不是会员价 15.3、更不是原价 233.2")
+        XCTAssertEqual(total?.keyword, "应付")
+        XCTAssertEqual(total?.confidence, .high, "关键字与「最大字号金额」互相印证 → 高置信")
+        XCTAssertEqual(total?.mismatch, false)
+    }
+
+    /// 没有字高信息时（例如别处只拿到文本）至少不能取到负数的绝对值。
+    func testColumnarReceiptWithoutHeightsStillAvoidsDiscount() {
+        let total = ReceiptOCR.extractTotal(in: Self.columnarReceiptLines)
+        XCTAssertEqual(total?.amountMinor, 21_790, "无字高时靠「关键字 + 邻行」也应拿到 217.9")
+    }
+
+    /// 负号是优惠/折扣，不是消费额。
+    func testNegativeAmountsAreNotParseableAsAmounts() {
+        XCTAssertEqual(ReceiptOCR.parseAmounts("-15.3"), [])
+        XCTAssertEqual(ReceiptOCR.parseAmounts("优惠 -5.00"), [])
+    }
+
+    /// 日期时间整段剔除：否则 2026/09/22 会变成 2026.00 / 9.00 / 22.00 三个假金额。
+    func testDateTimeFragmentsAreNotAmounts() {
+        XCTAssertEqual(ReceiptOCR.parseAmounts("2026/09/22 19:46:47"), [])
+        XCTAssertEqual(ReceiptOCR.parseAmounts("2026-10-10 09:12"), [])
+        XCTAssertEqual(ReceiptOCR.parseAmounts("打印时间：2026/09/22 19:46:47"), [])
+    }
+
+    /// 关键字行本身没有正数时，往后看一到两行取值（总额单独排版是常态）。
+    func testKeywordLineFallsThroughToNextLine() {
+        let total = ReceiptOCR.extractTotal(in: ["应付金额", "操作员：13800138000  217.9"])
+        XCTAssertEqual(total?.amountMinor, 21_790)
+    }
+
+    /// 字高强调独立生效：整张票没有任何合计关键字时，取字号最大的金额。
+    func testEmphasizedAmountWinsWithoutKeyword() {
+        let lines = ["宫保鸡丁 38.00", "水煮牛肉 68.00", "紫菜蛋花汤 18.00", "217.90"]
+        let heights = [0.02, 0.02, 0.02, 0.06]
+        let amountHeights = [0.02, 0.02, 0.02, 0.06]
+        let em = ReceiptOCR.emphasizedAmount(in: lines, heights: amountHeights)
+        XCTAssertEqual(em?.amount, 21_790)
+        let total = ReceiptOCR.extractTotal(in: lines, heights: heights, amountHeights: amountHeights)
+        XCTAssertEqual(total?.amountMinor, 21_790)
+        XCTAssertEqual(total?.keyword, "最大字号金额")
+    }
+}
+
+// MARK: 餐厅长票版式（端到端：标签行 + 折扣 + 邻行大字号总额）
+
+extension ReceiptOCRTests {
+    private var restaurantURL: URL {
+        URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "yz_receipt_restaurant.png")
+    }
+
+    /// 复现真实失败版式：总额标签与折扣金额分行、总额单独一行且字号最大。
+    /// 期望 217.90 —— 不是第一道菜的 88、不是会员价的 15.30、也不是原价的 233.20。
+    func testRestaurantReceiptEndToEndGetsPaidAmount() async throws {
+        try XCTSkipUnless(FileManager.default.fileExists(atPath: restaurantURL.path),
+                          "缺少餐厅小票测试图（跑 scripts/make-receipt-fixture.py 生成）")
+        let data = try Data(contentsOf: restaurantURL)
+        let ocr = try await ReceiptOCR.recognize(imageData: data)
+        let total = try XCTUnwrap(
+            ReceiptOCR.extractTotal(in: ocr.lines, heights: ocr.lineHeights, amountHeights: ocr.lineAmountHeights),
+            "应抽出金额；识别原文：\n\(ocr.text)"
+        )
+        XCTAssertEqual(total.amountMinor, 21_790, "实付 217.90，实际依据行：\(total.line)")
+        XCTAssertNotEqual(total.amountMinor, 8_800)
+        XCTAssertNotEqual(total.amountMinor, 1_530)
+        XCTAssertNotEqual(total.amountMinor, 23_320)
+    }
+}

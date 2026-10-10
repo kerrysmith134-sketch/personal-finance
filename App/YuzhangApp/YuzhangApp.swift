@@ -373,28 +373,44 @@ final class AppModel {
                 UserDefaults.standard.removeObject(forKey: "yuzhang.debugAsk")
                 await ask(debugAsk)
             }
-            // QA/截图：yuzhang.debugDrafts=N 预置 N 笔待确认草稿，
-            // 用于验证「多笔待确认队列可逐笔点开编辑」——否则必须真的拍一张小票才能看到。
-            if let count = UserDefaults.standard.object(forKey: "yuzhang.debugDrafts") as? Int, count > 0 {
-                injectDebugDrafts(count)
-                // QA/截图：yuzhang.debugDraftEdit=true 直接打开第一笔的编辑器
-                if UserDefaults.standard.bool(forKey: "yuzhang.debugDraftEdit") {
-                    editingDraftID = pendingDrafts.first?.id
-                }
-                // QA/截图：yuzhang.debugConfirmDrafts=true 立刻全确认（走真实入账路径，
-                // 顺带验证确认链路本身，而不是另写一份假数据）
-                if UserDefaults.standard.bool(forKey: "yuzhang.debugConfirmDrafts") {
-                    await confirmAll()
-                }
-                // QA/截图：yuzhang.debugOpenDetail=true 打开第一笔的详情
-                // （验证从"全部交易"这类二级页也能弹出——此前只挂在 LedgerScreen 会静默无反应）
-                if UserDefaults.standard.bool(forKey: "yuzhang.debugOpenDetail") {
-                    detailTransaction = transactions.first { $0.financialStatus == .active }
-                }
-            }
+            // QA/截图钩子（仅调试构建使用；正常用户不会设置这些 key）。
+            // 每个钩子各自独立判断，**不要嵌套**——上一次就是因为插入时落进了
+            // 上一个钩子的花括号里，导致"设了开关却没反应"。
+            await runDebugHooks()
             LaunchMetrics.mark("refresh-done")
         } catch {
             bootstrapError = String(describing: error)
+        }
+    }
+
+    /// QA/截图钩子集合。集中在一处、彼此独立，避免再次出现"钩子被嵌套进另一分支"的问题。
+    @MainActor
+    private func runDebugHooks() async {
+        let defaults = UserDefaults.standard
+
+        if let count = defaults.object(forKey: "yuzhang.debugDrafts") as? Int, count > 0 {
+            injectDebugDrafts(count)
+            if defaults.bool(forKey: "yuzhang.debugDraftEdit") {
+                editingDraftID = pendingDrafts.first?.id
+            }
+            // 走真实入账路径全确认（顺带回归确认链路，而不是另写假数据）
+            if defaults.bool(forKey: "yuzhang.debugConfirmDrafts") {
+                await confirmAll()
+            }
+        }
+
+        // 直接跑完整小票流程（识别 → 抽取 → 确认队列），用于回归金额是否取对
+        if let path = defaults.string(forKey: "yuzhang.debugReceiptImage"), !path.isEmpty {
+            if let data = try? Data(contentsOf: URL(fileURLWithPath: path)) {
+                await submitReceipt(imageData: data)
+            } else {
+                notice("读不到 QA 小票图片：\(path)", isError: true)
+            }
+        }
+
+        // 打开第一笔交易详情（验证从二级页也能弹出 sheet）
+        if defaults.bool(forKey: "yuzhang.debugOpenDetail") {
+            detailTransaction = transactions.first { $0.financialStatus == .active }
         }
     }
 
@@ -737,6 +753,16 @@ final class AppModel {
         return try await api.draft(from: text)
     }
 
+    /// 商户名长得像商户吗。小票 OCR 常产出单字碎片（「紅」「冰」「枝味）」），
+    /// 这类东西当商户名毫无意义，还会带出错误的分类。
+    static func plausibleMerchant(_ name: String) -> Bool {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 2 else { return false }
+        // 至少有两个"像字"的字符（中文或字母），排除纯符号/纯数字
+        let meaningful = trimmed.filter { $0.isLetter }
+        return meaningful.count >= 2
+    }
+
     private func yuan(_ minorUnits: Int64) -> String {
         String(format: "%.2f", Double(minorUnits) / 100)
     }
@@ -747,29 +773,81 @@ final class AppModel {
     func submitReceipt(imageData: Data) async {
         isScanningReceipt = true
         receiptScanNote = nil
+        receiptValueSource = nil
+        receiptAmountCandidates = []
         defer { isScanningReceipt = false }
 
         guard let ocr = try? await ReceiptOCR.recognize(imageData: imageData), !ocr.text.isEmpty else {
             session.fail("没读到文字。可以换一张更清晰的照片，或者直接说一句「咖啡 35」。")
             return
         }
-        // 金额用「分层抽取」的结果（实付 > 合计 > 小计），而不是让解析器在文本里瞎撞：
-        // 小票常同时有原价/优惠/小计/合计，取错层级就会把原价当消费额。
-        let extracted = ReceiptOCR.extractTotal(in: ocr.lines)
-        // 文本解析负责商户/分类/日期；金额则用 OCR 抽取结果覆盖（数字以票据为准）
-        guard var draft = try? await apiDraft(from: ocr.text) else {
-            session.fail("这张小票没解析出金额。可以说一句「小票 128」补上，或换更清楚的照片。")
-            return
-        }
-        if let extracted {
-            draft.resolvedAmount = Money(unchecked: extracted.amountMinor, currency: draft.resolvedAmount?.currency ?? .cny)
-            let basis = extracted.mismatch
-                ? "识别依据：\(extracted.keyword) \(yuan(extracted.amountMinor))（与合计不一致，按实付取值，请核对）"
-                : "识别依据：\(extracted.keyword) \(yuan(extracted.amountMinor))"
-            receiptScanNote = basis
+        // 金额抽取要连**字高**一起传：真实餐厅长票是多列表格，几何行重建会把
+        // 「应付金额」标签和隔壁列的会员价并成一行（实测 -15.3 被当成总额）。
+        // 字高是绕开列对齐的独立信号——总额几乎总是票面上最大的字。
+        let extracted = ReceiptOCR.extractTotal(
+            in: ocr.lines, heights: ocr.lineHeights, amountHeights: ocr.lineAmountHeights
+        )
+        // 文本解析负责商户/分类/日期；金额由上面的抽取结果覆盖（数字以票据为准）。
+        // 注意：解析失败不该否掉已经抽到的金额——所以这里是 else 分支，而不是 guard。
+        var draft: TransactionDraft
+        if let parsed = try? await apiDraft(from: ocr.text) {
+            draft = parsed
         } else {
-            receiptScanNote = "没找到明确的合计算行，金额来自文本解析，请核对"
+            // 文本解析没成功（小票文字被 OCR 读花是常态）——仍然把抽到的金额交给用户确认，
+            // 而不是整张票丢掉。商户名可由用户在确认卡上改。
+            draft = TransactionDraft(extraction: TransactionExtraction(), type: .expense)
         }
+        // 商户名可信度护栏：小票 OCR 出来的是"菜品名碎片"，不是商户名。
+        // 实测这张烧烤票解析出商户「紅」、分类「服饰」——**错得比空着更糟**：
+        // 用户容易顺手确认，账本就被写脏了。宁可留空让用户选。
+        if let merchant = draft.extraction.merchant, !Self.plausibleMerchant(merchant) {
+            var extraction = draft.extraction
+            extraction.merchant = nil
+            extraction.category = nil
+            draft = TransactionDraft(
+                extraction: extraction,
+                resolvedAmount: draft.resolvedAmount,
+                resolvedDate: draft.resolvedDate,
+                resolvedAccountID: draft.resolvedAccountID,
+                resolvedDestinationAccountID: draft.resolvedDestinationAccountID,
+                resolvedCategoryID: nil,
+                resolvedMerchantID: nil,
+                type: draft.type
+            )
+        }
+        // LLM 判读层（可选）：确定性抽取弱时才升上去。LLM 只允许**从票面文本里挑数**，
+        // 挑出的数必须能在 OCR 原文里逐字找到，否则整条拒绝（ReceiptNumberFirewall）。
+        // 只有用户开启了云端 AI 才会走这一步；不可用/失败一律退回确定性结果（INV-18）。
+        let interpreter = ReceiptInterpreter(gateway: cloudAIEnabled ? buildCloudGateway() : nil)
+        let interpretation = await interpreter.interpret(
+            lines: ocr.lines,
+            deterministicTotalMinor: extracted?.amountMinor,
+            deterministicEvidenceLine: extracted?.line,
+            deterministicIsHighConfidence: extracted?.confidence == .high,
+            deterministicKeyword: extracted?.keyword
+        )
+        receiptScanNote = interpretation.note
+        receiptValueSource = interpretation.source == .llm ? "AI 判读" : "票面关键字"
+        if let totalMinor = interpretation.totalMinor {
+            draft.resolvedAmount = Money(unchecked: totalMinor, currency: draft.resolvedAmount?.currency ?? .cny)
+        }
+        // extraction 是 let（AI 原始抽取结果不该被就地改写）→ 重建草稿
+        if let merchant = interpretation.merchant, !merchant.isEmpty, draft.extraction.merchant == nil {
+            var extraction = draft.extraction
+            extraction.merchant = merchant
+            draft = TransactionDraft(
+                extraction: extraction,
+                resolvedAmount: draft.resolvedAmount,
+                resolvedDate: draft.resolvedDate,
+                resolvedAccountID: draft.resolvedAccountID,
+                resolvedDestinationAccountID: draft.resolvedDestinationAccountID,
+                resolvedCategoryID: draft.resolvedCategoryID,
+                resolvedMerchantID: draft.resolvedMerchantID,
+                type: draft.type
+            )
+        }
+        // 行项（票面每一笔）：让用户能核对我们读到了什么，而不是只给一个总数
+        receiptAmountCandidates = ReceiptOCR.amountCandidates(in: ocr.lines)
         session.showDraft(draft)
         receiptRawText = ocr.text
         if !pendingDrafts.contains(where: { $0.draft == draft }) {   // 防重复：同一张票只入队一次
@@ -1525,6 +1603,10 @@ final class AppModel {
     var isScanningReceipt = false
     /// 票据识别：给用户的单行说明（识别依据，例如「读到合计行：合计 128.00」）
     private(set) var receiptScanNote: String?
+    /// 金额是谁定的：票面关键字，还是 AI 判读（用户据此判断可信度）。
+    private(set) var receiptValueSource: String?
+    /// 票面候选行项（可展开核对）。
+    private(set) var receiptAmountCandidates: [ReceiptOCR.ReceiptAmountCandidate] = []
 
     /// 「如果每月少花 500」「每月多存 1000 会怎样」→（月度支出变化, 30 天）
     static func parseWhatIf(_ question: String) -> (Int64, Int)? {
@@ -1734,8 +1816,40 @@ struct RootView: View {
                     // 票据识别的依据 + 识别原文（可展开自查：识别不准时用户能立刻看出读到了什么）
                     if let note = model.receiptScanNote {
                         VStack(alignment: .leading, spacing: 6) {
-                            Label(note, systemImage: "doc.text.magnifyingglass")
-                                .font(YZTypography.meta).foregroundStyle(.secondary)
+                            HStack(spacing: 6) {
+                                Label(note, systemImage: "doc.text.magnifyingglass")
+                                    .font(YZTypography.meta).foregroundStyle(.secondary)
+                                if let source = model.receiptValueSource {
+                                    Text(source)
+                                        .font(YZTypography.micro.weight(.semibold))
+                                        .padding(.horizontal, 6).padding(.vertical, 1)
+                                        .background(Color.accentColor.opacity(0.14), in: Capsule())
+                                        .foregroundStyle(Color.accentColor)
+                                }
+                            }
+                            // 票面金额候选：金额取错时，用户能立刻看出"票面上还有哪些数"，
+                            // 从而判断我们是不是取到了那一笔。
+                            if !model.receiptAmountCandidates.isEmpty {
+                                DisclosureGroup {
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        ForEach(Array(model.receiptAmountCandidates.enumerated()), id: \.offset) { _, candidate in
+                                            HStack(alignment: .top, spacing: 8) {
+                                                Text(YZMoney.format(minor: candidate.amountMinor))
+                                                    .font(YZTypography.micro.weight(.semibold)).monospacedDigit()
+                                                Text(candidate.sourceLine)
+                                                    .font(YZTypography.micro)
+                                                    .foregroundStyle(.secondary)
+                                                    .lineLimit(1)
+                                                Spacer(minLength: 0)
+                                            }
+                                        }
+                                        Text("票面上出现过的金额（不含优惠负数）。若总额不在其中，请直接改金额。")
+                                            .font(YZTypography.micro).foregroundStyle(.tertiary)
+                                    }
+                                } label: {
+                                    Text("票面金额候选（\(model.receiptAmountCandidates.count) 个）").font(YZTypography.meta)
+                                }
+                            }
                             if let raw = model.receiptRawText, !raw.isEmpty {
                                 DisclosureGroup {
                                     ScrollView {

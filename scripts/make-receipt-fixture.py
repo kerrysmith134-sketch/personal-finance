@@ -75,3 +75,31 @@ print("已生成：")
 for name in ["yz_receipt_fixture.png", "yz_receipt_ten_dish.png", "yz_receipt_no_total.png"]:
     path = os.path.join(tmp, name)
     print(" -", path, os.path.exists(path))
+
+# MARK: 餐厅长票版式（复现真实失败：标签行与折扣列同高、总额单独一行且字号最大）
+# 账目自洽：88 + 68 + 61.90 = 217.90；原价 233.20 − 会员价 15.30 = 217.90
+huge = None
+for fp in ["/System/Library/Fonts/PingFang.ttc", "/System/Library/Fonts/Supplemental/Songti.ttc"]:
+    try:
+        huge = ImageFont.truetype(fp, 92)
+        mid = ImageFont.truetype(fp, 30)
+        break
+    except Exception:
+        continue
+if huge is None:
+    huge = mid = font
+
+restaurant = [
+    ("川味小馆（建国路店）", big),
+    ("------------------------------", font),
+    ("宫保鸡丁                    88.00", font),
+    ("水煮牛肉                    68.00", font),
+    ("干煸四季豆                  61.90", font),
+    ("菜品原价                    233.20", mid),
+    ("会员价                      -15.30", mid),
+    ("------------------------------", font),
+    ("应付金额", big),
+    ("217.90", huge),
+]
+render(os.path.join(tmp, "yz_receipt_restaurant.png"), restaurant)
+print(" -", os.path.join(tmp, "yz_receipt_restaurant.png"))
