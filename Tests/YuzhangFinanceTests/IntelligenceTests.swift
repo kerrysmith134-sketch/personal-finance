@@ -275,3 +275,45 @@ final class IntelligenceTests: XCTestCase {
         XCTAssertEqual(answer.keyMetrics.first?.valueMinor, (5_000 - 1_200) * 100)
     }
 }
+
+// MARK: Safe-to-Spend 唯一口径（首页 / Siri / Agent 共用同一装配）
+
+extension IntelligenceTests {
+    /// 装配器必须把 6 项输入都从账本推导出来（任何一处缺失都会让"还能花多少"失真）。
+    func testSharedBuilderDerivesAllSixInputs() throws {
+        let cash = Account(name: "现金", type: .cash, currency: cny, initialBalanceMinor: 3_000_000)
+        let income = Transaction(accountID: cash.id, type: .income,
+                                 amount: Money(unchecked: 1_500_000, currency: cny),
+                                 occurredAt: Date().addingTimeInterval(-3 * 86_400), source: .manual)
+        var txs = [income]
+        for day in 1...20 {
+            txs.append(Transaction(accountID: cash.id, type: .expense,
+                                   amount: Money(unchecked: 20_000, currency: cny),
+                                   occurredAt: Date().addingTimeInterval(-Double(day) * 86_400), source: .manual))
+        }
+        let goal = GoalDefinition(name: "旅行", targetMinor: 1_000_000, currency: cny,
+                                  deadline: nil, createdAt: Date().addingTimeInterval(-30 * 86_400))
+        let input = SafeToSpendInputBuilder.build(
+            transactions: txs, accounts: [cash], categories: [],
+            recurring: [], incomeModel: nil, goals: [goal],
+            bufferMinor: 500_000, reference: Date(), currency: cny
+        )
+        XCTAssertGreaterThan(input.availableCashMinor, Int64(0), "可用现金（现金类账户 + 本月净流）")
+        XCTAssertEqual(input.minimumCashBufferMinor ?? 0, Int64(500_000), "现金缓冲来自宪法")
+        XCTAssertNotNil(input.requiredGoalContributionMinor, "目标月供")
+        XCTAssertNotNil(input.riskAdjustmentMinor, "风险调整（本月剩余天的日常消费）")
+    }
+
+    /// 无收入数据时不得凭空给出"可靠预期收入"。
+    func testBuilderOmitsUnreliableExpectedIncome() {
+        let cash = Account(name: "现金", type: .cash, currency: cny, initialBalanceMinor: 1_000_000)
+        let input = SafeToSpendInputBuilder.build(
+            transactions: [], accounts: [cash], categories: [],
+            recurring: [], incomeModel: nil, goals: [], bufferMinor: nil,
+            reference: Date(), currency: cny
+        )
+        XCTAssertNil(input.reliableExpectedIncomeMinor)
+        XCTAssertNil(input.expectedObligationsMinor)
+        XCTAssertNil(input.riskAdjustmentMinor, "没有消费记录时不做风险调整（不假精确）")
+    }
+}

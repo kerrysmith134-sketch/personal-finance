@@ -488,3 +488,71 @@ public enum GoalEngine {
         )
     }
 }
+
+// MARK: - Safe-to-Spend 输入装配（唯一口径）
+
+/// 把 6 项输入从账本推导出来。**这是全项目唯一允许装配 Safe-to-Spend 输入的地方**：
+/// 首页卡片、Siri 快捷指令、Agent 工具都必须经由此处，否则口径必然分叉
+/// （规格：禁止任何模块重造 Safe-to-Spend 公式）。
+public enum SafeToSpendInputBuilder {
+    public static func build(
+        transactions: [Transaction],
+        accounts: [Account],
+        categories: [CategoryRecord],
+        recurring: [RecurringSeries],
+        incomeModel: IncomeModel?,
+        goals: [GoalDefinition],
+        bufferMinor: Int64?,
+        reference: Date,
+        currency: CurrencyCode,
+        calendar: Calendar = .current
+    ) -> SafeToSpendInput {
+        let monthStart = calendar.date(from: calendar.dateComponents([.year, .month], from: reference)) ?? reference
+        let period = DateInterval(start: monthStart, duration: reference.timeIntervalSince(monthStart))
+        let flow = CashflowEngine.cashflow(transactions: transactions, period: period, currency: currency)
+
+        let cashLike = accounts
+            .filter { $0.type == .cash || $0.type == .bank || $0.type == .eWallet }
+            .reduce(Int64(0)) { $0 + $1.initialBalanceMinor }
+        let availableCash = cashLike + flow.netMinor
+
+        // 可靠预期收入：30 天内到期且非"不规律"
+        let expectedIncome: Int64? = {
+            guard let incomeModel, incomeModel.reliability != .irregular else { return nil }
+            let days = incomeModel.nextExpectedAt.timeIntervalSince(reference) / 86_400
+            return (days >= -7 && days <= 30) ? incomeModel.medianAmountMinor : nil
+        }()
+
+        // 未来 30 天周期义务（含一个周期内的第二次扣费）
+        var obligations: Int64 = 0
+        var obligationCount = 0
+        for series in recurring where series.currency == currency {
+            let days = series.nextExpectedAt.timeIntervalSince(reference) / 86_400
+            if days <= 30 {
+                obligations += series.medianAmountMinor
+                obligationCount += 1
+                if days + Double(series.intervalDays) <= 30 { obligations += series.medianAmountMinor }
+            }
+        }
+
+        let goalMonthly = goals.compactMap {
+            GoalEngine.progress(goal: $0, transactions: transactions, reference: reference).requiredMonthlyMinor
+        }.reduce(Int64(0), +)
+
+        // 风险调整：本月剩余天的日常消费（按日均节奏）
+        let daysLeft = max(1, (calendar.range(of: .day, in: .month, for: reference)?.count ?? 30)
+            - calendar.component(.day, from: reference) + 1)
+        let observedDays = max(1.0, period.duration / 86_400)
+        let pace = Double(flow.expenseMinor) / observedDays
+        let risk: Int64? = flow.expenseMinor > 0 ? Int64((pace * Double(daysLeft)).rounded()) : nil
+
+        return SafeToSpendInput(
+            availableCashMinor: availableCash,
+            reliableExpectedIncomeMinor: expectedIncome,
+            expectedObligationsMinor: obligationCount > 0 ? obligations : nil,
+            requiredGoalContributionMinor: goalMonthly > 0 ? goalMonthly : nil,
+            minimumCashBufferMinor: bufferMinor,
+            riskAdjustmentMinor: risk
+        )
+    }
+}

@@ -611,54 +611,18 @@ final class AppModel {
         let monthStart = calendar.date(from: calendar.dateComponents([.year, .month], from: Date())) ?? Date()
         let period = DateInterval(start: monthStart, duration: Date().timeIntervalSince(monthStart))
         let flow = CashflowEngine.cashflow(transactions: transactions, period: period, currency: .cny)
-        let cashLike = accounts
-            .filter { $0.type == .cash || $0.type == .bank || $0.type == .eWallet }
-            .reduce(Int64(0)) { $0 + $1.initialBalanceMinor }
-        let availableCash = cashLike + flow.netMinor
 
-        // 预期收入（30 天内到期的可靠收入）
-        var expectedIncome: Int64? = nil
-        if let income = incomeModel, income.reliability != .irregular {
-            let days = income.nextExpectedAt.timeIntervalSince(Date()) / 86_400
-            if days >= -7 && days <= 30 { expectedIncome = income.medianAmountMinor }
-        }
-        // 未来 30 天周期义务（含一个周期内可能的第二次扣费）
-        var obligations: Int64 = 0
-        var obligationCount = 0
-        for series in recurring {
-            let days = series.nextExpectedAt.timeIntervalSince(Date()) / 86_400
-            if days <= 30 {
-                obligations += series.medianAmountMinor
-                obligationCount += 1
-                if days + Double(series.intervalDays) <= 30 {
-                    obligations += series.medianAmountMinor
-                }
-            }
-        }
-        // 目标月供
-        let goalMonthly = goalProgress.compactMap { $0.progress.requiredMonthlyMinor }.reduce(Int64(0), +)
-        // 现金缓冲（用户宪法，可空 → 估算档）
-        let bufferMinor = UserDefaults.standard.object(forKey: "yuzhang.cashBufferMinor") as? Int
-        let buffer = bufferMinor.map(Int64.init)
-        // 风险调整：本月剩余天的日常消费（按日均节奏）
-        let daysLeft = max(1, (calendar.range(of: .day, in: .month, for: Date())?.count ?? 30) - calendar.component(.day, from: Date()) + 1)
-        let pace = Double(flow.expenseMinor) / Double(max(1, period.duration / 86_400))
-        let riskAdjustment: Int64? = flow.expenseMinor > 0 ? Int64((pace * Double(daysLeft)).rounded()) : nil
-
-        var input = SafeToSpendInput(
-            availableCashMinor: availableCash,
-            reliableExpectedIncomeMinor: expectedIncome,
-            expectedObligationsMinor: obligationCount > 0 ? obligations : nil,
-            requiredGoalContributionMinor: goalMonthly > 0 ? goalMonthly : nil,
-            minimumCashBufferMinor: buffer,
-            riskAdjustmentMinor: riskAdjustment
+        // Safe-to-Spend 输入装配走共享构建器（全项目唯一口径；首页/Siri/Agent 三处共用）
+        let input = SafeToSpendInputBuilder.build(
+            transactions: transactions, accounts: accounts, categories: categories,
+            recurring: recurring, incomeModel: incomeModel, goals: goalProgress.map(\.goal),
+            bufferMinor: bufferMinor, reference: Date(), currency: .cny, calendar: calendar
         )
-        _ = input
         let estimate = SafeToSpendEngine.compute(input)
         let display: HomeState.EstimateDisplay
         switch estimate {
-        case .exact(let v): display = .exact(max(0, v))
-        case .approximate(let v): display = .approximate(max(0, v))
+        case .exact(let value): display = .exact(max(0, value))
+        case .approximate(let value): display = .approximate(max(0, value))
         case .insufficientData: display = .unavailable
         }
 
@@ -670,31 +634,6 @@ final class AppModel {
             headline: primaryHeadline,
             ledgerVersion: version
         )
-    }
-
-    /// 票据识别记账：图片 → 设备端 OCR → 解析 → 草稿（等用户确认）。
-    /// 用户只做「选一张图」，OCR/解析/容错全部在设备端完成。
-    @MainActor
-    func submitReceipt(imageData: Data) async {
-        isScanningReceipt = true
-        receiptScanNote = nil
-        defer { isScanningReceipt = false }
-
-        guard let ocr = try? await ReceiptOCR.recognize(imageData: imageData), !ocr.text.isEmpty else {
-            session.fail("没读到文字。可以换一张更清晰的照片，或者直接说一句「咖啡 35」。")
-            return
-        }
-        // 优先用「合计行」做解析输入：小票里金额最多的一行往往是它
-        let candidateInput = ReceiptOCR.likelyTotalLine(in: ocr.lines) ?? ocr.text
-        receiptScanNote = ReceiptOCR.likelyTotalLine(in: ocr.lines).map { "识别依据：\($0)" }
-        await submitRecord(candidateInput)
-        // 规则解析失败（没抽出金额）→ 对整个文本再试一次，仍失败则给出可操作提示
-        if session.draft == nil {
-            await submitRecord(ocr.text)
-        }
-        if session.draft == nil {
-            session.fail("这张小票没解析出金额。可以说一句「小票 128」补上，或换更清楚的照片。")
-        }
     }
 
     /// 自然语言建目标（复用解析器 + ActionKernel 授权链）。
