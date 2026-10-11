@@ -510,15 +510,37 @@ public enum ReceiptOCR {
     static func itemizedSum(in lines: [String]) -> (sumMinor: Int64, lineCount: Int, lastLine: String) {
         let exclude = paidKeywords + sumKeywords + subtotalKeywords
             + ["优惠", "折扣", "减免", "抹零", "折后", "找零", "账单", "单号", "订单", "电话", "会员", "桌号", "时间", "日期"]
+        func isExcluded(_ line: String) -> Bool {
+            let lower = line.lowercased()
+            return exclude.contains { lower.contains($0.lowercased()) }
+        }
         var sum: Int64 = 0
         var count = 0
         var last = ""
+        // 5. 「菜名一行、单价一行」的排版（百度对真实小票就是这样）：单看每一行都数不出商品，
+        //    于是求和退化成"票面最大单项"——实测一张 10 道菜的票被读成 ¥68（最大那道菜）。
+        //    所以要把"只有名字的行 + 紧跟其后的纯金额行"合成一笔（与行重建里对关键字行的兜底拼接同一思路）。
+        var pendingName: String?
         for line in lines {
-            let lower = line.lowercased()
-            if exclude.contains(where: { lower.contains($0.lowercased()) }) { continue }
+            if isExcluded(line) { pendingName = nil; continue }
+            let letters = line.rangeOfCharacter(from: .letters) != nil
+            let tokens = parseAmountTokens(line)
+            // 只有名字、没有金额的行 → 待配对
+            if letters, tokens.isEmpty {
+                pendingName = line
+                continue
+            }
+            if letters == false, tokens.count == 1, tokens[0] > 0, hasDecimalAmount(line),
+               let name = pendingName, name.rangeOfCharacter(from: .letters) != nil {
+                sum += tokens[0]
+                count += 1
+                last = name + "  " + line
+                pendingName = nil
+                continue
+            }
+            pendingName = nil
             // 商品行必须带文字说明（纯数字行多半是编号/数量）
-            guard line.rangeOfCharacter(from: .letters) != nil else { continue }
-            let tokens = parseAmountTokens(line)          // 含 0 与负数，能看出"一行两个数"
+            guard letters else { continue }
             guard tokens.count == 1, tokens[0] > 0 else { continue }
             guard hasDecimalAmount(line) else { continue }
             sum += tokens[0]

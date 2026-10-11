@@ -26,7 +26,7 @@ enum AppVersion {
 /// 设置页的下一层。用 value-based 导航（而不是内联 destination）：
 /// ① 目标页只写一次；② QA 能直接推入任一层（`yuzhang.debugMeRoute`），否则藏在层级里的页面截不到。
 enum MeRoute: String, Hashable, CaseIterable {
-    case profile, categories, learned, firewall, autonomy, cloudAI, airRuns, about
+    case profile, categories, learned, firewall, autonomy, cloudAI, cloudOCR, airRuns, about
 
     /// QA/截图：`yuzhang.debugMeRoute = autonomy` 启动即推入该设置子页。
     static var debugInitial: MeRoute? {
@@ -89,6 +89,7 @@ struct MeScreen: View {
                 case .firewall: LearningFirewallScreen()
                 case .autonomy: AutonomySettingsScreen()
                 case .cloudAI: CloudAISettingsScreen()
+                case .cloudOCR: CloudOCRSettingsScreen()
                 case .airRuns: AIRunsScreen()
                 case .about: AboutPrivacyScreen()
                 }
@@ -381,6 +382,14 @@ struct MeScreen: View {
                 }
                 .frame(minHeight: 44)
             }
+            NavigationLink(value: MeRoute.cloudOCR) {
+                HStack {
+                    Self.itemRow("小票识别来源", icon: "doc.text.viewfinder", tint: .teal)
+                    Spacer()
+                    Text(model.cloudOCREnabled ? "本机 + 百度" : "仅本机").foregroundStyle(.secondary)
+                }
+                .frame(minHeight: 44)
+            }
         } header: {
             Label("AI", systemImage: "sparkles")
         } footer: {
@@ -542,7 +551,7 @@ struct MeScreen: View {
                 }
                 Button("取消", role: .cancel) {}
             } message: {
-                Text("会删除：全部账目、账户、目标、重复计划、小票图片、系统搜索索引、小组件快照、安全底线与自主授权设置、云端 AI 密钥。此操作不可撤销，也没有服务端副本可恢复。（只想删某几笔，用账本页左滑删除。）")
+                Text("会删除：全部账目、账户、目标、重复计划、小票图片、系统搜索索引、小组件快照、安全底线与自主授权设置、云端 AI 密钥、百度 OCR 密钥。此操作不可撤销，也没有服务端副本可恢复。（只想删某几笔，用账本页左滑删除。）")
             }
         } header: {
             Label("危险区", systemImage: "exclamationmark.triangle")
@@ -807,6 +816,94 @@ struct ProfileScreen: View {
     }
 }
 
+// MARK: - 云端模型预设
+
+/// 一键填好「接口地址 + 模型名」。都是 OpenAI 兼容协议，所以只是两行默认值。
+/// 收录标准：用户实际拿来联调过的端点（填错了只会得到"云端不可用"，排查成本不低）。
+struct CloudProviderPreset: Identifiable {
+    let id: String
+    let title: String
+    let baseURL: String
+    let model: String
+
+    static let all: [CloudProviderPreset] = [
+        CloudProviderPreset(id: "agnes-cn", title: "Agnes 中国站",
+                            baseURL: "https://api.agnes-ai.cn/v1", model: "agnes-3.0-flash"),
+        CloudProviderPreset(id: "agnes-intl", title: "Agnes 国际站",
+                            baseURL: "https://apihub.agnes-ai.com/v1", model: "agnes-3.0-flash"),
+        CloudProviderPreset(id: "mimo", title: "小米 MiMo",
+                            baseURL: "https://api.xiaomimimo.com/v1", model: "mimo-v2.5"),
+        CloudProviderPreset(id: "deepseek", title: "DeepSeek",
+                            baseURL: "https://api.deepseek.com/v1", model: "deepseek-chat"),
+    ]
+
+    static func matching(_ baseURL: String) -> CloudProviderPreset? {
+        all.first { $0.baseURL == baseURL }
+    }
+}
+
+// MARK: - 小票识别来源（本机 / 本机 + 云端 OCR）
+
+/// 为什么单独一页并且默认关闭：开启云端 OCR 意味着**小票图片会离开设备**，
+/// 而产品默认承诺是"数据只存本机、图片不上传"。这种改变隐私边界的事必须用户自己点头，
+/// 而且要把"图片会上传到哪儿、用来干什么"写清楚，不能藏在开关文案里。
+struct CloudOCRSettingsScreen: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        List {
+            Section {
+                Toggle("开启云端小票识别（百度 OCR）", isOn: Binding(
+                    get: { model.cloudOCREnabled },
+                    set: { model.cloudOCREnabled = $0 }
+                ))
+                .frame(minHeight: 44)
+            } footer: {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("开启后：拍照识别小票时会把**这张图片**上传到百度云做文字识别，"
+                         + "然后与本机识别结果交叉核对，两边一致才给高置信。")
+                    Text("关闭时：只用本机识别，图片不出设备（默认）。")
+                    Text("账户名、你的账本数据不会因此上传。")
+                }
+            }
+
+            if model.cloudOCREnabled {
+                Section {
+                    TextField("AppID（可选，仅备注用）", text: Binding(
+                        get: { model.baiduAppID },
+                        set: { model.baiduAppID = $0 }
+                    ))
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    SecureField("API Key", text: Binding(
+                        get: { model.baiduAPIKey },
+                        set: { model.baiduAPIKey = $0 }
+                    ))
+                    SecureField("Secret Key", text: Binding(
+                        get: { model.baiduSecretKey },
+                        set: { model.baiduSecretKey = $0 }
+                    ))
+                    Button("保存并生效") { model.saveCloudOCRSettings() }
+                        .frame(minHeight: 44)
+                } header: {
+                    Text("百度 OCR 密钥")
+                } footer: {
+                    let complete = BaiduOCRText.Credentials(
+                        apiKey: model.baiduAPIKey, secretKey: model.baiduSecretKey
+                    ).isComplete
+                    Label(
+                        complete ? "已填好，下次拍小票就会走双源核对" : "还没填全密钥，开启后仍只会用本机识别",
+                        systemImage: complete ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"
+                    )
+                    .font(YZTypography.meta)
+                    .foregroundStyle(complete ? Color.secondary : Color.orange)
+                }
+            }
+        }
+        .navigationTitle("小票识别来源")
+    }
+}
+
 // MARK: - 云端 AI 设置（从折叠面板改为独立页）
 
 struct CloudAISettingsScreen: View {
@@ -829,6 +926,22 @@ struct CloudAISettingsScreen: View {
 
             if model.cloudAIEnabled {
                 Section {
+                    Menu {
+                        ForEach(CloudProviderPreset.all) { preset in
+                            Button(preset.title) {
+                                model.cloudBaseURL = preset.baseURL
+                                model.cloudModel = preset.model
+                            }
+                        }
+                    } label: {
+                        HStack {
+                            Text("常用预设")
+                            Spacer()
+                            Text(CloudProviderPreset.matching(model.cloudBaseURL)?.title ?? "自定义")
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(minHeight: 44)
+                    }
                     TextField("API 地址", text: Binding(
                         get: { model.cloudBaseURL },
                         set: { model.cloudBaseURL = $0 }

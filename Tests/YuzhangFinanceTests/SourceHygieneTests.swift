@@ -85,6 +85,9 @@ final class SourceHygieneTests: XCTestCase {
         let allowlist: [String: String] = [
             "Sources/YuzhangAI/OpenAICompatibleProvider.swift":
                 "云端 AI（用户显式开启并自填 Key 才会调用；默认关闭）",
+            "Sources/YuzhangProduct/ReceiptTextSource.swift":
+                "云端小票识别·百度 OCR（默认关闭；开启后只上传那一张小票图片，"
+                + "不发账目/账户/身份信息；隐私说明第三节已列明）",
             "App/YuzhangApp/YuzhangApp.swift":
                 "汇率查询（仅在记录外币金额时懒加载一次，只发货币对，不发任何账目数据）",
         ]

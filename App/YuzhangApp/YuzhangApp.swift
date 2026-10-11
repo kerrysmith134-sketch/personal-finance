@@ -133,6 +133,16 @@ final class AppModel {
     var cloudBaseURL: String = UserDefaults.standard.string(forKey: "yuzhang.cloudAI.baseURL") ?? "https://api.deepseek.com/v1"
     var cloudModel: String = UserDefaults.standard.string(forKey: "yuzhang.cloudAI.model") ?? "deepseek-chat"
 
+    // 云端小票识别（百度 OCR）：**默认关闭**。
+    // 它与云端 AI 是两件不同的事：开启后**小票图片本身会离开设备**，
+    // 而产品默认承诺是"数据只存本机、图片不上传"，所以必须是用户显式打开的可选项。
+    var cloudOCREnabled: Bool = UserDefaults.standard.bool(forKey: "yuzhang.cloudOCR.enabled")
+    var baiduAppID: String = UserDefaults.standard.string(forKey: "yuzhang.baidu.appID") ?? ""
+    var baiduAPIKey: String = AppModel.loadBaiduSecret(AppModel.baiduAPIKeySecret)
+    var baiduSecretKey: String = AppModel.loadBaiduSecret(AppModel.baiduSecretKeySecret)
+    nonisolated static let baiduAPIKeySecret = "yuzhang.baidu.apiKey"
+    nonisolated static let baiduSecretKeySecret = "yuzhang.baidu.secretKey"
+
 
     var session = RecordSession()
     private(set) var homeState: HomeState?
@@ -785,6 +795,55 @@ final class AppModel {
         return value
     }
 
+    /// 百度 OCR 的两个密钥：只进 Keychain，不进 UserDefaults（与云端 AI Key 同一纪律）。
+    nonisolated static func loadBaiduSecret(_ key: String) -> String {
+        secrets.read(key) ?? ""
+    }
+
+    /// 保存云端小票识别设置。密钥写 Keychain；写失败要**如实告知**，不能假装存好了。
+    @MainActor
+    func saveCloudOCRSettings() {
+        UserDefaults.standard.set(cloudOCREnabled, forKey: "yuzhang.cloudOCR.enabled")
+        UserDefaults.standard.set(
+            baiduAppID.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "yuzhang.baidu.appID"
+        )
+        var failed = false
+        for (value, key) in [(baiduAPIKey, Self.baiduAPIKeySecret), (baiduSecretKey, Self.baiduSecretKeySecret)] {
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty {
+                Self.secrets.delete(key)
+            } else if !Self.secrets.save(trimmed, for: key) {
+                failed = true
+            }
+        }
+        if failed, cloudOCREnabled {
+            notice("系统钥匙串暂不可用，百度密钥没能保存。请稍后再试一次。", isError: true)
+        }
+    }
+
+    /// 本次小票识别要用哪些来源（本机始终参与；云端仅在用户开启且密钥齐全时加入）。
+    nonisolated var receiptTextSources: [any ReceiptTextRecognizing] {
+        var sources: [any ReceiptTextRecognizing] = [OnDeviceReceiptText()]
+        // QA/截图：密钥从沙盒里的 JSON 读，避免为了验收把密钥写进 UserDefaults。
+        if let qa = Self.debugBaiduCredentials() {
+            sources.append(BaiduOCRText(credentials: qa))
+        } else if cloudOCREnabled {
+            let credentials = BaiduOCRText.Credentials(apiKey: baiduAPIKey, secretKey: baiduSecretKey)
+            if credentials.isComplete { sources.append(BaiduOCRText(credentials: credentials)) }
+        }
+        return sources
+    }
+
+    /// QA/截图专用：`yuzhang.debugBaiduCredentialsPath` 指向一个 JSON（{"apiKey":…,"secretKey":…}）。
+    nonisolated static func debugBaiduCredentials() -> BaiduOCRText.Credentials? {
+        guard let path = UserDefaults.standard.string(forKey: "yuzhang.debugBaiduCredentialsPath"),
+              !path.isEmpty,
+              let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: String],
+              let apiKey = object["apiKey"], let secretKey = object["secretKey"] else { return nil }
+        return BaiduOCRText.Credentials(apiKey: apiKey, secretKey: secretKey)
+    }
+
     /// 保存云端 AI 设置并热重建 agent（无需重启）。
     @MainActor
     func saveCloudSettings() async {
@@ -1112,8 +1171,7 @@ final class AppModel {
         String(format: "%.2f", Double(minorUnits) / 100)
     }
 
-    /// 票据识别记账：图片 → 设备端 OCR → 解析 → 草稿（等用户确认）。
-    /// 用户只做「选一张图」，OCR/解析/容错全部在设备端完成。
+    /// 票据识别记账：图片 → 识别（本机 Vision，可选叠加云端 OCR 交叉验证）→ 解析 → 草稿（等用户确认）。
     @MainActor
     func submitReceipt(imageData: Data) async {
         isScanningReceipt = true
@@ -1122,18 +1180,44 @@ final class AppModel {
         receiptAmountCandidates = []
         receiptRows = []
         receiptMerchantNote = nil
+        receiptVerificationNote = nil
         defer { isScanningReceipt = false }
 
-        guard let ocr = try? await ReceiptOCR.recognize(imageData: imageData), !ocr.text.isEmpty else {
-            session.fail("没读到文字。可以换一张更清晰的照片，或者直接说一句「咖啡 35」。")
+        // 多个来源**各自独立**识别同一张图，再交叉验证。
+        // 本机 Vision 始终参与（离线、免费、图片不出设备）；云端（百度 OCR）只在
+        // 用户显式开启后加入——它对形近字明显更准，代价是图片要上传。
+        let sources = receiptTextSources
+        var recognized: [(source: String, result: ReceiptOCR.Result)] = []
+        var failures: [String] = []
+        for source in sources {
+            do {
+                let result = try await source.recognize(imageData: imageData)
+                if result.text.isEmpty {
+                    failures.append("\(source.sourceName)：没读到文字")
+                } else {
+                    recognized.append((source.sourceName, result))
+                }
+            } catch {
+                failures.append("\(source.sourceName)：\(error.localizedDescription)")
+            }
+        }
+        // 本机识别是底线：连它都没成，就别继续了（云端来源本就不该是唯一依赖）。
+        guard let ocr = recognized.first(where: { $0.source == "本机识别" })?.result
+                ?? recognized.first?.result else {
+            session.fail(failures.first ?? "没读到文字。可以换一张更清晰的照片，或者直接说一句「咖啡 35」。")
             return
         }
-        // 金额抽取要连**字高**一起传：真实餐厅长票是多列表格，几何行重建会把
-        // 「应付金额」标签和隔壁列的会员价并成一行（实测 -15.3 被当成总额）。
-        // 字高是绕开列对齐的独立信号——总额几乎总是票面上最大的字。
-        let extracted = ReceiptOCR.extractTotal(
-            in: ocr.lines, heights: ocr.lineHeights, amountHeights: ocr.lineAmountHeights
-        )
+        // 交叉验证：两个来源一致才给高置信；不一致就如实说出来，不替用户拍板。
+        let verification = ReceiptVerification.reconcile(findings: recognized)
+        let extracted = verification.total
+        receiptVerificationNote = verification.note
+        receiptValueSource = recognized.count > 1
+            ? recognized.map(\.source).joined(separator: " + ")
+            : "票面关键字"
+        if !failures.isEmpty {
+            // 有来源失败必须说出来，否则用户会以为"两个来源都验过了"
+            receiptVerificationNote = (receiptVerificationNote ?? "") + "；" + failures.joined(separator: "；")
+        }
         // QA：把小票识别原文落盘（`yuzhang.debugDumpReceiptText`）。
         // 为什么需要：设备端的 Vision 与 macOS 测试进程的识别结果**并不一致**
         // （实测同一张照片：模拟器读出 37 行含汇总标签，macOS 测试进程只有 32 行且标签全丢），
@@ -1200,8 +1284,14 @@ final class AppModel {
             deterministicIsHighConfidence: extracted?.confidence == .high,
             deterministicKeyword: extracted?.keyword
         )
-        receiptScanNote = interpretation.note
-        receiptValueSource = interpretation.source == .llm ? "AI 判读" : "票面关键字"
+        if interpretation.source == .llm {
+            // LLM 判读是另一条独立证据链（它只能从票面数字里挑，且要过数字防火墙），
+            // 覆盖说明文字，但保留上面那句交叉验证的结论在 receiptVerificationNote 里。
+            receiptScanNote = interpretation.note
+            receiptValueSource = "AI 判读"
+        } else {
+            receiptScanNote = extracted.map { "识别依据：\($0.keyword)" } ?? receiptScanNote
+        }
         if let totalMinor = interpretation.totalMinor {
             draft.resolvedAmount = Money(unchecked: totalMinor, currency: draft.resolvedAmount?.currency ?? .cny)
         }
@@ -2366,6 +2456,10 @@ final class AppModel {
     private(set) var receiptScanNote: String?
     /// 金额是谁定的：票面关键字，还是 AI 判读（用户据此判断可信度）。
     private(set) var receiptValueSource: String?
+    /// 双源交叉验证的结论（"两个来源都识别为 ¥609" / "两个来源不一致…"）。
+    /// 为什么要单独一行：单看金额看不出来它是"一个来源给的"还是"两个独立来源都确认过的"，
+    /// 而这正是用户判断敢不敢直接确认的关键。
+    private(set) var receiptVerificationNote: String?
     /// 票面候选行项（可展开核对）。
     private(set) var receiptAmountCandidates: [ReceiptOCR.ReceiptAmountCandidate] = []
     /// 店名没读出来时的说明（诚实告知，而不是默默填个假名字）。
@@ -2681,6 +2775,14 @@ struct RootView: View {
                             if let merchantNote = model.receiptMerchantNote {
                                 Label(merchantNote, systemImage: "storefront")
                                     .font(YZTypography.meta).foregroundStyle(.secondary)
+                            }
+                            // 双源交叉验证的结论：只有本机识别 vs 本机+云端都确认过，
+                            // 决定了用户敢不敢直接点确认，所以要单独摆出来而不是混在依据里。
+                            if let verification = model.receiptVerificationNote {
+                                Label(verification, systemImage: "checkmark.seal")
+                                    .font(YZTypography.meta)
+                                    .foregroundStyle((model.receiptValueSource?.contains("+") ?? false)
+                                                     ? Color.accentColor : Color.secondary)
                             }
                             // 票面金额候选：金额取错时，用户能立刻看出"票面上还有哪些数"，
                             // 从而判断我们是不是取到了那一笔。
