@@ -65,12 +65,16 @@ public enum LedgerExporter {
         /// 商户 ID → 商户名（v2）。同分类：商户 ID 也是随机 UUID，
         /// 不带名字换机后 `transactions.merchant_id` 满足不了外键。
         public let merchantNames: [String: String]?
+        /// 导出时的账本版本（v3 新增，可选以兼容旧文件）。
+        /// 有了它，"这份备份是哪一版账本"才可回答；否则撕裂的备份连自查都无从谈起。
+        public let ledgerVersion: Int64?
 
         public init(
             schemaVersion: Int, exportedAt: Date, accounts: [Account],
             transactions: [Transaction], events: [EconomicEvent],
             categoryNames: [String: String]? = nil,
-            merchantNames: [String: String]? = nil
+            merchantNames: [String: String]? = nil,
+            ledgerVersion: Int64? = nil
         ) {
             self.schemaVersion = schemaVersion
             self.exportedAt = exportedAt
@@ -79,13 +83,15 @@ public enum LedgerExporter {
             self.events = events
             self.categoryNames = categoryNames
             self.merchantNames = merchantNames
+            self.ledgerVersion = ledgerVersion
         }
     }
 
     public static func jsonBackup(
         accounts: [Account], transactions: [Transaction], events: [EconomicEvent], exportedAt: Date,
         categoryNames: [CategoryID: String] = [:],
-        merchantNames: [MerchantID: String] = [:]
+        merchantNames: [MerchantID: String] = [:],
+        ledgerVersion: Int64? = nil
     ) throws -> Data {
         let names = categoryNames.isEmpty
             ? nil
@@ -94,14 +100,42 @@ public enum LedgerExporter {
             ? nil
             : Dictionary(uniqueKeysWithValues: merchantNames.map { ($0.key.rawValue.uuidString, $0.value) })
         let backup = Backup(
-            schemaVersion: 2, exportedAt: exportedAt, accounts: accounts,
+            schemaVersion: 3, exportedAt: exportedAt, accounts: accounts,
             transactions: transactions, events: events,
-            categoryNames: names, merchantNames: merchants
+            categoryNames: names, merchantNames: merchants, ledgerVersion: ledgerVersion
         )
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         return try encoder.encode(backup)
+    }
+
+    /// 校验一组"要写进备份"的数据是否自洽。
+    ///
+    /// 为什么需要：导出是**分几次抓取**（账户/交易/事件），中间可能有写入落库，
+    /// 于是备份里可能出现"事件指向一笔不在备份里的交易"。这种撕裂的备份文件
+    /// 恢复后余额与事实不符，而用户拿到它时毫无察觉。
+    /// 返回问题清单（空 = 可以安全写出）。
+    public static func validateBackup(
+        accounts: [Account], transactions: [Transaction], events: [EconomicEvent]
+    ) -> [String] {
+        var problems: [String] = []
+        let transactionIDs = Set(transactions.map { $0.id.rawValue.uuidString })
+        let accountIDs = Set(accounts.map { $0.id.rawValue.uuidString })
+        let eventTransactionIDs = Set(events.map { $0.transactionID.rawValue.uuidString })
+
+        for event in events where !transactionIDs.contains(event.transactionID.rawValue.uuidString) {
+            problems.append("事件 \(event.id.rawValue.uuidString.prefix(8))… 指向的交易不在备份里")
+        }
+        for transaction in transactions where !eventTransactionIDs.contains(transaction.id.rawValue.uuidString) {
+            problems.append("交易 \(transaction.id.rawValue.uuidString.prefix(8))… 没有对应的余额事件（余额无法重放）")
+        }
+        for event in events {
+            for effect in event.effects where !accountIDs.contains(effect.accountID.rawValue.uuidString) {
+                problems.append("事件 \(event.id.rawValue.uuidString.prefix(8))… 引用了不在备份里的账户")
+            }
+        }
+        return Array(Set(problems)).sorted()
     }
 
     public static func decodeBackup(_ data: Data) throws -> Backup {

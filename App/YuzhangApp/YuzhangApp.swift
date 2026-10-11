@@ -1887,14 +1887,38 @@ final class AppModel {
         guard let store else { return }
         Task { @MainActor in
             do {
-                let accounts = try await store.fetchAccounts()
-                let events = try await store.fetchEvents()
+                // 三次抓取要尽量落在**同一版账本**上：抓完比对版本，变了就重抓一次。
+                // 否则备份里会出现"事件指向不在备份里的交易"这种撕裂（恢复后余额与事实不符）。
+                var attempt = 0
+                var accounts: [Account] = []
+                var transactionRows: [YuzhangDomain.Transaction] = []
+                var events: [EconomicEvent] = []
+                var version: Int64 = 0
+                while true {
+                    attempt += 1
+                    let before = try await store.currentLedgerVersion()
+                    accounts = try await store.fetchAccounts()
+                    transactionRows = try await store.fetchTransactions()
+                    events = try await store.fetchEvents()
+                    let after = try await store.currentLedgerVersion()
+                    version = after
+                    if before == after || attempt >= 3 { break }
+                }
+                // 自洽性校验：宁可不产出文件，也不给用户一个"看起来完整、恢复后不对"的备份
+                let problems = LedgerExporter.validateBackup(
+                    accounts: accounts, transactions: transactionRows, events: events
+                )
+                guard problems.isEmpty else {
+                    notice("备份未生成：账本在导出过程中发生了变化（\(problems.first ?? "")）。请稍后重试。", isError: true)
+                    return
+                }
                 let data = try LedgerExporter.jsonBackup(
-                    accounts: accounts, transactions: transactions, events: events, exportedAt: clock.now(),
+                    accounts: accounts, transactions: transactionRows, events: events, exportedAt: clock.now(),
                     // 带上"分类 ID→名字"：换机后据此重建分类并重连引用，
                     // 否则恢复出来的账目分类会全部悬空（用户看到"分类全乱了"）
                     categoryNames: categoryNameByID,
-                    merchantNames: merchantNames
+                    merchantNames: merchantNames,
+                    ledgerVersion: version
                 )
                 exportFileURL = try ExportNaming.write(data, kind: .fullBackup, date: clock.now())
             } catch {

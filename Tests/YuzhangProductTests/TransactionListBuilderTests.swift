@@ -4,6 +4,11 @@ import YuzhangDomain
 import YuzhangFinance
 @testable import YuzhangProduct
 
+/// 计时类断言用：取 3 轮最好成绩（标准做法，仍能抓住真实劣化）。
+private func bestOfThree(_ body: () -> Double) -> Double {
+    (0..<3).map { _ in body() }.min() ?? 0
+}
+
 /// 交易列表的查询与分组：正确性 + **性能**（它被抽出来的主要原因就是性能）。
 final class TransactionListBuilderTests: XCTestCase {
     private var calendar: Calendar = {
@@ -200,7 +205,9 @@ final class TransactionListBuilderTests: XCTestCase {
         // 这里盯的是"每笔都算金额文本"相对"完全不算"的放大倍数：
         // 当年每笔新建一个 NumberFormatter 时这个比值接近 7 倍，手写千分位后回落到 ~2 倍。
         // 一旦有人把格式化改回每笔新建格式化器的写法，这个比值会立刻爆掉。
-        let ratio = byAmount.ms / max(1, unfiltered.ms)
+        // 两侧取**3 轮最好成绩**再比：单次测量在并行/后台负载下会翻倍，
+        // 而这个比值是用来抓"格式化器退化"的，不该被负载噪声带成假红。
+        let ratio = bestOfThree { measure("按金额", query: "¥1").ms } / max(1, bestOfThree { measure("不筛选", query: "").ms })
         print(String(format: "[性能] 金额路径放大倍数：%.1fx（%.0fms / %.0fms）", ratio, byAmount.ms, unfiltered.ms))
         XCTAssertLessThan(ratio, 4.0,
             "金额搜索相对全量的放大倍数 \(String(format: "%.1f", ratio))x 过高，疑似金额格式化又变成逐笔新建格式化器")

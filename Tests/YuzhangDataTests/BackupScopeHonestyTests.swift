@@ -92,7 +92,7 @@ final class BackupScopeHonestyTests: XCTestCase {
                        "没传名字就不该凭空出现分类名")
 
         let coffee = try await LedgerExporter.decodeBackup(bare)
-        XCTAssertEqual(coffee.schemaVersion, 2)
+        XCTAssertEqual(coffee.schemaVersion, 3)   // v3 起带上账本版本
         XCTAssertNil(coffee.categoryNames)
     }
 

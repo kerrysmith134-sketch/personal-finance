@@ -7,80 +7,32 @@ import YuzhangDomain
 /// 票据识别端到端：真实小票图片 → 设备端 OCR → 合计算行 → 金额解析。
 /// 用真实渲染的中文小票图片跑，而不是 mock 文本——这样 OCR 质量本身也在被测。
 final class ReceiptOCRTests: XCTestCase {
-    /// 测试用小票图片路径（由 scripts/make-receipt-fixture.py 生成，或首次运行时现生成）。
-    private var fixtureURL: URL {
-        URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "yz_receipt_fixture.png")
-    }
-
-    /// 仓库根目录（测试文件在 Tests/<Target>/ 下，往上两级）。
-    private var repositoryRoot: URL {
-        URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()   // Tests/YuzhangProductTests
-            .deletingLastPathComponent()   // Tests
-            .deletingLastPathComponent()   // 仓库根
-    }
-
-    /// 缺图就**自己生成**，生成不出来就**明确失败**。
+    /// 测试图目录：**随仓库提交**（Tests/YuzhangProductTests/Fixtures）。
     ///
-    /// 此前是 `XCTSkip`：临时目录被清理后，小票识别这条核心链路的集成测试会**静默跳过**，
-    /// 测试全绿却什么都没验证（"小票金额只识别到第一个"这类问题就是在这种状态下漏出去的）。
-    /// 静默跳过比失败更危险——失败会有人管，跳过不会。
-    private func ensureFixture() throws -> URL {
-        if FileManager.default.fileExists(atPath: fixtureURL.path) { return fixtureURL }
-        let script = repositoryRoot.appendingPathComponent("scripts/make-receipt-fixture.py")
-        guard FileManager.default.fileExists(atPath: script.path) else {
-            throw XCTSkip("生成脚本不存在：\(script.path)")
+    /// 为什么不再用系统临时目录 + 现生成：
+    ///   ① 临时目录被清理后，这些用例会静默跳过（核心能力"全绿但没验证"）；
+    ///   ② 在测试里调脚本生成，多个测试 bundle 并行时会互相覆盖同一批 /tmp 文件——
+    ///      实测出现过测试进程被 SIGTRAP 打断（间歇性红）。
+    /// 现在：图在仓库里，测试只读文件；缺了就是**明确失败**（不是跳过），
+    /// 重新生成用 `TMPDIR=$(pwd)/Tests/YuzhangProductTests/Fixtures python3 scripts/make-receipt-fixture.py`。
+    private static let fixturesDirectory: URL = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent()
+        .appendingPathComponent("Fixtures", isDirectory: true)
+
+    private func fixtureURL(named name: String) throws -> URL {
+        let url = Self.fixturesDirectory.appendingPathComponent(name)
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            XCTFail("缺少小票测试图 \(name)（应在 Tests/YuzhangProductTests/Fixtures 里）——"
+                    + "这是核心能力的回归用例，缺图必须失败而不是跳过")
+            throw XCTSkip("已报告缺图失败")
         }
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = ["python3", script.path, fixtureURL.path]
-        try process.run()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0,
-              FileManager.default.fileExists(atPath: fixtureURL.path) else {
-            XCTFail("小票测试图生成失败（退出码 \(process.terminationStatus)）——"
-                    + "这条链路是核心能力，不能悄悄跳过；请确认 python3 与 Pillow 可用")
-            throw XCTSkip("已报告失败")
-        }
-        return fixtureURL
+        return url
     }
+
+    private var fixtureURL: URL { Self.fixturesDirectory.appendingPathComponent("yz_receipt_fixture.png") }
 
     override func setUpWithError() throws {
-        try ensureFixtures()
-    }
-
-    /// 所有测试图（主票 / 10 道菜 / 无合计关键字 / 餐厅长票）缺一就现生成。
-    /// **不许静默跳过**：小票识别是核心能力，跳过意味着"全绿但没验证"。
-    static let fixtureNames = [
-        "yz_receipt_fixture.png",
-        "yz_receipt_ten_dish.png",
-        "yz_receipt_no_total.png",
-        "yz_receipt_restaurant.png",
-    ]
-
-    func ensureFixtures() throws {
-        let tmp = URL(fileURLWithPath: NSTemporaryDirectory())
-        let missing = Self.fixtureNames.filter {
-            !FileManager.default.fileExists(atPath: tmp.appending(path: $0).path)
-        }
-        guard !missing.isEmpty else { return }
-        let script = repositoryRoot.appendingPathComponent("scripts/make-receipt-fixture.py")
-        guard FileManager.default.fileExists(atPath: script.path) else {
-            XCTFail("缺少小票测试图（\(missing.joined(separator: "、"))）且生成脚本不存在")
-            return
-        }
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = ["python3", script.path]
-        try process.run()
-        process.waitUntilExit()
-        let stillMissing = Self.fixtureNames.filter {
-            !FileManager.default.fileExists(atPath: tmp.appending(path: $0).path)
-        }
-        if process.terminationStatus != 0 || !stillMissing.isEmpty {
-            XCTFail("小票测试图生成失败（退出码 \(process.terminationStatus)，仍缺 \(stillMissing)）——"
-                    + "这条链路是核心能力，不能悄悄跳过；请确认 python3 与 Pillow 可用")
-        }
+        _ = try fixtureURL(named: "yz_receipt_fixture.png")
     }
 
     func testRecognizesChineseReceiptAndExtractsTotal() async throws {
@@ -221,18 +173,14 @@ extension ReceiptOCRTests {
 // MARK: 用户真机案例回归（10 道菜的小票）
 
 extension ReceiptOCRTests {
-    private var tenDishURL: URL {
-        URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "yz_receipt_ten_dish.png")
-    }
-    private var noTotalURL: URL {
-        URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "yz_receipt_no_total.png")
-    }
+    private var tenDishURL: URL { Self.fixturesDirectory.appendingPathComponent("yz_receipt_ten_dish.png") }
+    private var noTotalURL: URL { Self.fixturesDirectory.appendingPathComponent("yz_receipt_no_total.png") }
 
     /// 用户报告：「一个小票包括我点的 10 个菜，每个菜不同的单价，现在只识别了第一个」
     /// 端到端从图片跑：10 道菜、合计行用"小字标签 + 大字号金额"（考验行合并），
     /// 结果必须是总额 260.00，而不是第一道菜的 38.00。
     func testTenDishReceiptEndToEndGetsTotal() async throws {
-        try ensureFixtures()
+        _ = try fixtureURL(named: "yz_receipt_ten_dish.png")
         let data = try Data(contentsOf: tenDishURL)
         let ocr = try await ReceiptOCR.recognize(imageData: data)
         let total = try XCTUnwrap(ReceiptOCR.extractTotal(in: ocr.lines),
@@ -242,10 +190,7 @@ extension ReceiptOCRTests {
 
     /// 整张票没有合计关键字时，也不能退化成"第一道菜"。
     func testTenDishReceiptWithoutAnyTotalKeywordEndToEndGetsTotal() async throws {
-        try ensureFixtures()
-        // 下面仍要求文件存在（缺了就是生成没成功，由 ensureFixtures 报失败）
-        try XCTSkipUnless(FileManager.default.fileExists(atPath: noTotalURL.path),
-                          "缺少无合计小票测试图（跑 scripts/make-receipt-fixture.py 生成）")
+        _ = try fixtureURL(named: "yz_receipt_no_total.png")
         let data = try Data(contentsOf: noTotalURL)
         let ocr = try await ReceiptOCR.recognize(imageData: data)
         let total = try XCTUnwrap(ReceiptOCR.extractTotal(in: ocr.lines),
@@ -450,16 +395,12 @@ extension ReceiptOCRTests {
 // MARK: 餐厅长票版式（端到端：标签行 + 折扣 + 邻行大字号总额）
 
 extension ReceiptOCRTests {
-    private var restaurantURL: URL {
-        URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "yz_receipt_restaurant.png")
-    }
+    private var restaurantURL: URL { Self.fixturesDirectory.appendingPathComponent("yz_receipt_restaurant.png") }
 
     /// 复现真实失败版式：总额标签与折扣金额分行、总额单独一行且字号最大。
     /// 期望 217.90 —— 不是第一道菜的 88、不是会员价的 15.30、也不是原价的 233.20。
     func testRestaurantReceiptEndToEndGetsPaidAmount() async throws {
-        try ensureFixtures()
-        try XCTSkipUnless(FileManager.default.fileExists(atPath: restaurantURL.path),
-                          "缺少餐厅小票测试图（跑 scripts/make-receipt-fixture.py 生成）")
+        _ = try fixtureURL(named: "yz_receipt_restaurant.png")
         let data = try Data(contentsOf: restaurantURL)
         let ocr = try await ReceiptOCR.recognize(imageData: data)
         let total = try XCTUnwrap(
