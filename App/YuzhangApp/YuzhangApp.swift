@@ -1771,7 +1771,9 @@ final class AppModel {
         guard let text = BillTextDecoder.decode(data) else { return "文件编码无法识别（需 UTF-8 或 GBK）" }
         let (rows, errors, platform) = BillImporter.parse(text: text)
         guard platform != nil, !rows.isEmpty else {
-            return errors.first.map { "导入失败：\($0.reason)" } ?? "未识别的账单格式"
+            let sample = errors.prefix(2).map { "第 \($0.line) 行 \($0.reason)" }.joined(separator: "；")
+            return errors.isEmpty ? "未识别的账单格式"
+                : "没解析出可导入的记录：\(sample)（共 \(errors.count) 行被跳过）"
         }
         do {
             let result = try await CSVImporter.confirm(rows: rows, ledger: store, merchants: store, categories: store)
@@ -1782,6 +1784,12 @@ final class AppModel {
             if result.duplicatesSkipped > 0 { parts.append("跳过重复 \(result.duplicatesSkipped) 笔") }
             if result.categoriesCreated > 0 { parts.append("新建了 \(result.categoriesCreated) 个分类（来自文件里的分类列，可在「管理分类」里整理）") }
             if !result.failed.isEmpty { parts.append("失败 \(result.failed.count) 笔") }
+            // 账单解析阶段跳过的行也要报（不计收支/交易关闭/字段异常）——
+            // 静默丢行等于"少了几笔钱，用户还不知道"
+            if !errors.isEmpty {
+                let sample = errors.prefix(2).map { $0.reason }.joined(separator: "；")
+                parts.append("跳过 \(errors.count) 行（\(sample)）")
+            }
             return parts.joined(separator: "，")
         } catch {
             return "导入失败：\(error)"

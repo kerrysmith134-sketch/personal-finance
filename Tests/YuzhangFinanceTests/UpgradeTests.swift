@@ -97,7 +97,11 @@ final class UpgradeTests: XCTestCase {
     func testAlipayParseFilters() {
         let (rows, errors, platform) = BillImporter.parse(text: alipayCSV)
         XCTAssertEqual(platform, "alipay")
-        XCTAssertTrue(errors.isEmpty)
+        // 第 25 轮改：跳过的行**必须报出来**（此前静默丢弃，用户少了几笔也不知道）。
+        // 这里两条：交易关闭 + 不计收支。
+        XCTAssertEqual(errors.count, 2, "跳过的行要连原因一起报：\(errors.map { $0.reason })")
+        XCTAssertTrue(errors.contains { $0.reason.contains("不计收支") }, "\(errors.map { $0.reason })")
+        XCTAssertTrue(errors.contains { $0.reason.contains("交易关闭") }, "\(errors.map { $0.reason })")
         XCTAssertEqual(rows.count, 2, "不计收支 + 交易关闭 必须跳过")
         XCTAssertEqual(rows.first?.amountMinor, 3_500)
         XCTAssertEqual(rows.first?.type, .expense)

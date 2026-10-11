@@ -32,8 +32,9 @@ public protocol BillFormatAdapter: Sendable {
     var platform: String { get }
     /// 探测：前 40 行内是否命中平台标识。
     func detect(_ text: String) -> Bool
-    /// 解析为标准导入行（金额恒正 + type 承载方向；跳过行在 errors 报告）。
-    func parse(_ text: String, platform: String) -> [ImportRow]
+    /// 解析为标准导入行（金额恒正 + type 承载方向）。
+    /// **跳过的行必须连原因一起返回**：静默丢行等于"少了几笔钱，用户还不知道"。
+    func parse(_ text: String, platform: String) -> (rows: [ImportRow], errors: [BillImportError])
 }
 
 public struct BillImportError: Hashable, Sendable {
@@ -46,7 +47,8 @@ public enum BillImporter {
     public static func parse(text: String) -> (rows: [ImportRow], errors: [BillImportError], platform: String?) {
         let adapters: [any BillFormatAdapter] = [AlipayBillAdapter(), WechatBillAdapter()]
         for adapter in adapters where adapter.detect(text) {
-            return (adapter.parse(text, platform: adapter.platform), [], adapter.platform)
+            let result = adapter.parse(text, platform: adapter.platform)
+            return (result.rows, result.errors, adapter.platform)
         }
         return ([], [BillImportError(line: 1, reason: "未识别的账单格式")], nil)
     }
@@ -60,9 +62,12 @@ public enum BillImporter {
         return Int64((amount * 100).rounded())
     }
 
+    /// 切分一行 CSV。**必须处理引号**：账单里的商品名/备注常含逗号
+    /// （如 `"双层堡,可乐"`），按逗号直切会把后面所有列挤错位——
+    /// 实测后果是金额列读到别的字段、该行被静默丢弃（一笔账就没了）。
+    /// 这里复用 CSV 导入器里那份引号感知的实现（同一件事只有一份实现）。
     static func splitCSVLine(_ line: String) -> [String] {
-        // 账单 CSV 无引号包裹（支付宝/微信导出格式），按逗号直切
-        line.components(separatedBy: ",")
+        CSVImporter.debugSplit(line).first ?? line.components(separatedBy: ",")
     }
 }
 
@@ -81,7 +86,7 @@ public struct AlipayBillAdapter: BillFormatAdapter {
         text.contains(marker) && text.contains(headerPrefix)
     }
 
-    public func parse(_ text: String, platform: String) -> [ImportRow] {
+    public func parse(_ text: String, platform: String) -> (rows: [ImportRow], errors: [BillImportError]) {
         parseGeneric(text: text,
                      billNumberColumn: 0,
                      timeColumn: 3,
@@ -108,7 +113,7 @@ public struct WechatBillAdapter: BillFormatAdapter {
         text.contains(marker)
     }
 
-    public func parse(_ text: String, platform: String) -> [ImportRow] {
+    public func parse(_ text: String, platform: String) -> (rows: [ImportRow], errors: [BillImportError]) {
         parseGeneric(text: text,
                      billNumberColumn: 8,
                      timeColumn: 0,
@@ -134,15 +139,18 @@ extension BillFormatAdapter {
         directionColumn: Int,
         statusColumn: Int,
         platform: String
-    ) -> [ImportRow] {
+    ) -> (rows: [ImportRow], errors: [BillImportError]) {
         var rows: [ImportRow] = []
+        var errors: [BillImportError] = []
         var sawHeader = false
+        var lineNumber = 0
         let dateFormatter = DateFormatter()
         dateFormatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
         dateFormatter.timeZone = TimeZone(identifier: "Asia/Shanghai")!
         dateFormatter.locale = Locale(identifier: "en_US_POSIX")
 
         for line in text.components(separatedBy: .newlines) {
+            lineNumber += 1
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if trimmed.isEmpty { continue }
             if !sawHeader {
@@ -151,7 +159,10 @@ extension BillFormatAdapter {
             }
             let fields = BillImporter.splitCSVLine(trimmed)
             let maxIndex = max(billNumberColumn, max(timeColumn, max(counterpartyColumn, max(itemColumn, max(amountColumn, max(directionColumn, statusColumn))))))
-            guard fields.count > maxIndex else { continue }
+            guard fields.count > maxIndex else {
+                errors.append(BillImportError(line: lineNumber, reason: "列数不足（\(fields.count) 列，至少需要 \(maxIndex + 1) 列）"))
+                continue
+            }
 
             // 状态过滤：成功交易入账；全额退款 → refund 类型入账（R4 TDD 发现被整行丢弃）
             let status = fields[statusColumn].trimmingCharacters(in: .whitespaces)
@@ -159,12 +170,24 @@ extension BillFormatAdapter {
             let direction = fields[directionColumn].trimmingCharacters(in: .whitespaces)
             let isSuccess = status.contains("成功") || status.contains("已确认")
                 || status == "已存入零钱" || status == "已存入余额" || status.contains("退款")
-            guard isSuccess else { continue }
+            guard isSuccess else {
+                errors.append(BillImportError(line: lineNumber, reason: "跳过：状态「\(status)」不是成功交易"))
+                continue
+            }
             // 方向过滤：不计收支跳过（退款行方向常为 "/"，豁免）
-            guard isRefund || direction.contains("收入") || direction.contains("支出") else { continue }
+            guard isRefund || direction.contains("收入") || direction.contains("支出") else {
+                errors.append(BillImportError(line: lineNumber, reason: "跳过：收/支为「\(direction)」（不计收支）"))
+                continue
+            }
 
-            guard let amountMinor = BillImporter.money(fields[amountColumn]) else { continue }
-            guard let occurred = dateFormatter.date(from: fields[timeColumn].trimmingCharacters(in: .whitespaces)) else { continue }
+            guard let amountMinor = BillImporter.money(fields[amountColumn]) else {
+                errors.append(BillImportError(line: lineNumber, reason: "金额无法识别：「\(fields[amountColumn])」"))
+                continue
+            }
+            guard let occurred = dateFormatter.date(from: fields[timeColumn].trimmingCharacters(in: .whitespaces)) else {
+                errors.append(BillImportError(line: lineNumber, reason: "时间无法识别：「\(fields[timeColumn])」"))
+                continue
+            }
 
             let billNumber = fields[billNumberColumn].trimmingCharacters(in: .whitespaces)
             let counterparty = fields[counterpartyColumn].trimmingCharacters(in: .whitespaces)
@@ -192,6 +215,6 @@ extension BillFormatAdapter {
                 idempotencyKey: IdempotencyKey("bill:\(platform):\(billNumber)")
             ))
         }
-        return rows
+        return (rows, errors)
     }
 }
