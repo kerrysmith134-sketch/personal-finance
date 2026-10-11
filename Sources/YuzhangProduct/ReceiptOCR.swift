@@ -713,18 +713,62 @@ public enum ReceiptOCR {
     static let summaryLabelCues = ["应收", "实收", "实付", "应付", "已付", "收款", "找零",
                                    "合计", "总计", "小计", "优惠", "服务费", "品项", "抹零", "折扣"]
 
+    /// 汇总区的强标签。**顺序即语义优先级**（"赠送优惠"里第一个能命中的是「优惠」）。
+    static let summaryStrongLabels = ["应收", "实收", "实付", "应付", "已付", "合计", "总计",
+                                      "找零", "收款", "小计", "优惠"]
+
+    /// 汇总区（票尾那一段「应收 / 优惠 / 实收 / 收款 / 找零」）在 `lines` 里的行号区间。
+    ///
+    /// 为什么不能沿用"第一个强标签 → 最后一个强标签"：票面**中部**也有强标签——
+    /// 表头里的「小计」。百度 OCR 的真实输出里（88 行）「小计」在第 22 行、汇总区在末尾，
+    /// 于是旧的区间跨了 60 多行，金额序列被二十几个菜品价污染，偏移搜索彻底失效
+    /// （实测实收一个值都没配上，最后退回"明细求和"给出 ¥407）。
+    ///
+    /// 现在从票尾往回扫：允许中间夹少量非标签行（金额单独成行、分隔线、页脚文字），
+    /// 一旦**连续超过 `maxGap` 行**都不是标签就认为已离开汇总区。
+    /// 第一个标签之前的页脚允许更长（票尾常有收款员/电话/地址好几行），
+    /// 否则「找零：」后面跟着 6 行地址就永远找不到汇总区。
+    static func summaryRegion(in lines: [String], maxGap: Int = 4, maxLength: Int = 18) -> [Int]? {
+        func isLabel(_ line: String) -> Bool {
+            summaryStrongLabels.contains { line.contains($0) }
+        }
+        var collected: [Int] = []
+        var gap = 0
+        var sawLabel = false
+        var index = lines.count - 1
+        while index >= 0 {
+            if isLabel(lines[index]) {
+                sawLabel = true
+                gap = 0
+                collected.append(index)
+            } else {
+                gap += 1
+                if sawLabel, gap > maxGap { break }
+                guard collected.count < maxLength else { break }
+                collected.append(index)
+            }
+            index -= 1
+        }
+        guard sawLabel else { return nil }
+        // 至少要有两个强标签才成"汇总区"（只有一个「小计」的区间是表头，不是汇总区）
+        let labelCount = collected.filter { isLabel(lines[$0]) }.count
+        guard labelCount >= 2 else { return nil }
+        // 刻意**不裁剪**开头那几行：金额列可能整体领先标签列，于是第一行标签的金额
+        // 落在区间外——裁掉它就再也验不出「应收 − 优惠 = 实收」了。偏移搜索会处理这个方向。
+        return collected.reversed()
+    }
+
     static func orderedSummaryPairs(in lines: [String]) -> [Int: (amount: Int64, sourceLine: String)] {
-        let strong = ["应收", "实收", "实付", "应付", "已付", "合计", "总计", "找零", "收款", "小计", "优惠"]
-        guard let first = lines.firstIndex(where: { line in strong.contains { line.contains($0) } }),
-              let last = lines.lastIndex(where: { line in strong.contains { line.contains($0) } }),
-              first < last else { return [:] }
+        // 区间必须落在**票尾的汇总区**，不能从票面中部的「小计」开始（见 summaryRegion 的注释）
+        guard let region = summaryRegion(in: lines) else { return [:] }
+        let strong = summaryStrongLabels
 
         // 两条独立序列：标签序列（含汇总字样）与金额序列（含数字）。
         // 注意两者**可以落在同一行**（本票的标签行已与错位的金额并在一起），
         // 所以不能要求"金额行不含文字"。
         var labelSeq: [(row: Int, key: String)] = []
         var amountSeq: [(row: Int, amount: Int64, line: String)] = []
-        for index in first...last {
+        for index in region {
             let line = lines[index]
             if let key = strong.first(where: { line.contains($0) }) {
                 labelSeq.append((index, key))
@@ -737,12 +781,18 @@ public enum ReceiptOCR {
 
         // 偏移搜索：金额列整体错位一个行距时，"最近的行"必然配错，而**算术自洽**能分辨。
         // 例：应收 697 − 优惠 88 = 实收 609 自洽；若配成 应收 88 / 优惠 609 / 实收 0 则荒谬。
-        var best: (score: Int, pairs: [Int: (amount: Int64, sourceLine: String)])?
-        for shift in 0...2 where shift < labelSeq.count {
+        //
+        // 偏移方向**两个都要试**：这张真实小票的金额列在纸上比标签列**高一整行**
+        // （裁图与百度坐标都确认过：`实收：` 那一行旁边印的是 0.00），于是正确的配对是
+        // "金额领先标签一个位置"（shift = +1）；而把标签/金额并作一行的 OCR 输出则是 shift = 0。
+        // 旧范围只覆盖 0...2，遇到前者就必然全错。
+        var best: (score: Int, coverage: Int, absShift: Int, pairs: [Int: (amount: Int64, sourceLine: String)])?
+        for shift in -2...3 {
             var pairs: [Int: (amount: Int64, sourceLine: String)] = [:]
             var keyed: [String: Int64] = [:]
             for k in 0..<amountSeq.count {
                 let labelIndex = k + shift
+                guard labelIndex >= 0 else { continue }
                 guard labelIndex < labelSeq.count else { break }
                 let label = labelSeq[labelIndex]
                 let amount = amountSeq[k]
@@ -757,15 +807,28 @@ public enum ReceiptOCR {
             }
             if let paid = keyed["实收"] ?? keyed["实付"], paid <= 0 { score += 2 }
             if let due = keyed["应收"] ?? keyed["合计"], let paid = keyed["实收"], due < paid { score += 2 }
+            if let due = keyed["应收"] ?? keyed["合计"], due <= 0 { score += 2 }
             if let due = keyed["应收"] ?? keyed["合计"], let discount = keyed["优惠"], let paid = keyed["实收"] {
                 let tolerance = max(100, due / 100)
                 if abs(due - discount - paid) > tolerance { score += 2 }
             }
-            if best == nil || score < best!.score {
-                best = (score, pairs)
+            // 平手时先看"配上了几个核心字段"（配得越多越可信），再看偏移是否最小（最自然）
+            let coverage = ["应收", "实收", "实付", "应付", "已付", "合计", "总计"]
+                .filter { keyed[$0] != nil }.count
+            let candidate = (score, -coverage, abs(shift), pairs)
+            if let current = best {
+                if candidate.0 < current.score
+                    || (candidate.0 == current.score && candidate.1 < current.coverage)
+                    || (candidate.0 == current.score && candidate.1 == current.coverage && candidate.2 < current.absShift) {
+                    best = candidate
+                }
+            } else {
+                best = candidate
             }
         }
-        return best?.pairs ?? [:]
+        guard let best, best.pairs.isEmpty == false else { return [:] }
+        // 分区标题（「优惠信息」）没有金额，不该被当成实收的依据
+        return best.pairs
     }
 
     /// 诊断：顺序配对的结果快照（定位"配对为何没生效/配错"）。

@@ -106,6 +106,218 @@ final class ReceiptSummaryBlockTests: XCTestCase {
     }
 }
 
+extension ReceiptSummaryBlockTests {
+    /// 百度 OCR（高精度版 accurate_basic）对同一张照片的**逐行原文**（88 行，未改一字）。
+    /// 关键差异：它把汇总区的**标签与金额拆成两行**，而且金额排在标签之前
+    /// （`… 赠送优惠 / 697.00 / 应收： / 88.00 / 优惠： / 609.00 / 实收： / 0.00 …`）。
+    /// 旧实现把汇总区区间取成"第一个强标签→最后一个强标签"，而票面中部的表头「小计」
+    /// 在第 22 行，于是区间跨了 60 多行、金额序列被二十几个菜品价污染，
+    /// 实收一个值都没配上，最后退回"明细求和"给出 ¥407。这份数据就是那个缺陷的活证据。
+    static let baiduFurongtangLines: [String] = [
+        "芙蓉堂·中国菜",
+        "预结单",
+        "NO:",
+        "YY000102-260514-0003",
+        "厅：",
+        "二楼包间",
+        "客位：301-陆",
+        "人数：3",
+        "席数：1",
+        "服务员：",
+        "开始时间：",
+        "2026/5/14星期四上午11：19：36",
+        "结束时间：",
+        "打印人：",
+        "008-安相相",
+        "打印次数：第1次打印",
+        "品项费：",
+        "697.00",
+        "服务费：",
+        "0.00",
+        "最低消费补齐：0.00",
+        "小计",
+        "注",
+        "单价",
+        "品项",
+        "数量",
+        "单位",
+        "凉菜",
+        "58.00",
+        "58.00",
+        "捞汁河虾仁空心1.00",
+        "例",
+        "1.00",
+        "例",
+        "88.00",
+        "88.00",
+        "五香秦川牛肉",
+        "88.00",
+        "赠",
+        "大果盘",
+        "1.00",
+        "例",
+        "88.00",
+        "热菜",
+        "48.00",
+        "48.00",
+        "白灼西兰苔",
+        "1.00",
+        "例",
+        "例128.00",
+        "128.00",
+        "芦笋煎酸羊肚菌1.00",
+        "蒜糊虾球",
+        "1.00",
+        "例138.00",
+        "138.00",
+        "面点",
+        "2.00",
+        "位",
+        "5.00",
+        "10.00",
+        "米饭",
+        "酒水",
+        "139.00",
+        "汉中仙毫",
+        "1.00",
+        "壶139.00",
+        "优惠信息",
+        "88.00",
+        "赠送优惠",
+        "697.00",
+        "应收：",
+        "88.00",
+        "优惠：",
+        "609.00",
+        "实收：",
+        "0.00",
+        "收款：",
+        "-609.00",
+        "*******************",
+        "找零：",
+        "收款员",
+        "安相相",
+        "电话：",
+        "陕西省西安市长安区国家民用航天产",
+        "地址：",
+        "基地东长安街660号陕建航天新天地1",
+        "天财商龙WWW.TCSL.COM.CN",
+    ]
+
+    /// 同一张照片在**设备端 Vision** 上的逐行原文（37 行，未改一字）。
+    /// 与百度最关键的不同：这里汇总区的标签被读到了，但**标签列与金额列整体错开一行**
+    /// （`应收，/88.00`、`优惠；/609.00`、`实收：/0.00`、`收款：/-609.00`），
+    /// 且出现顺序是"标签在前、金额在后"。所以正确配对需要偏移搜索的**另一个方向**，
+    /// 也正是这个案例把双向搜索的必要性钉住了（只搜 0...2 会把实收配成 0.00）。
+    static let deviceVisionFurongtangLines: [String] = [
+        "预结单",
+        "NO：  YY000102-260514-0003",
+        "厅：  二楼包间  客位：",
+        "人数：3  席数：1",
+        "服务员：",
+        "开始时间：",
+        "結束时间：  打印人：008-支相相打印次数：第1次打印",
+        "品项姿：  697.00  最低消费补齐：0.00",
+        "服务费：  小汁",
+        "品项",
+        "涼菜  例  58.00  58.00",
+        "捞汁河虾仁空心1.00  88.00  88.00",
+        "五香秦川牛肉  1.00  例  88.00  照",
+        "1.00  例  88.00",
+        "大果盘",
+        "热菜  例  48.00  48.00",
+        "白灼西兰酥  1.00  例128.00 128.00",
+        "芦雞翔酸羊肚菌1.00  1.00例138.00 138.00",
+        "蒜耱翰S虾球",
+        "面点  5.00  10.00",
+        "2.00位",
+        "米饭",
+        "酒水  1.00  壶139.00 139.00",
+        "汉中仙藥",
+        "优惠僧應  88.00",
+        "赠送优惠",
+        "697.00",
+        "应收，  88.00",
+        "优惠；  609.00",
+        "实收：  0.00",
+        "收款：  -609.00",
+        "找零：  六火大****",
+        "*************＊）",
+        "收款员：安相相",
+        "电话：  陕西省西安市长安区国家民用航天产」",
+        "地址：  基地东长安街660号陕建航天新天地1",
+        "天财商龙 W売h粉〒CSL.COM.CN",
+    ]
+
+    /// 百度那份 88 行原文必须也取出实收 609.00。
+    func testBaiduLayoutPicksPaidAmount() {
+        let total = ReceiptOCR.extractTotal(in: Self.baiduFurongtangLines)
+        XCTAssertEqual(total?.amountMinor, 60_900, "实收 609.00；实际：\(String(describing: total))")
+        XCTAssertNotEqual(total?.amountMinor, 40_700, "¥407 是明细求和被菜品碎片污染的结果")
+        XCTAssertNotEqual(total?.amountMinor, 69_700, "应收/品项费 697 是折扣前")
+        XCTAssertNotEqual(total?.amountMinor, 8_800, "优惠 88")
+        XCTAssertNotEqual(total?.amountMinor, 0, "收款 0.00")
+        XCTAssertEqual(ReceiptOCR.merchantCandidate(in: Self.baiduFurongtangLines), "芙蓉堂·中国菜",
+                       "百度把店名读出来了，必须认出来")
+    }
+
+    /// 设备端 Vision 的 37 行原文同样要取出实收 609.00（这个案例需要"金额领先标签"方向的偏移）。
+    func testDeviceVisionLayoutPicksPaidAmount() {
+        let total = ReceiptOCR.extractTotal(in: Self.deviceVisionFurongtangLines)
+        XCTAssertEqual(total?.amountMinor, 60_900, "实收 609.00；实际：\(String(describing: total))")
+        XCTAssertNotEqual(total?.amountMinor, 0, "实收标签那一行旁边印的是 0.00（收款），不能取它")
+        XCTAssertEqual(total?.keyword, "实收")
+    }
+
+    /// 汇总区区间必须**止于票尾那一段**：票面中部的表头「小计」不能把区间拉进明细行。
+    func testSummaryRegionStopsAtTheTailSummaryBlock() {
+        let region = ReceiptOCR.summaryRegion(in: Self.baiduFurongtangLines)
+        let indices = try? XCTUnwrap(region)
+        XCTAssertNotNil(indices)
+        guard let indices else { return }
+        XCTAssertLessThan(indices.count, 22, "区间不该跨到明细行：\(indices.count) 行")
+        // 区间里不该出现菜品行
+        for index in indices {
+            XCTAssertFalse(Self.baiduFurongtangLines[index].contains("捞汁河虾仁"),
+                           "菜品行「\(Self.baiduFurongtangLines[index])」不该落在汇总区里")
+        }
+    }
+
+    /// 标签与金额在**纸上就错位一行**（裁图与百度坐标双重确认）：
+    /// `实收：` 那一行旁边印的是 0.00。正确配对是"金额领先标签一个位置"，
+    /// 偏移搜索必须覆盖这个方向，否则实收会被配成 0.00。
+    func testLabelAndAmountColumnsOffByOneRowOnPaper() {
+        // 复刻版式：金额列整体比标签列高一整行
+        let lines = [
+            "芙蓉堂·中国菜", "预结单",
+            "品项费：  697.00",
+            "优惠信息",
+            "88.00",
+            "赠送优惠",
+            "697.00",
+            "应收：",
+            "88.00",
+            "优惠：",
+            "609.00",
+            "实收：",
+            "0.00",
+            "收款：",
+            "-609.00",
+            "找零：",
+        ]
+        let total = ReceiptOCR.extractTotal(in: lines)
+        XCTAssertEqual(total?.amountMinor, 60_900, "错位版式下仍要取到实收 609.00，而不是收款行的 0.00")
+        XCTAssertEqual(total?.keyword, "实收")
+    }
+
+    /// 正常的"标签与金额同行"版式不能被这次放宽改坏。
+    func testAlignedSummaryStillWorks() {
+        let lines = ["小馆", "品项费： 697.00", "应收： 697.00", "优惠： 88.00",
+                     "实收： 609.00", "收款： 0.00", "找零： -609.00"]
+        XCTAssertEqual(ReceiptOCR.extractTotal(in: lines)?.amountMinor, 60_900)
+    }
+}
+
 // MARK: 明细求和的加固（三条判定各自可失败）
 
 extension ReceiptSummaryBlockTests {
