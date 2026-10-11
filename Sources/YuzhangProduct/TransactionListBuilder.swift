@@ -55,9 +55,15 @@ public enum TransactionListBuilder {
     }
 
     /// 金额展示（统一走 MoneyText，符号在外）。
+    ///
+    /// **带币种**：此前一律渲染成 `¥`，于是外币账目在列表里被显示成人民币
+    /// （US$100 写成 ¥100）——用户拿着这张表核对账目就会算错。
+    /// 本位币（CNY）仍然只显示 `¥`，非本位币显示三位代码前缀（与 MoneyText 同一处实现）。
     public static func amountText(_ transaction: Transaction) -> String {
         let sign = transaction.type == .income ? "+" : (transaction.type == .transfer ? "" : "−")
-        return sign + MoneyText.format(minor: transaction.amount.minorUnits)
+        return sign + MoneyText.format(
+            minor: transaction.amount.minorUnits, currencyCode: transaction.amount.currency.rawValue
+        )
     }
 
     /// 筛选 + 搜索。搜索同时命中**分类名**与**金额文本**：用户手上的线索往往只有其中之一。
@@ -110,9 +116,13 @@ public enum TransactionListBuilder {
     }
 
     /// 筛选后的支出合计（退款冲减、排除转账与被冲销的记录）。
-    public static func expenseTotal(_ transactions: [Transaction]) -> Int64 {
+    ///
+    /// **只统计本位币（CNY）**：此前把外币金额直接加进合计，
+    /// 于是 US$300 会被当成 ¥300 混进"支出合计"（本项目在净值口径上明确禁止这种相加）。
+    /// 外币账目仍然显示在列表里（带币种前缀），只是不并入这个人民币合计。
+    public static func expenseTotal(_ transactions: [Transaction], currency: CurrencyCode = .cny) -> Int64 {
         let gross = transactions
-            .filter { $0.countsTowardTotals }
+            .filter { $0.countsTowardTotals && $0.amount.currency == currency }
             .reduce(Int64(0)) { sum, transaction in
                 switch transaction.type {
                 case .expense: return sum + transaction.amount.minorUnits

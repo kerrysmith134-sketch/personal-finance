@@ -267,9 +267,14 @@ public extension LedgerAnalytics {
         let expenseByDay: [Date: Int64] = {
             var buckets: [Date: Int64] = [:]
             for t in transactions where t.countsTowardTotals {
-                guard t.type == .expense, t.amount.currency == currency,
+                // 退款要**冲减当天**的支出：此前这里只收 `.expense`，
+                // 于是趋势图上的柱子加起来比它上方的"支出合计"多出退款那一笔
+                // （同一页两个数不一致，用户一眼就能看到）。与 CashflowEngine 口径一致。
+                guard t.type == .expense || t.type == .refund,
+                      t.amount.currency == currency,
                       containsHalfOpen(t.occurredAt, period) else { continue }
-                buckets[calendar.startOfDay(for: t.occurredAt), default: 0] += t.amount.minorUnits
+                let signed = t.type == .refund ? -t.amount.minorUnits : t.amount.minorUnits
+                buckets[calendar.startOfDay(for: t.occurredAt), default: 0] += signed
             }
             return buckets
         }()
