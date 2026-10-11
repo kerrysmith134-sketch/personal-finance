@@ -176,6 +176,9 @@ final class AppModel {
     }
     private(set) var bootstrapError: String?
     private(set) var ledgerVersion: Int64 = 0
+    /// 首次数据读取是否完成。
+    /// 用途：数据还没读出来时列表不能显示成"空"——那会让用户以为账户/账目没了。
+    private(set) var didCompleteFirstRefresh = false
     /// 导出产物（文件 URL）。分享**文件**而不是字符串：字符串在分享面板里只能复制文本，
     /// 存不成 .csv，也打不开 Numbers/Excel。
     var exportFileURL: URL?
@@ -1046,6 +1049,7 @@ final class AppModel {
             transactions: transactions, merchantNames: merchantNames, categoryNames: categoryNames
         )
         learnedMappings = (try? await store.fetchLearnedMappings()) ?? []
+        didCompleteFirstRefresh = true
     }
 
     /// 30 天内的可靠预期收入（Safe-to-Spend 与时间轴共用同一口径）。

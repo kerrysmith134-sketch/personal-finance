@@ -159,6 +159,14 @@ struct MeScreen: View {
 
     private var accountsSection: some View {
         Section {
+            // 数据还没读出来时给占位：显示成"空列表"会让用户以为账户没了
+            if !model.didCompleteFirstRefresh, model.accounts.isEmpty {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("正在读取账户…").font(YZTypography.meta).foregroundStyle(.secondary)
+                }
+                .frame(minHeight: 44)
+            }
             ForEach(model.accounts, id: \.id) { account in
                 HStack(spacing: 12) {
                     Image(systemName: "creditcard.fill")
