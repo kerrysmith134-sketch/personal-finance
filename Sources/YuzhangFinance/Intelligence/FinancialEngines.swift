@@ -16,6 +16,16 @@ func containsHalfOpen(_ date: Date, _ interval: DateInterval) -> Bool {
 /// 若用 `duration = now - monthStart`，"刚刚记的那笔"就落在界外，
 /// 于是首页说"本月已支出 ¥169.10"、Ask 说"¥172.60"——同一件事两处各算一遍，
 /// 迟早对不上（本项目已经栽过两次）。这里统一为 `+ 1` 秒的右端点。
+/// 「还有几天」的统一口径：**向下取整**（floor）。
+///
+/// 为什么不能直接 `Int(delta / 86_400)`：那是**向零截断**，
+/// 于是"已过期半天"会被算成 0 → 界面上写成「今天扣费」（其实是昨天就该扣了），
+/// 而"还有 0.9 天"也是 0 → 同样写「今天」。floor 后：未来的零点几天 = 今天（保守），
+/// 过去的任何时间 = 负数（调用方的 `>= 0` 守卫自然就把它排除了）。
+public func dayGap(from reference: Date, to date: Date) -> Int {
+    Int(floor(date.timeIntervalSince(reference) / 86_400))
+}
+
 public func currentMonthToDateInterval(reference: Date, calendar: Calendar) -> DateInterval {
     let monthStart = calendar.date(from: calendar.dateComponents([.year, .month], from: reference)) ?? reference
     return DateInterval(start: monthStart, duration: max(0, reference.timeIntervalSince(monthStart)) + 1)

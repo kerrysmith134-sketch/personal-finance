@@ -57,7 +57,7 @@ public enum CashFlowTimelineEngine {
         for series in recurring where series.currency == currency {
             var due = series.nextExpectedAt
             while due <= reference.addingTimeInterval(Double(days) * 86_400) {
-                let offset = Int(due.timeIntervalSince(reference) / 86_400)
+                let offset = dayGap(from: reference, to: due)
                 if offset >= 0 {
                     obligationsByDay[offset, default: 0] += series.medianAmountMinor
                     knownObligations += series.medianAmountMinor

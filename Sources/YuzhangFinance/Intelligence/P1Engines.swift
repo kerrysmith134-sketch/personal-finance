@@ -111,7 +111,7 @@ public enum LifeEventDetector {
 
         // 收入断档：工资节奏的下次预期已过 7 天仍未到账
         if let income, income.reliability != .irregular {
-            let overdueDays = Int(reference.timeIntervalSince(income.nextExpectedAt) / 86_400)
+            let overdueDays = -dayGap(from: reference, to: income.nextExpectedAt)   // 逾期天数取正
             if overdueDays > 7 {
                 events.append(LifeEvent(
                     kind: .incomeGap, occurredAt: income.nextExpectedAt,

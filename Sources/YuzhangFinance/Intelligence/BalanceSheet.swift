@@ -191,14 +191,17 @@ public enum SavingsEngine {
             switch t.type {
             case .income: income += t.amount.minorUnits
             case .expense: expense += t.amount.minorUnits
-            case .transfer, .refund: break   // 转账中性（INV），退款已冲减支出侧
+            case .refund: expense -= t.amount.minorUnits   // 退款冲减支出（与 CashflowEngine 同口径）
+            case .transfer: break                          // 转账中性（INV）
             }
         }
-        let saved = income - expense
+        // 支出可能被退款压到负数（当月退的比花的多）——储蓄口径不许出现负支出
+        let netExpense = max(0, expense)
+        let saved = income - netExpense
         let rate: Double? = income > 0 ? Double(saved) / Double(income) * 100 : nil
         let days = max(0, Int((period.duration / 86_400).rounded()))
         return SavingsSummary(
-            incomeMinor: income, expenseMinor: expense, savedMinor: saved,
+            incomeMinor: income, expenseMinor: netExpense, savedMinor: saved,
             ratePercent: rate, observedDays: days
         )
     }

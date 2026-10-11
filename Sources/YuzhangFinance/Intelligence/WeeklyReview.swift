@@ -54,7 +54,13 @@ public enum WeeklyReviewEngine {
                 changeLines.append("支出比上周\(direction) \(money(abs(thisWeek.expenseMinor - lastWeek.expenseMinor)))（\(String(format: "%.0f", abs(deltaPercent)))%）")
             }
         }
-        if changeLines.isEmpty { changeLines.append("支出与上周基本持平") }
+        if changeLines.isEmpty {
+            // 上周**根本没有支出数据**时不能说"基本持平"——那是拿一个不存在的基线做比较。
+            // 新用户（或上周没记账）会看到这句话，属于"编出来的结论"。
+            changeLines.append(lastWeek.expenseMinor > 0
+                ? "支出与上周基本持平"
+                : "上周没有支出记录，暂时无法比较")
+        }
         sections.append(.init(title: "变化", lines: changeLines))
 
         // ③ 目标进度
@@ -75,7 +81,7 @@ public enum WeeklyReviewEngine {
         // ④ 下周预告（订阅/固定支出 7 天内到期）
         var upcoming: [String] = []
         for series in recurring {
-            let days = Int(series.nextExpectedAt.timeIntervalSince(reference) / 86_400)
+            let days = dayGap(from: reference, to: series.nextExpectedAt)
             if days >= 0 && days <= 7 {
                 upcoming.append("\(money(series.medianAmountMinor)) 的\(series.kind == .subscription ? "订阅" : "固定支出")预计 \(days == 0 ? "今天" : "\(days) 天后")扣费")
             }
@@ -83,7 +89,10 @@ public enum WeeklyReviewEngine {
         sections.append(.init(title: "下周预告", lines: upcoming.isEmpty ? ["没有已知的固定扣费"] : upcoming))
 
         let label = "\(formatter.string(from: current.start)) – \(formatter.string(from: reference))"
-        let quiet = thisWeek.expenseMinor == 0 && goals.isEmpty && recurring.isEmpty
+        // "一切正常"的含义是"这周没什么可说的"：只有收入的一周（比如发薪那周）也算有事可说，
+        // 不该被判定为无事。
+        let quiet = thisWeek.expenseMinor == 0 && thisWeek.incomeMinor == 0
+            && goals.isEmpty && recurring.isEmpty
         return WeeklyReview(weekLabel: label, sections: sections, isAllClear: quiet)
     }
 

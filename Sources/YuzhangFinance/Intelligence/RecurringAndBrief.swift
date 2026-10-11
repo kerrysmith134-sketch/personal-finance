@@ -217,7 +217,7 @@ public enum BriefEngine {
 
         // ③ 订阅/固定支出（Secondary）
         for series in recurring where series.kind == .subscription {
-            let daysToNext = Int(series.nextExpectedAt.timeIntervalSince(reference) / 86_400)
+            let daysToNext = dayGap(from: reference, to: series.nextExpectedAt)
             let formatter = DateFormatter()
             formatter.dateFormat = "M月d日"
             formatter.timeZone = timeZone

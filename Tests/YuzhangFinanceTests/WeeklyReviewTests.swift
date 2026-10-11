@@ -52,7 +52,9 @@ final class WeeklyReviewTests: XCTestCase {
         XCTAssertTrue(change!.lines[0].contains("50%"), change!.lines[0])
     }
 
-    func testQuietWeekReportsFlat() {
+    /// 两周都没有支出时，**不能说"持平"**——那是拿一个不存在的基线做比较（第 24 轮改）。
+    /// 真正"安静持平"的场景（两周都有支出且接近）见 WeeklyReviewHonestyTests。
+    func testQuietWeekDoesNotFabricateComparison() {
         let review = WeeklyReviewEngine.weekly(
             transactions: [tx(.expense, 100, daysAgo: 20)],
             goals: [], recurring: [],
@@ -60,7 +62,8 @@ final class WeeklyReviewTests: XCTestCase {
             timeZone: TimeZone(identifier: "Asia/Shanghai")!
         )
         let change = review.sections.first { $0.title == "变化" }
-        XCTAssertTrue(change!.lines[0].contains("持平"))
+        XCTAssertTrue(change!.lines[0].contains("无法比较"), change!.lines[0])
+        XCTAssertFalse(change!.lines[0].contains("持平"), "没有基线就不该说持平")
     }
 
     func testGoalLineAndUpcomingSubscription() {
