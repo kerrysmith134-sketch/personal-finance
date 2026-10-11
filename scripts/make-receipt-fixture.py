@@ -151,3 +151,55 @@ bbq = [
 ]
 render(os.path.join(tmp, "yz_receipt_bbq.png"), bbq)
 print(" -", os.path.join(tmp, "yz_receipt_bbq.png"))
+
+def _perspective_coefficients(ul, ur, lr, ll, xul, xur, xlr, xll):
+    """四点透视变换系数（PIL transform 需要 8 个系数）。
+    不依赖 numpy：手写 8×8 高斯消元（脚本要能在最小环境里跑）。"""
+    pairs = list(zip([ul, ur, lr, ll], [xul, xur, xlr, xll]))
+    A, B = [], []
+    for (x, y), (u, v) in pairs:
+        A.append([x, y, 1, 0, 0, 0, -u * x, -u * y]); B.append(u)
+        A.append([0, 0, 0, x, y, 1, -v * x, -v * y]); B.append(v)
+
+    n = 8
+    for col in range(n):
+        pivot = max(range(col, n), key=lambda r: abs(A[r][col]))
+        A[col], A[pivot] = A[pivot], A[col]
+        B[col], B[pivot] = B[pivot], B[col]
+        if abs(A[col][col]) < 1e-12:
+            raise ValueError("透视变换矩阵奇异")
+        for row in range(n):
+            if row == col:
+                continue
+            factor = A[row][col] / A[col][col]
+            for k in range(col, n):
+                A[row][k] -= factor * A[col][k]
+            B[row] -= factor * B[col]
+    return tuple(B[i] / A[i][i] for i in range(n))
+
+
+# MARK: 「手机实拍」变体：透视畸变 + 模糊 + 暗背景 + JPEG 压缩
+# 干净的渲染图好读，真机照片不好读（倾斜、手抖、光线差、压缩）。
+# 用同一张票做一份"拍歪了"的版本，逼管线在真实成像条件下也给对总额。
+try:
+    from PIL import ImageFilter
+    src = Image.open(os.path.join(tmp, "yz_receipt_bbq.png")).convert("RGB")
+    w, h = src.size
+    # 轻微梯形畸变（上窄下宽，模拟手持角度）
+    inset = int(w * 0.06)
+    warped = src.transform(
+        (w, h), Image.PERSPECTIVE,
+        _perspective_coefficients((0, 0), (w, 0), (w, h), (0, h),
+                                  (inset, 0), (w - inset, int(h * 0.02)), (w - inset // 2, h), (inset // 2, h - int(h * 0.02))),
+        resample=Image.BICUBIC,
+    )
+    warped = warped.filter(ImageFilter.GaussianBlur(0.8))
+    # 贴到暗背景（瓷砖地面）上，留出边距
+    pad = int(w * 0.14)
+    canvas = Image.new("RGB", (w + pad * 2, h + pad * 2), (52, 50, 54))
+    canvas.paste(warped, (pad, pad))
+    out = os.path.join(tmp, "yz_receipt_bbq_photo.jpg")
+    canvas.save(out, quality=62)          # 压缩到接近微信转发的画质
+    print(" -", out)
+except Exception as exc:                   # 生成失败要说出来，不能静默少一张
+    print(" ! 实拍变体生成失败：", exc)

@@ -406,6 +406,21 @@ extension ReceiptOCRTests {
     ///   ② 商品名折行（「红烧黄鱼（不能」/「免辣）」），名称与数字分行；
     ///   ③ 每个商品后面跟着一行 `-会员价 -1.10` 的**负数**——很容易被当成"某项金额"或被用于求和。
     /// 正确答案是「应付金额」那一行的 217.90；绝不能是「菜品原价」233.20，也不能是任何折扣负数。
+    /// **实拍条件**下的同一张票：透视畸变 + 手抖模糊 + 暗背景 + JPEG 压缩（画质接近微信转发）。
+    ///
+    /// 为什么单独一条：干净渲染图好读，真机照片不好读。用户报的"识别不准"大多发生在这一步，
+    /// 而这一步在夹具里**必须**被复现，否则测试永远全绿而真机永远不准。
+    func testBBQReceiptPhotoVariantsStillGetsPaidAmount() async throws {
+        _ = try fixtureURL(named: "yz_receipt_bbq_photo.jpg")
+        let data = try Data(contentsOf: Self.fixturesDirectory.appendingPathComponent("yz_receipt_bbq_photo.jpg"))
+        let ocr = try await ReceiptOCR.recognize(imageData: data)
+        let total = try XCTUnwrap(
+            ReceiptOCR.extractTotal(in: ocr.lines, heights: ocr.lineHeights, amountHeights: ocr.lineAmountHeights),
+            "实拍条件下也应抽出金额；识别原文：\n\(ocr.text)"
+        )
+        XCTAssertEqual(total.amountMinor, 21_790, "实拍条件下应付仍是 217.90，实际依据行：\(total.line)")
+    }
+
     func testBBQLayoutReceiptGetsPaidAmountNotOriginalPrice() async throws {
         _ = try fixtureURL(named: "yz_receipt_bbq.png")
         let data = try Data(contentsOf: Self.fixturesDirectory.appendingPathComponent("yz_receipt_bbq.png"))
