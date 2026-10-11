@@ -432,6 +432,14 @@ extension ReceiptOCRTests {
         XCTAssertEqual(total.amountMinor, 21_790, "应付 217.90，实际依据行：\(total.line)")
         XCTAssertNotEqual(total.amountMinor, 23_320, "不能取「菜品原价」233.20")
         XCTAssertGreaterThan(total.amountMinor, 0, "不能取折扣负数")
+
+        // 票头被裁掉时（只剩表头行），商户名**不能**被认成「菜品」这类列名——
+        // 那会让每一笔烧烤都记到一个叫「菜品」的商户下（用户真机照片的顶部正是被裁掉的）。
+        let merchant = ReceiptOCR.merchantCandidate(in: ocr.lines, heights: ocr.lineHeights)
+        for header in ["菜品", "单价", "数量", "小计", "会员价"] {
+            XCTAssertNotEqual(merchant, header, "列名/标签不能被当成商户名")
+        }
+        print("[小票] 商户判读=\(merchant ?? "nil") 总额=\(total.amountMinor) 依据=\(total.line)")
     }
 
     func testRestaurantReceiptEndToEndGetsPaidAmount() async throws {
