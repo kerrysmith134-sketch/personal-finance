@@ -14,6 +14,10 @@ public struct ImportRow: Sendable {
     let merchantName: String?
     let categoryName: String?
     let note: String?
+    /// 账户名 / 转账对方账户名（导出文件里本来就有这两列；此前导入**完全忽略**，
+    /// 于是所有账目都落进默认账户、按账户的余额全错）。
+    let accountName: String?
+    let destinationAccountName: String?
     let idempotencyKey: IdempotencyKey
 }
 
@@ -36,6 +40,8 @@ public struct ImportResult: Sendable {
     /// 导入过程中**按分类名新建**的分类数（文件里的分类名在本机没有）。
     /// 必须报出来：否则用户的分类表会被悄悄灌入一堆没选过的名字。
     public let categoriesCreated: Int
+    /// 同理：**按账户名新建**的账户数（导出文件里有账户列，本机没有就得建）。
+    public let accountsCreated: Int
     public let failed: [ImportError]
 }
 
@@ -148,6 +154,8 @@ public enum CSVImporter {
                 merchantName: value(fields, "merchant"),
                 categoryName: value(fields, "category"),
                 note: value(fields, "note"),
+                accountName: value(fields, "account"),
+                destinationAccountName: value(fields, "destination_account"),
                 idempotencyKey: IdempotencyKey("import:" + txID.uuidString)
             ))
         }
@@ -179,6 +187,7 @@ public enum CSVImporter {
     ) async throws -> ImportResult {
         var imported = 0
         var categoriesCreated = 0
+        var accountsCreated = 0
         var failed: [ImportError] = []
 
         let accounts = try await ledger.fetchAccounts()
@@ -188,8 +197,25 @@ public enum CSVImporter {
 
         for row in preview.valid {
             do {
+                // 账户解析：文件里给了名字就按名字找（找不到就建一个，币种取该行的币种），
+                // 没给才回落到默认账户。**这一步以前是缺失的**：所有账目一律进默认账户，
+                // 于是"导出再导入"会把现金/银行卡/美元卡混成一个账户。
+                var account = defaultAccount
+                if let name = row.accountName, !name.isEmpty {
+                    account = try await resolveAccount(named: name, currency: row.currency, in: accounts, ledger: ledger)
+                    if !accounts.contains(where: { $0.id == account.id }) { accountsCreated += 1 }
+                }
+                var destinationID: AccountID?
                 if row.type == .transfer {
-                    failed.append(ImportError(line: 0, reason: "transfer 行 v1 暂不支持（需转入账户映射）")); continue
+                    guard let name = row.destinationAccountName, !name.isEmpty else {
+                        failed.append(ImportError(line: 0, reason: "转账行缺少 destination_account（不知道转给谁）")); continue
+                    }
+                    let destination = try await resolveAccount(named: name, currency: row.currency, in: accounts, ledger: ledger)
+                    if !accounts.contains(where: { $0.id == destination.id }) { accountsCreated += 1 }
+                    guard destination.id != account.id else {
+                        failed.append(ImportError(line: 0, reason: "转出与转入是同一个账户")); continue
+                    }
+                    destinationID = destination.id
                 }
                 var merchantID: MerchantID?
                 if let name = row.merchantName {
@@ -205,7 +231,7 @@ public enum CSVImporter {
                 }
                 let amount = Money(unchecked: row.amountMinor, currency: row.currency)
                 let effectAmount = try await RecordPipeline.resolveEffectAmount(
-                    amount: amount, accountCurrency: defaultAccount.currency, fx: fx
+                    amount: amount, accountCurrency: account.currency, fx: fx
                 )
                 let outcome = try await ledger.recordIfNew(LedgerRecordCommand(
                     id: row.id,
@@ -213,7 +239,8 @@ public enum CSVImporter {
                     type: row.type,
                     amount: amount,
                     effectAmount: effectAmount,
-                    accountID: defaultAccount.id,
+                    accountID: account.id,
+                    destinationAccountID: destinationID,
                     occurredAt: row.occurredAt,
                     merchantID: merchantID,
                     categoryID: categoryID,
@@ -228,7 +255,17 @@ public enum CSVImporter {
         // 幂等命中走 existingTransaction 分支返回首次结果，不算冲突——用导入前后的差值校正重复数
         let duplicatesSkipped = max(0, preview.valid.count - imported - failed.count)
         return ImportResult(imported: imported, duplicatesSkipped: duplicatesSkipped,
-                            categoriesCreated: categoriesCreated, failed: failed)
+                            categoriesCreated: categoriesCreated, accountsCreated: accountsCreated, failed: failed)
+    }
+
+    /// 账户名 → 账户。找不到就建一个（现金账户、用该行币种），并让调用方计入报告。
+    /// 为什么不静默塞进默认账户：那会让"导出再导入"把多账户账本压成一个账户——
+    /// 用户要的是把数据搬过来，不是把它揉平。
+    static func resolveAccount(
+        named name: String, currency: CurrencyCode, in accounts: [Account], ledger: any LedgerPort
+    ) async throws -> Account {
+        if let existing = accounts.first(where: { $0.name == name }) { return existing }
+        return try await ledger.ensureAccount(name: name, type: .cash, currency: currency)
     }
 
     // MARK: - CSV 解析（处理引号/双写引号/字段内逗号换行）

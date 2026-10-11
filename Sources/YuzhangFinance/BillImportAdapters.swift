@@ -186,6 +186,9 @@ extension BillFormatAdapter {
                 merchantName: merchant.isEmpty ? nil : merchant,
                 categoryName: nil,
                 note: counterparty.isEmpty ? nil : "对方: \(counterparty)",
+                // 账单文件里没有账户信息 → 走默认账户（这是合理的默认，不是丢失字段）
+                accountName: nil,
+                destinationAccountName: nil,
                 idempotencyKey: IdempotencyKey("bill:\(platform):\(billNumber)")
             ))
         }
