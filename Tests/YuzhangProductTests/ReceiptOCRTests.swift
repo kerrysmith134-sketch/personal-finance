@@ -399,6 +399,26 @@ extension ReceiptOCRTests {
 
     /// 复现真实失败版式：总额标签与折扣金额分行、总额单独一行且字号最大。
     /// 期望 217.90 —— 不是第一道菜的 88、不是会员价的 15.30、也不是原价的 233.20。
+    /// 用户真机照片的版式（烧烤长票）：**单价/数量/小计三列 + 商品名折行 + 每项「会员价」负数穿插**。
+    ///
+    /// 这张票的坑比简单夹具多三样：
+    ///   ① 表头就有三列数字（单价/数量/小计），行重建容易把"数量"当成金额；
+    ///   ② 商品名折行（「红烧黄鱼（不能」/「免辣）」），名称与数字分行；
+    ///   ③ 每个商品后面跟着一行 `-会员价 -1.10` 的**负数**——很容易被当成"某项金额"或被用于求和。
+    /// 正确答案是「应付金额」那一行的 217.90；绝不能是「菜品原价」233.20，也不能是任何折扣负数。
+    func testBBQLayoutReceiptGetsPaidAmountNotOriginalPrice() async throws {
+        _ = try fixtureURL(named: "yz_receipt_bbq.png")
+        let data = try Data(contentsOf: Self.fixturesDirectory.appendingPathComponent("yz_receipt_bbq.png"))
+        let ocr = try await ReceiptOCR.recognize(imageData: data)
+        let total = try XCTUnwrap(
+            ReceiptOCR.extractTotal(in: ocr.lines, heights: ocr.lineHeights, amountHeights: ocr.lineAmountHeights),
+            "应抽出金额；识别原文：\n\(ocr.text)"
+        )
+        XCTAssertEqual(total.amountMinor, 21_790, "应付 217.90，实际依据行：\(total.line)")
+        XCTAssertNotEqual(total.amountMinor, 23_320, "不能取「菜品原价」233.20")
+        XCTAssertGreaterThan(total.amountMinor, 0, "不能取折扣负数")
+    }
+
     func testRestaurantReceiptEndToEndGetsPaidAmount() async throws {
         _ = try fixtureURL(named: "yz_receipt_restaurant.png")
         let data = try Data(contentsOf: restaurantURL)
