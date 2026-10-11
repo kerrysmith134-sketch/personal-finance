@@ -78,3 +78,42 @@ final class DateResolverTests: XCTestCase {
         XCTAssertEqual(h, 8)
     }
 }
+
+// MARK: 门牌号 / 非法"日"不能变成记账日期
+
+/// 真实照片踩到的缺陷（芙蓉堂小票）：地址栏「基地东长安街660号陕建航天新天地1」
+/// 被 `\d{1,2}[日号]` 从第二个 6 起匹配出「60号」，而"只有日"这个分支没有往返校验，
+/// Calendar 把「10 月 60 日」归一化成 **11 月 29 日** —— 记账日期被地址栏推到了下个月。
+extension DateResolverTests {
+    func testHouseNumberIsNotADayOfMonth() {
+        XCTAssertNil(resolve("60号"), "60 号不是合法的月内日期，必须拒绝而不是滚到下个月")
+        let parsed = ChineseRuleParser.parse("地址： 基地东长安街660号陕建航天新天地1")
+        XCTAssertNil(parsed.extraction.dateExpression,
+                     "门牌号不该被当成日期表达式：\(parsed.extraction.dateExpression ?? "nil")")
+    }
+
+    /// 全角/长门牌号同理（真实地址里 3–4 位数很常见）。
+    func testLongHouseNumbersAreNotDates() {
+        for address in ["东长安街660号", "建国路1088号", "长安街100号", "科技路25号院"] {
+            let parsed = ChineseRuleParser.parse(address)
+            XCTAssertNil(parsed.extraction.dateExpression, "\(address) 不该产出日期表达式")
+        }
+    }
+
+    /// 合法的"日"照常工作（不能被这次收紧误伤）。
+    func testValidDayStillResolves() {
+        let (y, m, d, h) = components(resolve("15号"))
+        XCTAssertEqual(y, 2026)
+        XCTAssertEqual(m, 10)
+        XCTAssertEqual(d, 15)
+        XCTAssertEqual(h, 12)
+        XCTAssertEqual(components(resolve("三号")).2, 3)
+    }
+
+    /// 非法日期必须被拒绝（"只有日"分支此前会把它们滚到下个月）。
+    func testImpossibleDaysAreRejected() {
+        for bad in ["32号", "40号", "99号"] {
+            XCTAssertNil(resolve(bad), "\(bad) 不存在，必须拒绝")
+        }
+    }
+}

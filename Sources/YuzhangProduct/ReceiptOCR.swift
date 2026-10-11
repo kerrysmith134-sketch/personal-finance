@@ -849,6 +849,10 @@ public enum ReceiptOCR {
             guard trimmed.count >= 2 else { continue }
             let normalized = Self.normalizedForMatching(trimmed)
             if noise.contains(where: { normalized.contains(Self.normalizedForMatching($0)) }) { continue }
+            // 编号/流水号不是店名。真实照片踩到：票头（店名）那行没被读出来，
+            // 窗口里只剩「NO： YY000102-260514-0003」，于是整张待确认卡的商户名
+            // 变成了一串订单号。宁可回退成「餐厅」并如实说明，也不能填个假名字。
+            if Self.looksLikeIdentifier(trimmed) { continue }
             // 含金额的行基本是明细/汇总行，不是店名
             if !parseAmounts(trimmed).isEmpty { continue }
             // 必须主要是文字，且不像"4人""第3桌"这类计数行
@@ -865,6 +869,27 @@ public enum ReceiptOCR {
             return candidates.max { $0.height < $1.height }?.text
         }
         return candidates.first?.text
+    }
+
+    /// 像编号/流水号的行——它们不是店名。
+    /// 三条判据都来自真实小票：票头的店名行常常没被读出来，窗口里就只剩编号行，
+    /// 一旦被当成店名，用户看到的待确认卡标题就是一串订单号。
+    static func looksLikeIdentifier(_ line: String) -> Bool {
+        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        // ① 4 位以上连续数字：订单号/流水号/电话/门牌号
+        if trimmed.range(of: "\\d{4,}", options: .regularExpression) != nil { return true }
+        // ② 「NO:」「No.」「#」这类编号前缀
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix("no:") || lower.hasPrefix("no.") || lower.hasPrefix("no ") || lower.hasPrefix("#") {
+            return true
+        }
+        // ③ 字母以 ASCII 为主**且带数字** → 代号/英文编号（纯英文店名不含数字，仍可用）
+        let letters = trimmed.filter { $0.isLetter }
+        if !letters.isEmpty, letters.filter(\.isASCII).count * 2 > letters.count,
+           trimmed.contains(where: \.isNumber) {
+            return true
+        }
+        return false
     }
 
     /// 票面上的**金额候选**（金额 + 出处行），供用户核对"我们读到了哪些数"。

@@ -1134,6 +1134,22 @@ final class AppModel {
         let extracted = ReceiptOCR.extractTotal(
             in: ocr.lines, heights: ocr.lineHeights, amountHeights: ocr.lineAmountHeights
         )
+        // QA：把小票识别原文落盘（`yuzhang.debugDumpReceiptText`）。
+        // 为什么需要：设备端的 Vision 与 macOS 测试进程的识别结果**并不一致**
+        // （实测同一张照片：模拟器读出 37 行含汇总标签，macOS 测试进程只有 32 行且标签全丢），
+        // 所以"这张票在设备上到底读成了什么"只能从设备里取，不能靠桌面上猜。
+        if let dumpPath = UserDefaults.standard.string(forKey: "yuzhang.debugDumpReceiptText"), !dumpPath.isEmpty {
+            var dump = "===== OCR text =====\n\(ocr.text)\n"
+            dump += "===== lines (\(ocr.lines.count)) =====\n"
+            for (index, line) in ocr.lines.enumerated() {
+                let height = index < ocr.lineHeights.count ? ocr.lineHeights[index] : 0
+                let amountHeight = index < ocr.lineAmountHeights.count ? ocr.lineAmountHeights[index] : 0
+                dump += String(format: "%3d | h=%.4f aH=%.4f | %@\n", index + 1, height, amountHeight, line)
+            }
+            let note = extracted.map { "金额=\($0.amountMinor) 关键词=\($0.keyword) 置信=\($0.confidence.rawValue) 依据=\($0.line)" } ?? "未抽出金额"
+            dump += "===== extraction =====\n\(note)\n"
+            try? dump.write(toFile: dumpPath, atomically: true, encoding: .utf8)
+        }
         // 文本解析负责商户/分类/日期；金额由上面的抽取结果覆盖（数字以票据为准）。
         // 注意：解析失败不该否掉已经抽到的金额——所以这里是 else 分支，而不是 guard。
         var draft: TransactionDraft

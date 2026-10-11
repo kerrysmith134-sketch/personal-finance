@@ -66,12 +66,19 @@ public enum DateResolver {
             }
         }
 
-        // 「15号」这种只有"日"的写法（支持"这个月15号"里的后半个表达）
+        // 「15号」这种只有"日"的写法（支持"这个月15号"里的后半个表达）。
+        // **必须做往返校验**：Calendar 会把不存在的日期归一化滚动——`60号` 曾因此
+        // 变成"10 月 60 日 → 11 月 29 日"，一张小票的地址栏（660号）于是把记账日期
+        // 推到了下个月。校验不过就当这个表达式不成日期，继续往下走（别把合法的时段词也吞掉）。
         if let day = dayValue(in: expression) {
+            guard (1...31).contains(day) else { return nil }   // 「60号」这种根本不是日期
             var comps = calendar.dateComponents([.year, .month], from: reference)
             comps.day = day
             comps.hour = 12; comps.minute = 0
-            return calendar.date(from: comps)
+            guard let date = calendar.date(from: comps) else { return nil }
+            let roundTrip = calendar.dateComponents([.year, .month, .day], from: date)
+            guard roundTrip.day == day else { return nil }     // 该月没有这一天 → 不编造
+            return date
         }
 
         // 周几词（v1.3）：语义裁决——
@@ -164,9 +171,12 @@ public enum DateResolver {
 
     /// 「号/日」前面的那一日：优先阿拉伯数字，其次中文数字（「三号」「十五号」）。
     /// 单个汉字（如「三号」）不会走全局的中文数字展开，所以这里必须自己兜住。
+    ///
+    /// 数字前**不能再有数字**：门牌号「660号」里的「60号」不是日期。
+    /// 缺了这个边界，小票地址栏会把记账日期推到下个月（真实照片踩到过）。
     private static func dayValue(in expression: String) -> Int? {
-        if let day = firstGroup(pattern: "(\\d{1,2})[日号]", in: expression) { return day }
-        guard let regex = try? NSRegularExpression(pattern: "([一二三四五六七八九十]{1,3})[日号]"),
+        if let day = firstGroup(pattern: "(?<!\\d)(\\d{1,2})[日号]", in: expression) { return day }
+        guard let regex = try? NSRegularExpression(pattern: "(?<![\\d一二三四五六七八九十])([一二三四五六七八九十]{1,3})[日号]"),
               let match = regex.firstMatch(in: expression, range: NSRange(expression.startIndex..., in: expression)),
               let range = Range(match.range(at: 1), in: expression) else { return nil }
         return ChineseRuleParser.chineseNumeralValue(expression[range])

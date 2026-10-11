@@ -207,3 +207,46 @@ extension ReceiptSummaryBlockTests {
         XCTAssertNotEqual(total.amountMinor, 0, "收款 0.00 不是消费额")
     }
 }
+
+// MARK: 商户名：编号行不能冒充店名
+
+extension ReceiptSummaryBlockTests {
+    /// 真实照片（设备端 Vision 的 37 行）：票头「芙蓉堂·中国菜」整行没被读出来，
+    /// 于是窗口里只剩「NO： YY000102-260514-0003」，被当成了店名——
+    /// 用户看到的待确认卡标题变成一串订单号。
+    /// 正确行为：认不出店名 → 返回 nil，由调用方回退成票面类型名（餐厅）并如实说明。
+    func testOrderNumberIsNotAMerchantName() {
+        let lines = [
+            "预结单",
+            "NO：  YY000102-260514-0003",
+            "厅： 二楼包间 客位：",
+            "人数：3  席数：1",
+            "品项姿：  697.00  最低消费补齐：0.00",
+        ]
+        XCTAssertNil(ReceiptOCR.merchantCandidate(in: lines),
+                     "订单号行不该被当成店名：\(ReceiptOCR.merchantCandidate(in: lines) ?? "nil")")
+    }
+
+    /// 店名还在时必须照常认出（别把窗口整体否掉）。
+    func testRealMerchantStillRecognized() {
+        let lines = ["芙蓉堂·中国菜", "预结单", "NO： YY000102-260514-0003", "品项费： 697.00"]
+        XCTAssertEqual(ReceiptOCR.merchantCandidate(in: lines), "芙蓉堂·中国菜")
+    }
+
+    /// 编号判定的三条判据各自可失败。
+    func testIdentifierShapeHeuristics() {
+        // ① 4 位以上连续数字（订单号/电话/门牌）
+        XCTAssertTrue(ReceiptOCR.looksLikeIdentifier("NO： YY000102-260514-0003"))
+        XCTAssertTrue(ReceiptOCR.looksLikeIdentifier("11260922190803539300034"))
+        // ② 编号前缀
+        XCTAssertTrue(ReceiptOCR.looksLikeIdentifier("No. 12345"))
+        XCTAssertTrue(ReceiptOCR.looksLikeIdentifier("#A12"))
+        // ③ ASCII 字母为主且带数字 = 代号
+        XCTAssertTrue(ReceiptOCR.looksLikeIdentifier("SHOP-A1"))
+        // 反例：正常店名、纯英文店名、带单数字的店名都不该被误判
+        XCTAssertFalse(ReceiptOCR.looksLikeIdentifier("芙蓉堂·中国菜"))
+        XCTAssertFalse(ReceiptOCR.looksLikeIdentifier("川味小馆（建国路店）"))
+        XCTAssertFalse(ReceiptOCR.looksLikeIdentifier("STARBUCKS COFFEE"))
+        XCTAssertFalse(ReceiptOCR.looksLikeIdentifier("7-11 便利店"))
+    }
+}
