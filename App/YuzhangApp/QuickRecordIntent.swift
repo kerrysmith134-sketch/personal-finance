@@ -8,6 +8,17 @@ import YuzhangShared
 // Siri 快捷指令（原 PRD MVP 项回归）："用语账记一笔 咖啡 35"。
 // 走独立组合根（AppServices），与主 App 共享同一 SQLite（WAL 多连接安全）。
 
+/// Siri 入口的失败原因（要给用户看得懂的话）。
+enum QuickRecordError: LocalizedError {
+    case bookUnavailable
+
+    var errorDescription: String? {
+        switch self {
+        case .bookUnavailable: return "账本暂时打不开（可能是数据库被更高版本的语账更新过）"
+        }
+    }
+}
+
 final class AppServices: @unchecked Sendable {
     static let shared = AppServices()
     private init() {}
@@ -27,6 +38,25 @@ final class AppServices: @unchecked Sendable {
             autonomy: AutonomyGate(levels: UserChosenAutonomyLevels())
         )
     }()
+
+    /// 保证"最小可用状态"：预置分类 + 一个默认现金账户。
+    ///
+    /// 为什么 Siri 这条路也要做：App 首次启动会建这套基础数据，而 Siri 的管线**不建**——
+    /// 于是新装用户如果**先用 Siri 记账**（完全可能），`confirm` 会因为"没有账户"直接失败，
+    /// 只能被告知"去 App 里加一个账户"。Siri 入口不该有这种死路。
+    /// 失败要如实说（不能假装准备好了）。
+    func ensureReady() async throws {
+        guard let pipeline, let store = pipeline.ledger as? LedgerStore else {
+            throw QuickRecordError.bookUnavailable
+        }
+        try await store.seedDefaultCategories()
+        let accounts = try await store.fetchAccounts()
+        if accounts.isEmpty {
+            _ = try await store.createAccount(
+                name: "现金", type: .cash, currency: .cny, initialBalanceMinor: 0, isDefault: true
+            )
+        }
+    }
 
     /// 「还能花多少」的可播报摘要（Siri/快捷指令用）。
     /// 输入装配走 SafeToSpendInputBuilder——与首页卡片同一份实现，不复制公式。
@@ -67,6 +97,12 @@ final class AppServices: @unchecked Sendable {
     func quickRecord(_ text: String) async throws -> String {
         guard let pipeline else {
             return "暂时读不到你的账本，打开 App 看一眼再试。"
+        }
+        // 首次使用（可能从没打开过 App）：先把基础数据备好，否则"没有账户"会让这次记账失败
+        do {
+            try await ensureReady()
+        } catch {
+            return "暂时读不到你的账本（\(error.localizedDescription)）。打开 App 看一眼再试。"
         }
         let draft = try await pipeline.draft(from: text)
         let tx = try await pipeline.confirm(draft, rawInput: text, source: .siri)
