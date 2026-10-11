@@ -23,6 +23,40 @@ public enum PerformanceBudget {
 
 
 /// 报表周期（PRD §9.4：周/月/年/自定义 → v1.2 三档）。表现层逻辑，随 UI 层走。
+/// 每日简报的推送时点。
+///
+/// 为什么不能在"用户打开 App 之后 60 秒"推：那一刻用户**正看着 App**，
+/// 屏幕上的「需要你注意」已经有同样的内容——这条通知纯属打扰，
+/// 而且深夜打开也会在 1 分钟后弹出来。简报是"早上看一眼"的东西，
+/// 时点应当稳定（默认 9:00），与用户何时打开 App 无关。
+public enum DailyBriefSchedule {
+    public static let hour = 9
+    public static let minute = 0
+
+    /// 下一个推送时刻：今天 9:00 还没到就是今天，否则明天。
+    public static func nextFireDate(from now: Date, calendar: Calendar = .current) -> Date {
+        var components = calendar.dateComponents([.year, .month, .day], from: now)
+        components.hour = hour
+        components.minute = minute
+        components.second = 0
+        if let today = calendar.date(from: components), today > now { return today }
+        let tomorrow = calendar.date(byAdding: .day, value: 1, to: now) ?? now
+        var nextComponents = calendar.dateComponents([.year, .month, .day], from: tomorrow)
+        nextComponents.hour = hour
+        nextComponents.minute = minute
+        nextComponents.second = 0
+        return calendar.date(from: nextComponents) ?? now.addingTimeInterval(86_400)
+    }
+
+    public static func triggerComponents(calendar: Calendar = .current) -> DateComponents {
+        var components = DateComponents()
+        components.calendar = calendar
+        components.hour = hour
+        components.minute = minute
+        return components
+    }
+}
+
 /// 通知权限相关的用户可见错误。
 ///
 /// 为什么要有它：排期用的是 `try?`，权限被拒时**静默失败**——

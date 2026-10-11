@@ -1265,7 +1265,13 @@ final class AppModel {
         guard let primary = brief.items.first(where: { $0.tier == .primary }) else { return }
         let port = UserNotificationReminderPort()
         do {
-            _ = try await port.schedule(title: primary.headline, at: Date().addingTimeInterval(60))
+            // 推在下一次 9:00，而不是"用户打开 App 后 60 秒"——
+            // 后者会在用户正看着屏幕时打扰他（首页同一张卡上已经有这条内容），
+            // 深夜打开也会立刻弹。固定时点 + 固定标识符（同一天只留一条，重开覆盖）。
+            let fireDate = DailyBriefSchedule.nextFireDate(from: Date(), calendar: calendar)
+            try await port.scheduleDailyBrief(
+                title: primary.headline, at: fireDate, identifier: "yuzhang.daily-brief"
+            )
             UserDefaults.standard.set(today, forKey: key)
             notificationPermissionDenied = false
         } catch {

@@ -845,6 +845,19 @@ struct UserNotificationReminderPort: ReminderSchedulingPort {
             .removePendingNotificationRequests(withIdentifiers: [WeeklySummarySchedule.identifier])
     }
 
+    /// 每日简报：**固定标识符**（同一天重复调用是覆盖而不是叠加），推在下一次 9:00。
+    func scheduleDailyBrief(title: String, at date: Date, identifier: String) async throws {
+        let center = UNUserNotificationCenter.current()
+        let granted = try await center.requestAuthorization(options: [.alert, .sound])
+        guard granted else { throw NotificationPermissionError.denied }
+        let content = UNMutableNotificationContent()
+        content.title = "语账"
+        content.body = title
+        let components = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: date)
+        let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
+        try await center.add(UNNotificationRequest(identifier: identifier, content: content, trigger: trigger))
+    }
+
     /// 当前系统通知授权状态（界面据此如实说明"通知会不会真的送达"）。
     func notificationAuthorizationDenied() async -> Bool {
         let settings = await UNUserNotificationCenter.current().notificationSettings()
