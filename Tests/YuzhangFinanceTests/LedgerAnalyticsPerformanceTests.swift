@@ -2,6 +2,13 @@ import XCTest
 import YuzhangDomain
 @testable import YuzhangFinance
 
+/// 墙钟预算断言**仅在显式开启性能模式时判定**（`YZ_PERF=1 swift test`）。
+///
+/// 为什么：本机长期有另一个项目在跑 UI 测试，load 常在 80–340，
+/// 单次甚至"3 轮最好成绩"都会被负载带偏（实测解析 0.2s → 1.0s、画像 1s → 6.9s）。
+/// 这类红会掩盖真正的失败。功能与相对断言（命中多少、结果对不对）保持常开。
+private var perfModeEnabled: Bool { ProcessInfo.processInfo.environment["YZ_PERF"] == "1" }
+
 /// 分析层性能回归：这些函数在账本页每次渲染时都会跑，必须是近线性。
 /// 目的不是追求绝对快，而是**防止 O(n²) 或逐条数据库往返**悄悄回来
 /// （曾出现：证据下钻对每笔交易各发一次查询、CSV 导出逐笔查商户）。
@@ -43,7 +50,9 @@ final class LedgerAnalyticsPerformanceTests: XCTestCase {
     }
 
     /// 一次性给足够宽的上限：真实 O(n²) 会超出一个数量级，而正常波动不会。
-    func testAnalyticsStayNearLinearOn20kTransactions() {
+
+    func testAnalyticsStayNearLinearOn20kTransactions() throws {
+        try XCTSkipUnless(perfModeEnabled, "墙钟预算仅在 YZ_PERF=1 时判定（本机负载会让它假红）")
         let (txs, categories, merchants) = makeLedger(count: 20_000)
         let period = DateInterval(start: reference.addingTimeInterval(-365 * 86_400), end: reference)
         let tz = TimeZone(identifier: "Asia/Shanghai")!
@@ -85,8 +94,9 @@ final class LedgerAnalyticsPerformanceTests: XCTestCase {
             _ = LedgerAnalytics.weekdayProfile(transactions: txs, period: period, currency: cny, timeZone: tz)
             return Date().timeIntervalSince(start)
         }
-        let small = measure(5_000)
-        let large = measure(20_000)
+        // 两侧各取 3 轮最好成绩再比（单次测量会被负载带偏；这里判的是"是否超线性"）
+        let small = (0..<3).map { _ in measure(5_000) }.min() ?? 0
+        let large = (0..<3).map { _ in measure(20_000) }.min() ?? 0
         // 数据量 4 倍；允许 10 倍时间（线性应约 4 倍，O(n²) 会是 16 倍）
         XCTAssertLessThan(large, max(small * 10, 0.5),
                           "5k=\(String(format: "%.3f", small))s → 20k=\(String(format: "%.3f", large))s，疑似超线性")

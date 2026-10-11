@@ -1,4 +1,5 @@
 import Foundation
+import os
 import ImageIO
 import Vision
 
@@ -40,6 +41,39 @@ public enum ReceiptOCR {
         case recognitionFailed(String)
     }
 
+    /// **一次性 continuation**。
+    ///
+    /// 为什么必须有：`VNImageRequestHandler.perform` 在请求出错时**会抛**，
+    /// 而同一个错误也已经走了 Vision 的 completion 闭包——两条路都 `resume` 就会触发
+    /// "SWIFT TASK CONTINUATION MISUSE: resumed multiple times" 断言 → **整个 App 崩溃**
+    /// （用户看到的是"一扫小票就闪退"，而不是"识别失败，请重试"）。
+    /// 这里把 continuation 包成"只认第一次"：后到的 resume 静默丢弃。
+    final class OneShotContinuation<T: Sendable>: @unchecked Sendable {
+        private let pending: OSAllocatedUnfairLock<CheckedContinuation<T, Error>?>
+
+        init(_ continuation: CheckedContinuation<T, Error>) {
+            pending = OSAllocatedUnfairLock(initialState: continuation)
+        }
+
+        func resume(returning value: sending T) {
+            let continuation = pending.withLock { current -> CheckedContinuation<T, Error>? in
+                let taken = current
+                current = nil
+                return taken
+            }
+            continuation?.resume(returning: value)
+        }
+
+        func resume(throwing error: Error) {
+            let continuation = pending.withLock { current -> CheckedContinuation<T, Error>? in
+                let taken = current
+                current = nil
+                return taken
+            }
+            continuation?.resume(throwing: error)
+        }
+    }
+
     /// 识别图片中的文字。`maxPixel` 控制降采样上限（大图更快，精度足够）。
     public static func recognize(
         imageData: Data,
@@ -51,7 +85,8 @@ public enum ReceiptOCR {
                 ?? CGImageSourceCreateImageAtIndex(source, 0, nil) else {
             throw OCRError.undecodableImage
         }
-        return try await withCheckedThrowingContinuation { continuation in
+        return try await withCheckedThrowingContinuation { rawContinuation in
+            let continuation = OneShotContinuation(rawContinuation)
             let request = VNRecognizeTextRequest { request, error in
                 if let error {
                     continuation.resume(throwing: OCRError.recognitionFailed(String(describing: error)))
@@ -117,7 +152,8 @@ public enum ReceiptOCR {
               let cgImage = downsample(source: source, maxPixel: maxPixel) else {
             throw OCRError.undecodableImage
         }
-        return try await withCheckedThrowingContinuation { continuation in
+        return try await withCheckedThrowingContinuation { rawContinuation in
+            let continuation = OneShotContinuation(rawContinuation)
             let request = VNRecognizeTextRequest { request, error in
                 if let error {
                     continuation.resume(throwing: OCRError.recognitionFailed(String(describing: error)))
