@@ -192,9 +192,12 @@ final class IntelligenceTests: XCTestCase {
             transactions: transactions, reference: reference, lookbackDays: 30, days: 30, currency: cny
         )
         XCTAssertNotNil(forecast)
-        // p50 ≈ 窗口日均 × 30 = 20,000 元（蒙特卡洛采样 + 截断偏差，容忍 ±10%；
-        // seed 由输入派生 → 同一账本每次运行结果完全一致，见 ForecastReplayTests）
-        XCTAssertEqual(forecast?.p50Minor ?? 0, 2_000_000, accuracy: 200_000)
+        // p50 ≈ **观察到的日均** × 30 = 30,000 元（20 天每天 ¥1,000，按同一节奏外推 30 天）。
+        // 曾经的期望是 20,000 元——那是把"回看窗口里的 30 天"当分母，
+        // 于是用户**还没开始记账的那 10 天**被当成零消费，把预测系统性压低了 1/3。
+        // 现在的口径与"日均消费"一致：只按确实记过账的窗口算（见 ForecastHonestyTests）。
+        // 蒙特卡洛采样 + 截断偏差容忍 ±10%；seed 由输入派生 → 同一账本结果完全一致（ForecastReplayTests）。
+        XCTAssertEqual(forecast?.p50Minor ?? 0, 3_000_000, accuracy: 300_000)
         XCTAssertLessThanOrEqual(forecast!.p10Minor, forecast!.p50Minor)
         XCTAssertLessThanOrEqual(forecast!.p50Minor, forecast!.p90Minor)
     }

@@ -361,6 +361,13 @@ struct SplitMix64: RandomNumberGenerator {
 }
 
 public enum ForecastEngine {
+    /// 某时刻所在"自然日"的起点。预测按天分桶，必须与用户所在时区一致。
+    static func calendarDayStart(_ date: Date, timeZone: TimeZone = .current) -> Date {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        return calendar.startOfDay(for: date)
+    }
+
     public static let modelVersion = "montecarlo-v1"
     public static let simulationCount = 10_000
 
@@ -380,23 +387,32 @@ public enum ForecastEngine {
             start: reference.addingTimeInterval(-Double(lookbackDays) * 86_400),
             end: reference
         )
+        // 退款要参与（支出口径 = 支出 − 退款，与首页/账本页/趋势图一致）；
+        // 只收 `.expense` 会让"退了一笔"完全不影响预测。
         let windowExpenses = transactions.filter {
             $0.countsTowardTotals
-                && $0.amount.currency == currency && $0.type == .expense
+                && $0.amount.currency == currency
+                && ($0.type == .expense || $0.type == .refund)
                 && interval.contains($0.occurredAt)
         }
         // 冷启动守卫：首笔支出距今不足 7 天不出预测
         guard let first = windowExpenses.map(\.occurredAt).min(),
               reference.timeIntervalSince(first) >= 7 * 86_400 else { return nil }
 
+        // **只按"确实记过账的那些天"算日均**：窗口里"还没开始记账的日子"不是零消费，
+        // 拿它们去摊会把新用户的预测系统性压低（只记 10 天账 → 摊到 30 天上，低 3 倍）。
+        let observedDays = min(lookbackDays, max(1, Int(reference.timeIntervalSince(first) / 86_400) + 1))
+
         var daily: [Int64] = []
-        for dayOffset in 0..<lookbackDays {
-            let dayStart = interval.start.addingTimeInterval(Double(dayOffset) * 86_400)
-            let dayInterval = DateInterval(start: dayStart, duration: 86_400)
+        for dayOffset in 0..<observedDays {
+            let dayStart = reference.addingTimeInterval(-Double(observedDays - 1 - dayOffset) * 86_400 + 0)
+            let dayInterval = DateInterval(start: calendarDayStart(dayStart), duration: 86_400)
             let total = windowExpenses.reduce(Int64(0)) { sum, t in
-                containsHalfOpen(t.occurredAt, dayInterval) ? sum + t.amount.minorUnits : sum
+                guard containsHalfOpen(t.occurredAt, dayInterval) else { return sum }
+                // 单日净值截断到 ≥0：模拟的是"每天花多少"，负数没有意义
+                return sum + (t.type == .refund ? -t.amount.minorUnits : t.amount.minorUnits)
             }
-            daily.append(total)
+            daily.append(max(0, total))
         }
         let n = Double(daily.count)
         guard n >= 7 else { return nil }
@@ -405,7 +421,7 @@ public enum ForecastEngine {
         let sigma = sqrt(variance)
 
         // 输入快照 + 派生 seed：同账本状态 → 同预测（不抖动）；审计可复现（INV-17）
-        let snapshotPayload = "v1|\(modelVersion)|\(lookbackDays)|\(days)|\(n)|\(mean)|\(sigma)"
+        let snapshotPayload = "v1|\(modelVersion)|\(lookbackDays)|\(days)|\(Int(n))|\(mean)|\(sigma)"
         let digest = SHA256.hash(data: Data(snapshotPayload.utf8))
         let snapshotHash = digest.map { String(format: "%02x", $0) }.joined()
         let resolvedSeed = seed ?? UInt64(snapshotHash.prefix(16), radix: 16) ?? 0x5EED_2026_1010
@@ -432,7 +448,8 @@ public enum ForecastEngine {
 
         return ExpenseForecast(
             p10Minor: percentile(10), p50Minor: percentile(50), p90Minor: percentile(90),
-            currency: currency, days: days, basedOnDays: lookbackDays,
+            // basedOnDays 报**真实观察天数**（不是回看窗口长度）：用户据此判断这个预测有多可靠
+            currency: currency, days: days, basedOnDays: Int(n),
             seed: resolvedSeed, modelVersion: modelVersion,
             inputSnapshot: snapshotHash, simulations: simulations
         )
