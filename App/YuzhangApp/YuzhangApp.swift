@@ -1284,13 +1284,12 @@ final class AppModel {
             deterministicIsHighConfidence: extracted?.confidence == .high,
             deterministicKeyword: extracted?.keyword
         )
+        // 说明文字统一来自判读层：它会在非高置信时**自己带上「（请核对）」**——
+        // 这是界面上最直接的诚实标记，不能因为加了交叉验证那一行就把它丢掉。
+        receiptScanNote = interpretation.note
+        // LLM 判读是另一条独立证据链（它只能从票面数字里挑，且要过数字防火墙）
         if interpretation.source == .llm {
-            // LLM 判读是另一条独立证据链（它只能从票面数字里挑，且要过数字防火墙），
-            // 覆盖说明文字，但保留上面那句交叉验证的结论在 receiptVerificationNote 里。
-            receiptScanNote = interpretation.note
             receiptValueSource = "AI 判读"
-        } else {
-            receiptScanNote = extracted.map { "识别依据：\($0.keyword)" } ?? receiptScanNote
         }
         if let totalMinor = interpretation.totalMinor {
             draft.resolvedAmount = Money(unchecked: totalMinor, currency: draft.resolvedAmount?.currency ?? .cny)

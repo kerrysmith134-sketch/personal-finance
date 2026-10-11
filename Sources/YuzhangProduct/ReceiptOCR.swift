@@ -285,9 +285,12 @@ public enum ReceiptOCR {
     /// 收款/刷卡是支付方式行，应收/合计是折扣前的金额。
     /// 一条小票上常同时出现多个（应收 697 / 优惠 88 / 实收 609 / 收款 0 / 找零 -609），
     /// 取错层级就全错——所以按优先级取最靠前的那一个，而不是"最后遇到的"。
+    /// 英文小票（实测踩到）：`TOTAL 128.00 / PAID 118.00` —— **TOTAL 是折扣前的总额**，
+    /// PAID 才是实际付掉的。所以 total 归到"总额"层，paid/received 归到"实付"层。
     static let paidKeywords = ["实付", "实收", "已付", "应付", "收款", "微信支付", "支付宝",
-                               "云闪付", "现金", "刷卡", "银行卡", "total"]
-    static let sumKeywords = ["应收", "合计", "总计", "品项费", "消费金额", "金额"]
+                               "云闪付", "现金", "刷卡", "银行卡",
+                               "paid", "received", "实收金额"]
+    static let sumKeywords = ["应收", "合计", "总计", "品项费", "消费金额", "金额", "total"]
     static let subtotalKeywords = ["小计", "小計"]
 
     /// 抽取消费金额：按层级选行 → 取关键词**之后**的数字 → 支付行与合计行交叉校验。
@@ -365,13 +368,39 @@ public enum ReceiptOCR {
         // 汇总区的标签被 OCR 丢掉时（实测芙蓉堂小票：标签一个都没读出来，只剩 5 个裸数字），
         // 关键词层全线失效。这时用**区块内部的算术**认实收：应收 − 优惠 = 实收。
         // 排在关键词层之后、明细求和之前——有关键词时关键词更明确，没关键词时它比"猜哪行像商品行"可靠得多。
+        // 票面明确写着"实付 0.00"（券/卡/积分全额抵扣）时，我们却给出别的数 → 必须让用户看一眼。
+        // 这类票的真实支出是 0（或早先买券的那笔），静默记成 300 会与那笔重复。
+        // 仅在"有抵扣行"时才把"实付 0"当成全额抵扣——否则会误伤刷卡小票：
+        // 那张真实小票上「收款： -609.00」（刷卡时显示成负数）也满足"非正数"，但它并不需要复核。
+        let hasCoverageLine = lines.contains { line in
+            ["券", "抵扣", "兑换", "积分", "卡扣", "已兑"].contains { line.contains($0) }
+        }
+        let paidLineIsZero = hasCoverageLine && lines.contains { line in
+            paidKeywords.contains { line.lowercased().contains($0.lowercased()) }
+                && !parseAmountTokens(line).isEmpty
+                && parseAmountTokens(line).allSatisfy { $0 <= 0 }
+        }
+        func reviewed(_ total: ReceiptTotal) -> ReceiptTotal {
+            guard paidLineIsZero else { return total }
+            return ReceiptTotal(amountMinor: total.amountMinor, line: total.line, keyword: total.keyword,
+                                confidence: .low, mismatch: true)
+        }
+
+        // 汇总区算术（不依赖标签文字）：标签读错时它比"应收"更接近事实。
+        if let regionNet = summaryRegionNet(in: lines), !implausiblySmall(regionNet.amount) {
+            if sum == nil || sum!.amount == regionNet.gross {
+                let mismatch = regionNet.gross != regionNet.amount
+                return reviewed(ReceiptTotal(amountMinor: regionNet.amount, line: regionNet.evidence,
+                                             keyword: "汇总区（应收−优惠）", confidence: .medium, mismatch: mismatch))
+            }
+        }
         if let blockNet = summaryBlockNet(in: lines), !implausiblySmall(blockNet.amount) {
             // 已认出的合计若与区块首数一致，说明这一列就是"应收/优惠/实收/收款/找零"；
             // 不一致则不动这块（宁可退回常规层级，也不做没有依据的覆盖）。
             if sum == nil || sum!.amount == blockNet.gross {
                 let mismatch = blockNet.gross != blockNet.amount
-                return ReceiptTotal(amountMinor: blockNet.amount, line: blockNet.line,
-                                    keyword: "汇总区（应收−优惠）", confidence: .medium, mismatch: mismatch)
+                return reviewed(ReceiptTotal(amountMinor: blockNet.amount, line: blockNet.line,
+                                             keyword: "汇总区（应收−优惠）", confidence: .medium, mismatch: mismatch))
             }
         }
         if let candidate = sum, implausiblySmall(candidate.amount) {
@@ -379,22 +408,22 @@ public enum ReceiptOCR {
         }
         if let sum {
             let mismatch = emphasis.map { $0.amount != sum.amount } ?? false
-            return ReceiptTotal(amountMinor: sum.amount, line: sum.line, keyword: sum.keyword,
-                                confidence: mismatch ? .low : .medium, mismatch: mismatch)
+            return reviewed(ReceiptTotal(amountMinor: sum.amount, line: sum.line, keyword: sum.keyword,
+                                         confidence: mismatch ? .low : .medium, mismatch: mismatch))
         }
         if let candidate = subtotal, implausiblySmall(candidate.amount) {
             subtotal = nil
         }
         if let subtotal {
-            return ReceiptTotal(amountMinor: subtotal.amount, line: subtotal.line, keyword: subtotal.keyword,
-                                confidence: .low, mismatch: true)
+            return reviewed(ReceiptTotal(amountMinor: subtotal.amount, line: subtotal.line, keyword: subtotal.keyword,
+                                         confidence: .low, mismatch: true))
         }
         // 没有可识别的关键字：先看字高强调（真实长票的主力信号）。
         // 同样要过量级护栏——实测"第1次打印"里的 1 因为字块高被判成"最大字号金额"，
         // 在票面最大金额 697 元的情况下取 ¥1 显然荒谬。
         if let emphasis, !implausiblySmall(emphasis.amount) {
-            return ReceiptTotal(amountMinor: emphasis.amount, line: emphasis.line, keyword: "最大字号金额",
-                                confidence: .medium, mismatch: false)
+            return reviewed(ReceiptTotal(amountMinor: emphasis.amount, line: emphasis.line, keyword: "最大字号金额",
+                                         confidence: .medium, mismatch: false))
         }
         // 兜底一（真实小票踩到过：10 个菜的小票，OCR 把"合计"读错或版式特殊，一个关键词都没命中）。
         // 此时**绝不能取第一个数字**——那是一道菜的单价。列了明细的小票，总金额 = 各行金额之和。
@@ -408,8 +437,8 @@ public enum ReceiptOCR {
                                     confidence: .low, mismatch: true)
             }
             let medium = itemized.sumMinor == largest?.amount
-            return ReceiptTotal(amountMinor: itemized.sumMinor, line: itemized.lastLine, keyword: "明细求和",
-                                confidence: medium ? .medium : .low, mismatch: !medium)
+            return reviewed(ReceiptTotal(amountMinor: itemized.sumMinor, line: itemized.lastLine, keyword: "明细求和",
+                                         confidence: medium ? .medium : .low, mismatch: !medium))
         }
         // 兜底二：连明细都认不出来，只能取"票面最大合理金额"。
         // 消费小票的总金额一定 ≥ 任何单项，故它是可靠上界；标注最低置信度请用户核对。
@@ -508,7 +537,7 @@ public enum ReceiptOCR {
     ///   3. 该数字**带小数点**（中文 POS 的价格一律两位小数）——客位号 301、时间残片 3 都不带；
     ///   4. 不是合计/支付/优惠行（parseAmounts 只取正数，优惠行会把钱加反）。
     static func itemizedSum(in lines: [String]) -> (sumMinor: Int64, lineCount: Int, lastLine: String) {
-        let exclude = paidKeywords + sumKeywords + subtotalKeywords
+        let exclude = paidKeywords + sumKeywords + subtotalKeywords + referenceKeywords
             + ["优惠", "折扣", "减免", "抹零", "折后", "找零", "账单", "单号", "订单", "电话", "会员", "桌号", "时间", "日期"]
         func isExcluded(_ line: String) -> Bool {
             let lower = line.lowercased()
@@ -601,10 +630,22 @@ public enum ReceiptOCR {
     }
 
 
+    /// **参考性数字**（不是本单的消费）：原单/余额/卡内/押金/定金/预存/储值。
+    ///
+    /// 为什么必须单独拎出来（真实踩到两处）：
+    ///   ① 它们会把"票面最大金额"抬得离谱，于是"实付小得可疑"的护栏误伤合法金额——
+    ///      实测「原单 200.00 / 补差价 20.00 / 实收 20.00」里，20 只因 200/5=40 而被判"量级不可能"丢弃；
+    ///   ② 它们会被当成商品加进明细求和——实测「卡内余额 500.00」被当成消费，
+    ///      一张 128 元的卡扣单被算成 ¥756。
+    static let referenceKeywords = ["原单", "余额", "卡内", "押金", "定金", "预存", "储值", "上单", "累计消费"]
+    static func isReferenceLine(_ line: String) -> Bool {
+        referenceKeywords.contains { line.contains($0) }
+    }
+
     /// 票面最大合理金额（排除日期时间与订单号/手机号）——总金额的可靠上界估计。
     static func maxPlausibleAmount(in lines: [String]) -> (amount: Int64, line: String)? {
         var best: (amount: Int64, line: String)?
-        for line in lines {
+        for line in lines where !isReferenceLine(line) {
             for amount in parseAmounts(line) where best == nil || amount > best!.amount {
                 best = (amount, line)
             }
@@ -719,6 +760,56 @@ public enum ReceiptOCR {
             if minor > 0 { results.append(minor) }
         }
         return results
+    }
+
+    /// 汇总区「算术自洽」认实收：**连标签被读错也能认出来**。
+    ///
+    /// 真实场景：标签「实收」被 OCR 读成「实枚」，关键词层于是全线落空，
+    /// 只能退回「应收」——给出的是**折扣前**的 697，而不是实际付出的 609。
+    /// 但汇总区那几个数字之间的关系是**版式给的、不依赖文字**：
+    /// 应收 − 优惠 = 实收；刷卡时 找零 = 收款 − 实收（负数，绝对值恰是实收）。
+    /// 所以可以在汇总区的数字集合里找"a − b 恰好等于集合里另一个数"的那一对。
+    ///
+    /// 打分（越低越优先的偏移搜索不同，这里越高越可信）：
+    ///   +3 存在 −net（找零佐证，最强）；+2 a 是区里最大正数（应收）；+1 折扣小于实收。
+    /// 低于 3 分不认——宁可退回常规层级，也不编造一个数。
+    static func netFromSummaryValues(_ values: [Int64]) -> (amount: Int64, gross: Int64, discount: Int64)? {
+        let positives = values.filter { $0 > 0 }
+        guard positives.count >= 2, let largest = positives.max() else { return nil }
+        var best: (amount: Int64, gross: Int64, discount: Int64, score: Int)?
+        for gross in positives {
+            for discount in positives where discount < gross {
+                let net = gross - discount
+                guard net > 0, values.contains(net) else { continue }
+                var score = 0
+                if values.contains(-net) { score += 3 }
+                if gross == largest { score += 2 }
+                if net * 2 > gross { score += 1 }
+                if let current = best {
+                    if score > current.score || (score == current.score && net > current.amount) {
+                        best = (net, gross, discount, score)
+                    }
+                } else {
+                    best = (net, gross, discount, score)
+                }
+            }
+        }
+        guard let best, best.score >= 3 else { return nil }
+        return (best.amount, best.gross, best.discount)
+    }
+
+    /// 汇总区的数字集合 → 实收（含依据原文，供界面展示）。
+    static func summaryRegionNet(in lines: [String]) -> (amount: Int64, gross: Int64, discount: Int64, evidence: String)? {
+        guard let region = summaryRegion(in: lines) else { return nil }
+        var values: [Int64] = []
+        var texts: [String] = []
+        for index in region {
+            guard let token = parseAmountTokens(lines[index]).last else { continue }
+            values.append(token)
+            texts.append(lines[index])
+        }
+        guard let net = netFromSummaryValues(values) else { return nil }
+        return (net.amount, net.gross, net.discount, texts.joined(separator: " / "))
     }
 
     /// 汇总区里「标签行」与「纯金额行」按顺序配对。
