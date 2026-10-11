@@ -826,7 +826,9 @@ struct UserNotificationReminderPort: ReminderSchedulingPort {
     /// 且重复开启会叠加多条、关了也取消不掉（没有 ID 可取消）。
     func scheduleWeekySummary() async throws {
         let center = UNUserNotificationCenter.current()
-        try await center.requestAuthorization(options: [.alert, .sound])
+        let granted = try await center.requestAuthorization(options: [.alert, .sound])
+        // 权限被拒时**必须抛**：此前 `try?` 会吞掉它，开关显示"已开启"但通知永远不来
+        guard granted else { throw NotificationPermissionError.denied }
         let content = UNMutableNotificationContent()
         content.title = "语账"
         content.body = "本周财务摘要：打开语账看看这周的钱去了哪"
@@ -841,6 +843,12 @@ struct UserNotificationReminderPort: ReminderSchedulingPort {
     func cancelWeeklySummary() {
         UNUserNotificationCenter.current()
             .removePendingNotificationRequests(withIdentifiers: [WeeklySummarySchedule.identifier])
+    }
+
+    /// 当前系统通知授权状态（界面据此如实说明"通知会不会真的送达"）。
+    func notificationAuthorizationDenied() async -> Bool {
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        return settings.authorizationStatus == .denied
     }
 }
 

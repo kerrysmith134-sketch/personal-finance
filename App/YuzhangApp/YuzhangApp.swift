@@ -183,6 +183,8 @@ final class AppModel {
     private(set) var recentAIRuns: [AIRun] = []
     private(set) var onboardingDone: Bool = UserDefaults.standard.bool(forKey: "yuzhang.onboarding.done")
     private(set) var weeklyPushEnabled: Bool = UserDefaults.standard.bool(forKey: "yuzhang.weeklyPush.enabled")
+    /// 系统通知权限是否被拒（界面据此如实说明，而不是让用户以为开着就会响）。
+    private(set) var notificationPermissionDenied: Bool = false
     private(set) var evidenceTransactions: [YuzhangDomain.Transaction] = []
     var evidenceTitle: String?
 
@@ -210,6 +212,12 @@ final class AppModel {
     func completeOnboarding() {
         UserDefaults.standard.set(true, forKey: "yuzhang.onboarding.done")
         onboardingDone = true
+    }
+
+    /// 同步系统通知权限状态（进入「我的」页时调用）。
+    @MainActor
+    func refreshNotificationPermission() async {
+        notificationPermissionDenied = await UserNotificationReminderPort().notificationAuthorizationDenied()
     }
 
     /// 每周摘要开关（用户可开可关）。此前只有 onboarding 那一个"开启"写入点，
@@ -1256,8 +1264,13 @@ final class AppModel {
         )
         guard let primary = brief.items.first(where: { $0.tier == .primary }) else { return }
         let port = UserNotificationReminderPort()
-        if (try? await port.schedule(title: primary.headline, at: Date().addingTimeInterval(60))) != nil {
+        do {
+            _ = try await port.schedule(title: primary.headline, at: Date().addingTimeInterval(60))
             UserDefaults.standard.set(today, forKey: key)
+            notificationPermissionDenied = false
+        } catch {
+            // 权限被拒要说出来（此前 try? 静默吞掉，用户以为开着就会响）
+            notificationPermissionDenied = await port.notificationAuthorizationDenied()
         }
     }
 

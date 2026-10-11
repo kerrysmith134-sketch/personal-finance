@@ -23,6 +23,21 @@ public enum PerformanceBudget {
 
 
 /// 报表周期（PRD §9.4：周/月/年/自定义 → v1.2 三档）。表现层逻辑，随 UI 层走。
+/// 通知权限相关的用户可见错误。
+///
+/// 为什么要有它：排期用的是 `try?`，权限被拒时**静默失败**——
+/// 开关显示"已开启每周摘要"，系统却永远不会送达（用户以为开了）。
+/// 权限被拒必须说出来并给出路（这也是"不能静默失败"这条纪律）。
+public enum NotificationPermissionError: LocalizedError, Equatable, Sendable {
+    case denied
+
+    public var errorDescription: String? {
+        switch self {
+        case .denied: return "系统通知权限被拒绝：请在「设置 → 通知 → 语账」里允许，再回来打开"
+        }
+    }
+}
+
 /// 每周摘要的排期口径（**纯逻辑，可测**）。
 ///
 /// 为什么需要它：此前用"下一次周日 20:00 + repeats:false"排期，

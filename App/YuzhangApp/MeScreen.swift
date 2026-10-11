@@ -405,12 +405,27 @@ struct MeScreen: View {
                 set: { value in Task { await model.setWeeklyPush(value) } }
             ))
             .frame(minHeight: 44)
+            // 权限被拒时必须说出来：否则开关显示"已开启"，而通知永远不会送达
+            if model.notificationPermissionDenied {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(YZTypography.micro).foregroundStyle(.orange)
+                    Text("系统通知权限被拒绝，摘要与提醒不会送达")
+                        .font(YZTypography.meta).foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                    Button("去设置") { SystemSettings.open() }
+                        .font(YZTypography.meta.weight(.semibold))
+                        .foregroundStyle(Color.accentColor)
+                }
+                .frame(minHeight: 44)
+            }
         } header: {
             Label("通知", systemImage: "bell")
         } footer: {
             // 说清它到底控制什么：摘要每周日 20:00；只有需要你注意的事才单独提醒（无事不打扰）
             Text("开启后每周日 20:00 推送一次本周摘要；只有需要你注意的事才会单独提醒。随时可以关掉。")
         }
+        .task { await model.refreshNotificationPermission() }
     }
 
     private var dataSection: some View {
