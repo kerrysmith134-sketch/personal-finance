@@ -45,8 +45,8 @@ print(out)
 #   yz_receipt_ten_dish.png   —— 有合计行，且合计用小字标签 + 大字号金额（考验行合并）
 #   yz_receipt_no_total.png   —— 完全没有合计关键字（考验明细求和兜底）
 
-def render(path, lines, title_big=True):
-    img = Image.new("RGB", (W, 90 + 78 * len(lines) + 40), "white")
+def render(path, lines, title_big=True, width=W):
+    img = Image.new("RGB", (width, 90 + 78 * len(lines) + 40), "white")
     d = ImageDraw.Draw(img)
     y = 60
     for text, f in lines:
@@ -85,11 +85,12 @@ for fp in ["/System/Library/Fonts/PingFang.ttc", "/System/Library/Fonts/Suppleme
     try:
         huge = ImageFont.truetype(fp, 92)
         mid = ImageFont.truetype(fp, 30)
+        small = ImageFont.truetype(fp, 26)
         break
     except Exception:
         continue
 if huge is None:
-    huge = mid = font
+    huge = mid = small = font
 
 restaurant = [
     ("川味小馆（建国路店）", big),
@@ -151,6 +152,56 @@ bbq = [
 ]
 render(os.path.join(tmp, "yz_receipt_bbq.png"), bbq)
 print(" -", os.path.join(tmp, "yz_receipt_bbq.png"))
+
+# MARK: 芙蓉堂版式（用户第二张实拍票：六列表格 + 分区表头 + 五段汇总）
+#
+# 三个新特点（与前面几张都不同）：
+#   ① 六列 品项/数量/单位/单价/小计/注 —— 菜名与单价容易被 OCR 打碎成多行；
+#   ② 分区表头（凉菜/热菜/面点/酒水）**本身没有金额**，是表头不是菜品；
+#   ③ 底部五段汇总：应收 697 / 优惠 88 / 实收 609 / 收款 0 / 找零 -609。
+#
+# 数字自洽：明细 58+88+88+48+128+138+10+139 = 697 = 应收；
+#           应收 697 − 优惠 88 = 实收 609；找零 = 收款 0 − 实收 609 = -609。
+# **正确答案是实收 609.00**（真正付掉的钱），不是应收 697（折扣前）。
+# 真实照片上 Vision 把汇总标签全丢了，因此这条链路还靠「汇总区（应收−优惠）」兜底（见 ReceiptSummaryBlockTests）。
+furongtang = [
+    ("芙蓉堂·中国菜", big),
+    ("预结单", big),
+    ("NO: YY000102-260514-0003", font),
+    ("厅： 二楼包间    客位：301-陆", font),
+    ("人数：3    席数：1", font),
+    ("开始时间： 2026/5/14 星期四 上午 11:19:36", font),
+    ("--------------------------------", font),
+    ("品项费： 697.00      最低消费补齐： 0.00", font),
+    ("服务费： 0.00", font),
+    ("品项        数量  单位   单价     小计    注", small),
+    ("凉菜", mid),
+    ("捞汁河虾仁空心  1.00   例   58.00   58.00", small),
+    ("五香秦川牛肉    1.00   例   88.00   88.00    赠", small),
+    ("大果盘          1.00   例   88.00   88.00", small),
+    ("热菜", mid),
+    ("白灼西兰苔      1.00   例   48.00   48.00", small),
+    ("芦笋酿酸羊肚菌  1.00   例  128.00  128.00", small),
+    ("蒜蓉粉丝虾球    1.00   例  138.00  138.00", small),
+    ("面点", mid),
+    ("米饭            2.00   位    5.00   10.00", small),
+    ("酒水", mid),
+    ("汉中仙毫        1.00   壶  139.00  139.00", small),
+    ("--------------------------------", font),
+    ("优惠信息", mid),
+    ("赠送优惠                          88.00", small),
+    ("--------------------------------", font),
+    ("应收：                           697.00", small),
+    ("优惠：                            88.00", small),
+    ("实收：                           609.00", small),
+    ("收款：                             0.00", small),
+    ("找零：                          -609.00", small),
+    ("********************************", font),
+    ("收款员： 安相相", small),
+    ("地址： 陕西省西安市长安区东长安街660号", small),
+]
+render(os.path.join(tmp, "yz_receipt_furongtang.png"), furongtang, width=900)
+print(" -", os.path.join(tmp, "yz_receipt_furongtang.png"))
 
 def _perspective_coefficients(ul, ur, lr, ll, xul, xur, xlr, xll):
     """四点透视变换系数（PIL transform 需要 8 个系数）。

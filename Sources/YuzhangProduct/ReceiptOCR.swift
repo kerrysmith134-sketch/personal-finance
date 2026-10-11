@@ -362,6 +362,18 @@ public enum ReceiptOCR {
             return ReceiptTotal(amountMinor: paid.amount, line: paid.line, keyword: paid.keyword,
                                 confidence: mismatch ? .medium : .high, mismatch: mismatch)
         }
+        // 汇总区的标签被 OCR 丢掉时（实测芙蓉堂小票：标签一个都没读出来，只剩 5 个裸数字），
+        // 关键词层全线失效。这时用**区块内部的算术**认实收：应收 − 优惠 = 实收。
+        // 排在关键词层之后、明细求和之前——有关键词时关键词更明确，没关键词时它比"猜哪行像商品行"可靠得多。
+        if let blockNet = summaryBlockNet(in: lines), !implausiblySmall(blockNet.amount) {
+            // 已认出的合计若与区块首数一致，说明这一列就是"应收/优惠/实收/收款/找零"；
+            // 不一致则不动这块（宁可退回常规层级，也不做没有依据的覆盖）。
+            if sum == nil || sum!.amount == blockNet.gross {
+                let mismatch = blockNet.gross != blockNet.amount
+                return ReceiptTotal(amountMinor: blockNet.amount, line: blockNet.line,
+                                    keyword: "汇总区（应收−优惠）", confidence: .medium, mismatch: mismatch)
+            }
+        }
         if let candidate = sum, implausiblySmall(candidate.amount) {
             sum = nil
         }
@@ -462,11 +474,15 @@ public enum ReceiptOCR {
     /// 字高强调：字号明显大于其他金额行的那个金额 = 总额。
     /// 阈值 1.35 倍中位字高——实测烧烤店小票总额行约为其他行的 2 倍以上；
     /// 门槛取保守值以免把"金额恰好排在标题行旁边"误判成总额。
+    ///
+    /// 只考虑**带小数点**的金额：实测「厅：二楼包间 客位：301-陆」的座位号 301
+    /// 因为字号偏大被判成"最大字号金额"，进而让实付与合计"不一致"被误报警。
+    /// 编号/座位号/时间残片都写成整数，而中文 POS 的价格一律两位小数。
     static func emphasizedAmount(in lines: [String], heights: [Double]) -> (amount: Int64, line: String)? {
         guard heights.count == lines.count, !heights.isEmpty else { return nil }
         var candidates: [(amount: Int64, line: String, height: Double)] = []
         for (index, line) in lines.enumerated() {
-            guard let amount = parseAmounts(line).max() else { continue }
+            guard hasDecimalAmount(line), let amount = parseAmounts(line).max() else { continue }
             candidates.append((amount, line, heights[index]))
         }
         guard candidates.count >= 3 else { return nil }
@@ -477,8 +493,20 @@ public enum ReceiptOCR {
         return (top.amount, top.line)
     }
 
-    /// 明细行金额求和。识别"像商品行"的行：含文字 + 恰有一个金额，
-    /// 且不是合计/支付行、不是优惠折扣行（parseAmounts 只取正数，优惠行会把钱加反）。
+    /// 明细行金额求和。识别"像商品行"的行，四条判定缺一不可。
+    ///
+    /// 为什么这么严：真实小票的失败正是"把非商品行当成钱加进去"。
+    /// 实测芙蓉堂小票（六列表格，OCR 逐行结果见回归测试），旧判定把这三类都算成了商品：
+    ///   厅： 二楼包间 客位：301-陆      → **客位号 301** 被当成 ¥301.00
+    ///   服务员： … 上午11:19:3€        → 时间残片 3 被当成 ¥3.00
+    ///   品项發： 697.00 最低消费补齐：0.00 → **总额行** 697 被当成一道菜
+    /// 三者相加得 ¥1006——比票面最大金额（697）还大，显然荒谬。
+    ///
+    /// 四条判定：
+    ///   1. 含文字说明（纯数字行多半是编号/数量）；
+    ///   2. 行内**恰好一个**数字（含 0 与负数一起数）——汇总行"品项费 697.00 最低消费补齐 0.00"有两个；
+    ///   3. 该数字**带小数点**（中文 POS 的价格一律两位小数）——客位号 301、时间残片 3 都不带；
+    ///   4. 不是合计/支付/优惠行（parseAmounts 只取正数，优惠行会把钱加反）。
     static func itemizedSum(in lines: [String]) -> (sumMinor: Int64, lineCount: Int, lastLine: String) {
         let exclude = paidKeywords + sumKeywords + subtotalKeywords
             + ["优惠", "折扣", "减免", "抹零", "折后", "找零", "账单", "单号", "订单", "电话", "会员", "桌号", "时间", "日期"]
@@ -488,15 +516,66 @@ public enum ReceiptOCR {
         for line in lines {
             let lower = line.lowercased()
             if exclude.contains(where: { lower.contains($0.lowercased()) }) { continue }
-            let amounts = parseAmounts(line)
-            guard amounts.count == 1, let amount = amounts.first, amount > 0 else { continue }
             // 商品行必须带文字说明（纯数字行多半是编号/数量）
             guard line.rangeOfCharacter(from: .letters) != nil else { continue }
-            sum += amount
+            let tokens = parseAmountTokens(line)          // 含 0 与负数，能看出"一行两个数"
+            guard tokens.count == 1, tokens[0] > 0 else { continue }
+            guard hasDecimalAmount(line) else { continue }
+            sum += tokens[0]
             count += 1
             last = line
         }
         return (sum, count, last)
+    }
+
+    /// 行内是否存在**带小数点**的金额。用于把编号/时间残片挡在商品行之外
+    /// （「客位：301-陆」的 301、「上午 11:19」的 3 都不带小数点）。
+    static func hasDecimalAmount(_ text: String) -> Bool {
+        var cleaned = text.replacingOccurrences(of: ",", with: "")
+        for pattern in dateTimePatterns {
+            cleaned = cleaned.replacingOccurrences(of: pattern, with: " ", options: .regularExpression)
+        }
+        return cleaned.range(of: "\\d+\\.\\d{1,2}", options: .regularExpression) != nil
+    }
+
+    /// 汇总区块的「实收」推算——**标签丢失时的兜底**。
+    ///
+    /// 真实场景（用户实测的芙蓉堂小票，原图可复现）：Vision 把底部汇总区的标签
+    /// 「应收 / 优惠 / 实收 / 收款 / 找零」**一个都没读出来**，只剩 5 个裸数字：
+    ///   697.00 / 88.00 / 609.00 / 0.00 / -609.00
+    /// 关键词层因此全线失效（关键词一个都不在），于是落入"明细求和"给出 ¥1006。
+    ///
+    /// 但这列数字本身带着很强的结构：中文 POS 的汇总区顺序固定为
+    ///   应收 − 优惠 = 实收，且 找零 = 收款 − 实收。
+    /// 于是"头两个正数之差恰好等于这列里的另一个数"就能把实收认出来（697 − 88 = 609）。
+    /// **完全不依赖任何一行文字**，所以标签读不出来也成立。
+    ///
+    /// 触发条件刻意收得很紧（避免把"竖排的几道菜单价"误认成汇总区）：
+    /// 必须是**末尾一整段纯数字行**（每行恰好一个数、不含任何文字）、至少 3 个、
+    /// 且头两个正数满足 应收 > 优惠 > 0 与 应收 − 优惠 真的出现在这列里。
+    static func summaryBlockNet(in lines: [String]) -> (amount: Int64, line: String, gross: Int64, discount: Int64)? {
+        var runs: [[(text: String, value: Int64)]] = []
+        var current: [(text: String, value: Int64)] = []
+        for line in lines {
+            let hasLetters = line.rangeOfCharacter(from: .letters) != nil
+            let tokens = hasLetters ? [] : parseAmountTokens(line)
+            if !hasLetters, tokens.count == 1 {
+                current.append((line, tokens[0]))
+            } else {
+                if !current.isEmpty { runs.append(current) }
+                current = []
+            }
+        }
+        if !current.isEmpty { runs.append(current) }
+        // 取**最后一段**：票尾可能有页脚文字行（收款员/地址），但它们不会成为数字段
+        guard let block = runs.last, block.count >= 3 else { return nil }
+
+        let values = block.map(\.value)
+        let gross = values[0], discount = values[1]
+        guard gross > 0, discount > 0, gross > discount else { return nil }
+        let net = gross - discount
+        guard values.dropFirst(2).contains(net) else { return nil }
+        return (net, block.map(\.text).joined(separator: " / "), gross, discount)
     }
 
 
