@@ -21,6 +21,43 @@ extension LedgerStore: GoalsPort {
         return goal
     }
 
+    /// 修改目标（名称/金额/截止日）。
+    ///
+    /// 为什么必须有：目标此前**只能创建**——写错金额或改主意就永远卡在那里，
+    /// 而错误的目标会一直参与决策硬门槛与"每月需存"的计算（错误的建议会一直跟着用户）。
+    @discardableResult
+    public func updateGoal(
+        id: GoalID, name: String, targetMinor: Int64, deadline: Date?
+    ) async throws -> GoalDefinition {
+        guard targetMinor > 0 else { throw LedgerError.invalidAmount }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw CategoryEditError.emptyName }
+        guard let existing = try await findGoal(id: id) else {
+            throw LedgerError.unknownTransaction(id.rawValue)
+        }
+        try db.run(
+            """
+            UPDATE goals SET name = ?, target_minor = ?, deadline = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            [
+                .text(trimmed), .int(targetMinor),
+                deadline.map { .text(ISO8601.string(from: $0)) } ?? .null,
+                .text(ISO8601.string(from: Date())), .text(id.rawValue.uuidString),
+            ]
+        )
+        return GoalDefinition(
+            id: existing.id, name: trimmed, targetMinor: targetMinor,
+            currency: existing.currency, deadline: deadline, createdAt: existing.createdAt
+        )
+    }
+
+    /// 删除目标（用户建的，用户能删）。
+    /// 只删目标本身：里程碑/评估都是按需派生的，不落库。
+    public func deleteGoal(id: GoalID) async throws {
+        try db.run("DELETE FROM goals WHERE id = ?", [.text(id.rawValue.uuidString)])
+    }
+
     public func fetchGoals() async throws -> [GoalDefinition] {
         try db.rows("SELECT * FROM goals ORDER BY created_at").compactMap(Self.goal(from:))
     }

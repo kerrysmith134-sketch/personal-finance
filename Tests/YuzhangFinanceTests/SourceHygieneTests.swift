@@ -351,4 +351,43 @@ final class SourceHygieneTests: XCTestCase {
                       "文字用了固定字号（不随系统文字大小缩放），请改用 YZTypography 的语义字号：\n"
                       + offenders.joined(separator: "\n"))
     }
+
+    /// **用户发起的写入不许用 `try?` 吞失败**（本项目红线："我明明改了啊"就是这么来的）。
+    /// 读方法（fetch*）用 `try?` 回落空值是另一回事；这里只盯写方法。
+    /// 允许清单列的是"内部记账"类写入：失败只影响分析质量，不影响用户看到的事实，
+    /// 每条都写清理由（想加新的一条，就得先回答"失败了用户会怎样"）。
+    func testUserInitiatedWritesDoNotSwallowErrors() throws {
+        let writePrefixes = ["record", "set", "save", "delete", "update", "rename", "create",
+                             "revoke", "wipe", "restore", "import", "confirm", "seed"]
+        // 内部记账（失败不改变用户看到的事实；用户无从察觉也不影响正确性）
+        let allowedSymbols: Set<String> = [
+            "abandonStaleAIRuns",        // 启动时清理被杀进程留下的 running 孤儿
+            "recordPriorityDecision",    // 注意力仲裁的内部日志
+            "recordIntervention",        // 干预队的内部日志
+            "savePersonalModelSnapshot", // 画像快照（派生数据，下次刷新会重算）
+            "saveMemoryItem",            // 学习记忆（失败即"这次没学到"，不影响已记的账）
+            "logLearningVerdict",        // 学习判决留档
+            "createDirectory",           // 文件系统准备
+            "restoreBackup",             // 备份恢复：调用方有自己的错误分支（见 restoreBackupFile）
+        ]
+        var offenders: [String] = []
+        for file in swiftFiles(under: "App") {
+            let relative = file.path.replacingOccurrences(of: repositoryRoot.path + "/", with: "")
+            for (index, line) in try String(contentsOf: file, encoding: .utf8)
+                .components(separatedBy: .newlines).enumerated() {
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.hasPrefix("//") { continue }
+                guard trimmed.contains("try?") else { continue }
+                for prefix in writePrefixes where trimmed.contains("store.\(prefix)") || trimmed.contains("api.\(prefix)") {
+                    let symbol = trimmed.split(separator: "(").first.map(String.init) ?? trimmed
+                    let name = symbol.split(separator: ".").last.map(String.init) ?? symbol
+                    if allowedSymbols.contains(name) { continue }
+                    offenders.append("\(relative):\(index + 1)  \(trimmed)")
+                }
+            }
+        }
+        XCTAssertTrue(offenders.isEmpty,
+                      "用户发起的写入被 try? 吞掉了（失败时要如实告知，不许静默）：\n"
+                      + offenders.joined(separator: "\n"))
+    }
 }

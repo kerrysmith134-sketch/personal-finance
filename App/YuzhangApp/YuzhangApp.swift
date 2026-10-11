@@ -1380,11 +1380,57 @@ final class AppModel {
         return f.string(from: date)
     }
 
+    /// 改目标（名称/金额/截止日）。此前目标**只能创建**——写错金额就永远卡住，
+    /// 而错误的目标会持续参与决策硬门槛与"每月需存"。
+    @MainActor
+    func updateGoal(_ goal: GoalDefinition, name: String, targetYuan: Int64, deadline: Date?) async {
+        guard let store else { return }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            notice("目标名不能为空", isError: true)
+            return
+        }
+        guard targetYuan > 0 else {
+            notice("目标金额要大于 0", isError: true)
+            return
+        }
+        do {
+            _ = try await store.updateGoal(
+                id: goal.id, name: trimmed, targetMinor: targetYuan * 100, deadline: deadline
+            )
+        } catch {
+            notice("保存目标失败：\(error.localizedDescription)", isError: true)
+            return
+        }
+        notice("已更新「\(trimmed)」")
+        await refresh()
+    }
+
+    /// 删除目标。
+    @MainActor
+    func deleteGoal(_ goal: GoalDefinition) async {
+        guard let store else { return }
+        do { try await store.deleteGoal(id: goal.id) }
+        catch {
+            notice("删除目标失败：\(error.localizedDescription)", isError: true)
+            return
+        }
+        notice("已删除目标「\(goal.name)」")
+        await refresh()
+    }
+
     /// 用户对一条干预的回应（记录结果回流：Intervention Precision 的度量基础）。
     @MainActor
     func respond(to item: WorkItem, outcome: InterventionOutcome) async {
         guard let store, let id = interventionIDs[item.episodeKey] else { return }
-        try? await store.recordInterventionOutcome(id: id, outcome: outcome.rawValue, at: Date())
+        // 这是用户亲自表达的反馈（"知道了/不用了"）——失败必须说话，
+        // 否则"我点过了它又来问"（回流数据缺失会让精确度指标失真）
+        do {
+            try await store.recordInterventionOutcome(id: id, outcome: outcome.rawValue, at: Date())
+        } catch {
+            notice("这条反馈没记上：\(error.localizedDescription)", isError: true)
+            return
+        }
         if outcome == .dismissed || outcome == .acted {
             workQueue.removeAll { $0.id == item.id }
         }
@@ -1411,7 +1457,14 @@ final class AppModel {
     @MainActor
     func setCategoryBudget(_ categoryID: CategoryID, monthlyYuan: Int64?) async {
         guard let store else { return }
-        try? await store.setCategoryBudget(categoryID: categoryID, monthlyMinor: monthlyYuan.map { $0 * 100 })
+        // 用户发起的写入**不许 try? 吞失败**：失败要说话（曾因静默吞掉，出现"我明明设了预算"的投诉）
+        do {
+            try await store.setCategoryBudget(categoryID: categoryID, monthlyMinor: monthlyYuan.map { $0 * 100 })
+        } catch {
+            notice("保存预算失败：\(error.localizedDescription)", isError: true)
+            return
+        }
+        notice(monthlyYuan.map { "已把预算设为 ¥\($0)/月" } ?? "已取消该分类的预算")
         await refresh()
     }
 
@@ -1747,7 +1800,16 @@ final class AppModel {
     @MainActor
     func addAccount(name: String) async {
         guard let store else { return }
-        _ = try? await store.createAccount(name: name, type: .bank, currency: .cny)
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        do {
+            let account = try await store.createAccount(name: trimmed, type: .bank, currency: .cny)
+            notice("已添加账户「\(account.name)」")
+        } catch {
+            // 用户手输的写入：失败要说清（此前 try? 静默，出现"点了添加没反应"）
+            notice("添加账户失败：\(error.localizedDescription)", isError: true)
+            return
+        }
         await refresh()
     }
 
@@ -2095,11 +2157,16 @@ final class AppModel {
         // 不会在下次启动时又冒出来——丢弃是用户的明确决定。
         for occurrence in materialization.occurrences {
             let final = materialization.updatedPlans.first { $0.id == occurrence.planID }
-            try? await store.recordRecurringOccurrence(
-                occurrence,
-                planNextDueAt: occurrence.nextDueAfter,
-                generatedCount: final?.generatedCount ?? 1
-            )
+            do {
+                try await store.recordRecurringOccurrence(
+                    occurrence,
+                    planNextDueAt: occurrence.nextDueAfter,
+                    generatedCount: final?.generatedCount ?? 1
+                )
+            } catch {
+                // 这一期没记上，下次启动会**又生成一次**草稿（用户会以为它反复出现）→ 必须说话
+                notice("重复计划「\(occurrence.planID.rawValue.prefix(8))…」这一期没记上，下次可能再提示一次：\(error.localizedDescription)", isError: true)
+            }
         }
         await reloadRecurringPlans()
         let generated = materialization.occurrences.count
@@ -2294,6 +2361,12 @@ final class AppModel {
 
 // MARK: - 根视图（Home = State，首卡 Safe-to-Spend）
 
+/// sheet(item:) 需要 Identifiable：包一层。
+struct GoalBox: Identifiable {
+    let value: GoalDefinition
+    var id: UUID { value.id.rawValue }
+}
+
 struct RootView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(AppModel.self) private var model
@@ -2325,6 +2398,11 @@ struct RootView: View {
     @State private var selectedTab: Int = RootView.debugTabOverride ?? 0
     /// QA/截图：语音自动开始聆听（`yuzhang.debugVoice`，直接读沙盒 plist）。由输入条消费后置回 false。
     @State private var voiceAutoStartRequested = UserDefaults.standard.bool(forKey: "yuzhang.debugVoice")
+    /// 正在编辑的目标（点目标卡进入；此前目标只能创建）
+    @State private var editingGoal: GoalDefinition?
+    @State private var goalNameInput = ""
+    @State private var goalAmountInput = ""
+    @State private var goalDeadlineInput: Date?
 
     /// QA/截图：把证据链默认展开（`yuzhang.debugExpandEvidence`）。
     /// 证据链藏在折叠里是刻意的，但要核验它渲染成什么样，就得先能看到它。
@@ -2394,6 +2472,57 @@ struct RootView: View {
             OnboardingView()
                 .environment(model)
                 .interactiveDismissDisabled()
+        }
+        // 目标编辑：改金额/名称/截止日（此前目标**只能创建**，写错就永远卡住）
+        .sheet(item: Binding(
+            get: { editingGoal.map(GoalBox.init) },
+            set: { if $0 == nil { editingGoal = nil } }
+        )) { box in
+            NavigationStack {
+                Form {
+                    Section {
+                        TextField("目标名（例如：旅行基金）", text: $goalNameInput)
+                        TextField("目标金额（元）", text: $goalAmountInput)
+                            .keyboardType(.numberPad)
+                    } footer: {
+                        Text("金额是「要存到多少」，不是每月要存多少。")
+                    }
+                    Section {
+                        if goalDeadlineInput == nil {
+                            Button("设置截止日") { goalDeadlineInput = Date().addingTimeInterval(90 * 86_400) }
+                        } else {
+                            DatePicker("截止日", selection: Binding(
+                                get: { goalDeadlineInput ?? Date() },
+                                set: { goalDeadlineInput = $0 }
+                            ), displayedComponents: .date)
+                            Button("清除截止日") { goalDeadlineInput = nil }
+                        }
+                    }
+                    Section {
+                        Button(role: .destructive) {
+                            let goal = box.value
+                            editingGoal = nil
+                            Task { await model.deleteGoal(goal) }
+                        } label: { Label("删除这个目标", systemImage: "trash") }
+                    }
+                }
+                .navigationTitle("编辑目标")
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("取消") { editingGoal = nil }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("保存") {
+                            let goal = box.value
+                            let name = goalNameInput
+                            let yuan = Int64(goalAmountInput.trimmingCharacters(in: .whitespaces)) ?? 0
+                            let deadline = goalDeadlineInput
+                            editingGoal = nil
+                            Task { await model.updateGoal(goal, name: name, targetYuan: yuan, deadline: deadline) }
+                        }
+                    }
+                }
+            }
         }
         .sheet(item: Binding(
             get: { model.evidenceTitle.map(EvidenceTitle.init) },
@@ -3377,7 +3506,20 @@ struct RootView: View {
                     .background(.background.secondary, in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
             } else {
                 ForEach(model.goalProgress, id: \.goal.id) { entry in
-                    goalCard(entry.goal, entry.progress)
+                    Button {
+                        editingGoal = entry.goal
+                        goalNameInput = entry.goal.name
+                        goalAmountInput = String(entry.goal.targetMinor / 100)
+                        goalDeadlineInput = entry.goal.deadline
+                    } label: {
+                        goalCard(entry.goal, entry.progress)
+                    }
+                    .buttonStyle(YZPressable())
+                    .contextMenu {
+                        Button(role: .destructive) {
+                            Task { await model.deleteGoal(entry.goal) }
+                        } label: { Label("删除目标", systemImage: "trash") }
+                    }
                 }
             }
         }
