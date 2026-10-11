@@ -975,6 +975,8 @@ final class AppModel {
         let learningEvaluations = LearningRuntime.evaluate(
             candidates: LearningRuntime.mineCandidates(profile: profile, incomeModel: incomeModel, reference: Date()),
             existingActiveKeys: Set(memories.filter(\.isActive).map(\.key)),
+            // 用户收回过的 key 不再自动学回来（撤销要"粘住"，否则"能收回"是空话）
+            revokedKeys: Set(memories.filter(\.isRevoked).map(\.key)),
             reference: Date(), now: Date()
         )
         for evaluation in learningEvaluations {
@@ -1546,6 +1548,17 @@ final class AppModel {
                     nextCharge: series.nextExpectedAt)
         }
         .sorted { $0.nextCharge < $1.nextCharge }
+    }
+
+    /// 收回一条**长期记忆**（偏好/行为模式）。撤销标注 revoked 而不是物理删除——
+    /// 审计要能回答"曾学到过什么、何时被收回"；同时它会进 revokedKeys，避免被重新学回来。
+    @MainActor
+    func revokeMemory(_ item: MemoryItem) async {
+        guard let store else { return }
+        do { try await store.revokeMemoryItem(key: item.key) }
+        catch { notice("收回失败：\(error.localizedDescription)", isError: true); return }
+        notice("已收回「\(item.value)」，以后不会再自动学它")
+        await refresh()
     }
 
     /// 撤销一条学习（Trust：用户可收回 AI 学到的东西）。

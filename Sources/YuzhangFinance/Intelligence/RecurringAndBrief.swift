@@ -170,8 +170,12 @@ public enum BriefEngine {
                     detail: "折算后比基线多 \(money(comparison.deltaMinor))，\(top)。"
                 ))
             }
-            // 预测：仅当已存在超速信号时提示（值得知道，不需要每次都报预测）
-            if comparison.deltaPercent >= policy.spikeDeltaPercent,
+            // 预测：仅当已存在**实质性**超速信号时提示。
+            // 注意是"金额 + 百分比"双门槛：只看百分比的话，
+            // 「上月每天 ¥1、本月每天 ¥2」（涨 100%）会报出「未来 30 天预计支出约 ¥60」，
+            // 占据本该留给要紧事的注意力位。金额门槛用的就是 policy 里那条实质性常量。
+            if comparison.deltaMinor >= policy.spikeDeltaMinor,
+               comparison.deltaPercent >= policy.spikeDeltaPercent,
                let forecast = ForecastEngine.expenseForecast(
                    transactions: transactions, reference: reference,
                    lookbackDays: 30, days: 30, currency: currency
@@ -229,7 +233,17 @@ public enum BriefEngine {
         // 仲裁：Attention Budget —— 1 Primary + 2 Secondary，超出部分静默（不等于不存在）
         let primaries = Array(candidates.filter { $0.tier == .primary }.prefix(policy.maxPrimary))
         let secondaries = Array(candidates.filter { $0.tier == .secondary }.prefix(policy.maxSecondary))
-        return Brief(items: primaries + secondaries, calculations: calculations)
+        let items = primaries + secondaries
+        var finalCalculations = calculations
+        if items.isEmpty {
+            // 空态也要给口径：让用户分得清"检查过、没问题"和"没看"
+            //（「一切正常」是合法答案，但必须是被检查过的结论）
+            finalCalculations.append(
+                "已检查：本月支出与基线的折算对比（超过 \(money(policy.spikeDeltaMinor)) 或 \(Int(policy.spikeDeltaPercent))% 才提醒）、"
+                + "目标进度偏离、未来 \(policy.upcomingDays) 天内的固定扣费 —— 都没有达到需要打扰你的程度"
+            )
+        }
+        return Brief(items: items, calculations: finalCalculations)
     }
 
 }

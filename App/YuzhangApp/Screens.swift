@@ -1771,40 +1771,84 @@ struct ProLockedCard: View {
     }
 }
 
-/// 已记住的商户→分类映射（可撤销）。数量随使用增长，故独立成页。
+/// 语账如何理解我：① 商户→分类映射；② **长期记忆（偏好/行为模式）**。
+/// 两者都要可见、可收回——记忆此前只有后端接口、界面无处可点，
+/// 等于"AI 学到的东西你能收回"在界面上没兑现。
 struct LearnedMappingsScreen: View {
     @Environment(AppModel.self) private var model
 
+    private var activeMemories: [MemoryItem] { model.memories.filter(\.isActive) }
+
     var body: some View {
         List {
-            if model.learnedMappings.isEmpty {
-                ContentUnavailableView(
-                    "还没有学习记录", systemImage: "brain.head.profile",
-                    description: Text("你每次确认或修改分类，语账都会记住。")
-                )
-            } else {
-                Section {
-                    ForEach(model.learnedMappings, id: \.merchant) { mapping in
-                        HStack(spacing: 12) {
-                            CategoryBadge(name: mapping.category)
-                            Text(mapping.merchant)
-                            Spacer()
-                            Image(systemName: "arrow.right").font(YZTypography.meta).foregroundStyle(.tertiary)
-                            Text(mapping.category).font(.subheadline).foregroundStyle(.secondary)
-                        }
-                        .frame(minHeight: 44)
-                        .swipeActions(edge: .trailing) {
-                            Button(role: .destructive) {
-                                Task { await model.forgetMapping(mapping.merchant) }
-                            } label: { Label("撤销", systemImage: "arrow.uturn.backward") }
-                        }
-                    }
-                } footer: {
-                    Text("左滑撤销：AI 学到的东西，你随时能收回。撤销只影响以后的自动分类，不改动已有账目。")
+            Section {
+                if model.learnedMappings.isEmpty {
+                    Text("还没有记住的商户分类").font(YZTypography.meta).foregroundStyle(.secondary)
                 }
+                ForEach(model.learnedMappings, id: \.merchant) { mapping in
+                    HStack(spacing: 12) {
+                        CategoryBadge(name: mapping.category)
+                        Text(mapping.merchant)
+                        Spacer()
+                        Image(systemName: "arrow.right").font(YZTypography.meta).foregroundStyle(.tertiary)
+                        Text(mapping.category).font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    .frame(minHeight: 44)
+                    .swipeActions(edge: .trailing) {
+                        Button(role: .destructive) {
+                            Task { await model.forgetMapping(mapping.merchant) }
+                        } label: { Label("撤销", systemImage: "arrow.uturn.backward") }
+                    }
+                }
+            } header: {
+                Text("商户 → 分类（\(model.learnedMappings.count)）")
+            } footer: {
+                Text("左滑撤销：撤销只影响以后的自动分类，不改动已有账目。")
+            }
+
+            Section {
+                if activeMemories.isEmpty {
+                    Text("还没有记住的偏好或行为模式").font(YZTypography.meta).foregroundStyle(.secondary)
+                }
+                ForEach(activeMemories, id: \.id) { item in
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack {
+                            Text(item.value).font(YZTypography.primary)
+                            Spacer()
+                            Text(kindLabel(item.kind))
+                                .font(YZTypography.micro)
+                                .padding(.horizontal, 6).padding(.vertical, 1)
+                                .background(Color.accentColor.opacity(0.12), in: Capsule())
+                                .foregroundStyle(Color.accentColor)
+                        }
+                        Text("证据 \(item.evidenceCount) 次 · 置信 \(Int(item.confidence * 100))% · 有效 \(item.scopeDays) 天")
+                            .font(YZTypography.micro).foregroundStyle(.tertiary)
+                    }
+                    .frame(minHeight: 44)
+                    .swipeActions(edge: .trailing) {
+                        Button(role: .destructive) {
+                            Task { await model.revokeMemory(item) }
+                        } label: { Label("收回", systemImage: "arrow.uturn.backward") }
+                    }
+                }
+            } header: {
+                Text("语账记住的事（\(activeMemories.count)）")
+            } footer: {
+                Text("这些是语账从重复行为里确认的偏好（经过学习防火墙：证据充足、前后一致、金额够显著）。左滑收回后，它不会再自动学回来。")
             }
         }
         .navigationTitle("语账如何理解我")
+    }
+
+    private func kindLabel(_ kind: MemoryKind) -> String {
+        switch kind {
+        case .userStatement: return "你说的"
+        case .explicitPreference: return "你的设定"
+        case .behavioralPattern: return "行为模式"
+        case .inferredPreference: return "推断"
+        case .merchantMapping: return "商户映射"
+        case .calibration: return "校准"
+        }
     }
 }
 

@@ -80,12 +80,18 @@ public enum LearningRuntime {
     public static func evaluate(
         candidates: [LearningCandidate],
         existingActiveKeys: Set<String>,
+        revokedKeys: Set<String> = [],
         reference: Date,
         now: Date
     ) -> [Evaluation] {
         candidates.compactMap { candidate in
             // 已有同 key 生效记忆且值未变 → 不重复评估（幂等，避免每次刷新都写一遍）
             if existingActiveKeys.contains(candidate.key) { return nil }
+            // **用户收回过的 key 不再自动学习**。
+            // 此前只看"当前生效的记忆"，于是删掉一条之后，同一份证据下次刷新就被重新学回来——
+            // 「AI 学到的东西你能收回」在实现上等于空话（收回只在下次刷新前有效）。
+            // 撤销是用户的显式决定，优先级高于学习：要重新启用得由用户自己再确认一次。
+            if revokedKeys.contains(candidate.key) { return nil }
             let decision = LearningFirewall.evaluate(candidate)
             let (memory, _) = LearningFirewall.toMemory(candidate, createdAt: now)
             return Evaluation(candidate: candidate, decision: decision, memory: memory)
