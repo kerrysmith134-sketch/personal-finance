@@ -73,4 +73,39 @@ final class LegalTextTests: XCTestCase {
             XCTAssertTrue(document.contains(LegalText.privacyPolicyEffectiveDate))
         }
     }
+
+    /// 第 22 轮：**政策有实质性变更时必须再告知一次**。
+    /// 这条逻辑早就写在 `LegalConsent.needsNotice` 里，但 App 里**没有任何界面读它**——
+    /// 也就是说政策改版时用户永远不会被告知（合规上不允许）。
+    /// 这一组把语义钉住，界面那侧由 `AboutPrivacyScreen` 的"待阅读"入口兑现。
+    func testPolicyUpgradeRequiresFreshNotice() {
+        let current = LegalText.privacyPolicyVersion
+        // 没同意过 → 要告知
+        XCTAssertTrue(LegalConsent.needsNotice(acceptedVersion: nil, currentVersion: current))
+        // 同意过当前版本 → 不再打扰
+        XCTAssertFalse(LegalConsent.needsNotice(acceptedVersion: current, currentVersion: current))
+        // 政策升版（用户同意的是旧版）→ 必须再告知
+        XCTAssertTrue(LegalConsent.needsNotice(acceptedVersion: "v0.9", currentVersion: current))
+    }
+
+    /// 版本号必须是有实质内容的字符串（空串会让"已同意"判定失效：空 == 空 就永远不需要告知）。
+    func testPolicyVersionIsMeaningful() {
+        XCTAssertFalse(LegalText.privacyPolicyVersion.isEmpty)
+        XCTAssertTrue(LegalConsent.needsNotice(acceptedVersion: "", currentVersion: LegalText.privacyPolicyVersion),
+                      "空版本号等于没同意过 → 必须告知（而不是被当成已同意）")
+    }
+
+    /// 第 22 轮：「每周摘要」的排期必须是**每周重复**且可取消。
+    /// 此前排的是"下一次周日 + repeats:false + 随机 ID"：名不副实（一辈子只响一次），
+    /// 重复开启会叠加多条，关了也取消不掉（没有 ID 可取消）。
+    func testWeeklySummaryScheduleIsWeeklyAndCancellable() {
+        XCTAssertEqual(WeeklySummarySchedule.weekday, 1, "Calendar 里 1 = 周日")
+        XCTAssertEqual(WeeklySummarySchedule.hour, 20)
+        let components = WeeklySummarySchedule.triggerComponents()
+        XCTAssertEqual(components.weekday, 1)
+        XCTAssertEqual(components.hour, 20)
+        XCTAssertEqual(components.minute, 0)
+        // 固定标识符：开启即替换、关闭可取消（随机 UUID 做不到这两件事）
+        XCTAssertEqual(WeeklySummarySchedule.identifier, "yuzhang.weekly-summary")
+    }
 }

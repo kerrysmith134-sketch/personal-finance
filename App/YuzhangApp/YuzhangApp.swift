@@ -41,6 +41,22 @@ enum LaunchMetrics {
         }
     }
 
+    /// 展示用的启动耗时文案。
+    ///
+    /// 优先"冷启动到首帧"；首次启动可能没打上首帧点，这时**退回刷新耗时**——
+    /// 此前 `lastRefreshMs` 一直在写、却没人读，于是关于页只能显示"未记录"，
+    /// 把一个已经测到的数字藏了起来（回落值本来就该被用上）。
+    static var displayText: String {
+        if let ms = lastLaunchMs { return "\(ms) ms" }
+        if let ms = lastRefreshMs { return "约 \(ms) ms（首次启动）" }
+        return "未记录"
+    }
+
+    /// 首次启动时的回落值（首屏未打点）。
+    static var lastRefreshMs: Int? {
+        UserDefaults.standard.object(forKey: "yuzhang.lastRefreshMs") as? Int
+    }
+
     /// 冷启动总时长（到首页首帧），未记录时为 nil。
     static var lastLaunchMs: Int? {
         UserDefaults.standard.object(forKey: "yuzhang.lastLaunchMs") as? Int
@@ -179,28 +195,48 @@ final class AppModel {
     /// 记住用户已阅读当前版本的政策（政策更新后会再次告知）。
     func recordLegalConsent() {
         UserDefaults.standard.set(LegalText.privacyPolicyVersion, forKey: LegalConsent.acceptedPolicyVersionKey)
+        needsPrivacyNotice = false
     }
 
     /// 政策有实质性变更时，回到 App 也再告知一次。
-    nonisolated var needsPrivacyNotice: Bool {
-        LegalConsent.needsNotice(
-            acceptedVersion: UserDefaults.standard.string(forKey: LegalConsent.acceptedPolicyVersionKey)
-        )
-    }
+    ///
+    /// 用**存储属性**而不是计算属性：计算属性读 UserDefaults，@Observable 追踪不到，
+    /// 界面在用户点"我已阅读"之后不会重绘。
+    /// 此前 `needsPrivacyNotice` 是个没人调用的计算属性——政策改版时用户永远不会被告知。
+    private(set) var needsPrivacyNotice: Bool = LegalConsent.needsNotice(
+        acceptedVersion: UserDefaults.standard.string(forKey: LegalConsent.acceptedPolicyVersionKey)
+    )
 
     func completeOnboarding() {
         UserDefaults.standard.set(true, forKey: "yuzhang.onboarding.done")
         onboardingDone = true
     }
 
+    /// 每周摘要开关（用户可开可关）。此前只有 onboarding 那一个"开启"写入点，
+    /// 用户一旦开了就再也关不掉——通知这种打扰型设置不能只能开不能关。
+    @MainActor
+    func setWeeklyPush(_ enabled: Bool) async {
+        UserDefaults.standard.set(enabled, forKey: "yuzhang.weeklyPush.enabled")
+        weeklyPushEnabled = enabled
+        if enabled {
+            await enableWeeklyPushFromOnboarding()
+        } else {
+            UserNotificationReminderPort().cancelWeeklySummary()
+            notice("已关闭每周摘要")
+        }
+    }
+
     /// 开启每周摘要推送（首次前弹权限；CocoaPods 无）。每周日 20:00。
     @MainActor
     func enableWeeklyPushFromOnboarding() async {
         let port = UserNotificationReminderPort()
-        let nextSunday20 = Self.nextWeekday(1, hour: 20)
-        if (try? await port.schedule(title: "本周财务摘要：打开语账看看这周的钱去了哪", at: nextSunday20)) != nil {
+        // 每周重复（此前排的是"下一次周日"且只响一次，与「每周摘要」这个名字不符）
+        do {
+            try await port.scheduleWeekySummary()
             UserDefaults.standard.set(true, forKey: "yuzhang.weeklyPush.enabled")
             weeklyPushEnabled = true
+        } catch {
+            notice("开启每周摘要失败：\(error.localizedDescription)", isError: true)
         }
     }
 

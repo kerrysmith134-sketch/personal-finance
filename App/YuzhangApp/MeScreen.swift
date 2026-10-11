@@ -67,6 +67,7 @@ struct MeScreen: View {
                 // 三、AI（可选增强 + 审计）
                 cloudAISection
                 aiRunsSection
+                notificationSection
 
                 // 四、数据与换机（导出/备份/导入/同步）
                 dataSection
@@ -397,6 +398,21 @@ struct MeScreen: View {
 
     // MARK: - 四、数据与换机
 
+    private var notificationSection: some View {
+        Section {
+            Toggle("每周摘要", isOn: Binding(
+                get: { model.weeklyPushEnabled },
+                set: { value in Task { await model.setWeeklyPush(value) } }
+            ))
+            .frame(minHeight: 44)
+        } header: {
+            Label("通知", systemImage: "bell")
+        } footer: {
+            // 说清它到底控制什么：摘要每周日 20:00；只有需要你注意的事才单独提醒（无事不打扰）
+            Text("开启后每周日 20:00 推送一次本周摘要；只有需要你注意的事才会单独提醒。随时可以关掉。")
+        }
+    }
+
     private var dataSection: some View {
         Section {
             // 两个导出按钮都要**先产出文件再弹面板**：
@@ -469,6 +485,15 @@ struct MeScreen: View {
                 HStack {
                     Self.itemRow("关于、隐私与条款", icon: "info.circle.fill", tint: .gray)
                     Spacer()
+                    // 政策有实质性变更时必须**再告知一次**（合规要求）。
+                    // 此前这条逻辑只有代码、没有界面入口——政策改版用户永远不知道。
+                    if model.needsPrivacyNotice {
+                        Text("待阅读")
+                            .font(YZTypography.micro.weight(.semibold))
+                            .padding(.horizontal, 6).padding(.vertical, 1)
+                            .background(Color.orange.opacity(0.18), in: Capsule())
+                            .foregroundStyle(.orange)
+                    }
                     Text("v\(AppVersion.short)").foregroundStyle(.secondary)
                 }
                 .frame(minHeight: 44)
@@ -537,6 +562,23 @@ struct AboutPrivacyScreen: View {
 
     var body: some View {
         List {
+            if model.needsPrivacyNotice {
+                Section {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label("隐私政策已更新", systemImage: "exclamationmark.bubble.fill")
+                            .font(YZTypography.primary.weight(.semibold))
+                            .foregroundStyle(.orange)
+                        Text("当前版本 \(LegalText.privacyPolicyVersion)（\(LegalText.privacyPolicyEffectiveDate) 生效）。")
+                            .font(YZTypography.meta).foregroundStyle(.secondary)
+                    }
+                    .frame(minHeight: 44)
+                    Button("我已阅读并同意") { model.recordLegalConsent() }
+                        .frame(minHeight: 44)
+                } footer: {
+                    Text("政策有实质性变更时会再告知一次；同意只记录版本号，不收集任何个人信息。")
+                }
+            }
+
             Section {
                 NavigationLink {
                     LegalDocumentScreen(title: "隐私政策", body_: LegalText.privacyPolicy)
@@ -571,7 +613,7 @@ struct AboutPrivacyScreen: View {
                 LabeledContent("版本", value: AppVersion.display)
                 LabeledContent("账本版本", value: "\(model.ledgerVersion)")
                 // 冷启动实测（真机性能验证用——不必翻容器就能读到）
-                LabeledContent("上次冷启动", value: LaunchMetrics.lastLaunchMs.map { "\($0) ms" } ?? "未记录")
+                LabeledContent("上次冷启动", value: LaunchMetrics.displayText)
                 if let stages = LaunchMetrics.lastStagesSummary {
                     Text(stages).font(YZTypography.meta).foregroundStyle(.secondary)
                 }

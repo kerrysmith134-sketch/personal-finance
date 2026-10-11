@@ -820,6 +820,28 @@ struct UserNotificationReminderPort: ReminderSchedulingPort {
         try await center.add(request)
         return id
     }
+
+    /// 每周摘要：**固定标识符 + 每周重复**。
+    /// 之前是"下一次周日 + 只响一次 + 随机 ID"——名不副实（一辈子只响一次），
+    /// 且重复开启会叠加多条、关了也取消不掉（没有 ID 可取消）。
+    func scheduleWeekySummary() async throws {
+        let center = UNUserNotificationCenter.current()
+        try await center.requestAuthorization(options: [.alert, .sound])
+        let content = UNMutableNotificationContent()
+        content.title = "语账"
+        content.body = "本周财务摘要：打开语账看看这周的钱去了哪"
+        let trigger = UNCalendarNotificationTrigger(
+            dateMatching: WeeklySummarySchedule.triggerComponents(), repeats: true
+        )
+        try await center.add(UNNotificationRequest(
+            identifier: WeeklySummarySchedule.identifier, content: content, trigger: trigger
+        ))
+    }
+
+    func cancelWeeklySummary() {
+        UNUserNotificationCenter.current()
+            .removePendingNotificationRequests(withIdentifiers: [WeeklySummarySchedule.identifier])
+    }
 }
 
 

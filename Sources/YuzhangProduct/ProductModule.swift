@@ -23,6 +23,29 @@ public enum PerformanceBudget {
 
 
 /// 报表周期（PRD §9.4：周/月/年/自定义 → v1.2 三档）。表现层逻辑，随 UI 层走。
+/// 每周摘要的排期口径（**纯逻辑，可测**）。
+///
+/// 为什么需要它：此前用"下一次周日 20:00 + repeats:false"排期，
+/// 于是名为「每周摘要」的通知**一辈子只响一次**；而且标识符是随机 UUID，
+/// 用户重复开启会排队多条、想关也关不掉（没有标识符可取消）。
+/// 现在：固定的标识符 + 每周重复触发；开启即替换、关闭即取消。
+public enum WeeklySummarySchedule {
+    /// 固定标识符：这样"再开启"是替换而不是叠加，"关闭"也取消得掉。
+    public static let identifier = "yuzhang.weekly-summary"
+    /// 周日（Calendar 的 weekday=1）20:00。
+    public static let weekday = 1
+    public static let hour = 20
+
+    public static func triggerComponents(calendar: Calendar = .current) -> DateComponents {
+        var components = DateComponents()
+        components.calendar = calendar
+        components.weekday = weekday
+        components.hour = hour
+        components.minute = 0
+        return components
+    }
+}
+
 public enum ReportPeriod: String, CaseIterable, Sendable {
     case month = "本月"
     case last30 = "近 30 天"
