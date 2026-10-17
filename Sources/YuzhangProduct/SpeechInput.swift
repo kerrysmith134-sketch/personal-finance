@@ -209,6 +209,11 @@ public final class SpeechInputService {
 
         let bufferRequest = SFSpeechAudioBufferRecognitionRequest()
         bufferRequest.shouldReportPartialResults = true
+        // 隐私承诺（LegalText §四："语音在设备端转成文字"）必须由代码兑现：
+        // 不设这个开关，iOS 可能会把音频送到 Apple 服务器做识别。
+        // 设为 true 后，端侧识别不可用时请求会直接失败 → state 变 .failed → 回落文本输入，
+        // 而不是悄悄联网。这与"识别失败回落文本输入"的既有设计正好一致。
+        bufferRequest.requiresOnDeviceRecognition = true
         self.request = bufferRequest
 
         let inputNode = audioEngine.inputNode

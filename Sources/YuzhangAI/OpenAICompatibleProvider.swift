@@ -75,7 +75,8 @@ public final class OpenAICompatibleProvider: LLMGateway, @unchecked Sendable {
             model: config.model,
             messages: [
                 .init(role: "system", content: request.systemPrompt),
-                .init(role: "user", content: request.userContent),
+                // 出网前的最后一道工序：号码类个人信息不出设备（CloudScrubber 顶部的边界说明）
+                .init(role: "user", content: CloudScrubber.scrub(request.userContent)),
             ],
             temperature: 0, // 结构化抽取需要确定性，温度 0
             response_format: .init(type: "json_object"),

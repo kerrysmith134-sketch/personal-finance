@@ -39,7 +39,7 @@ YuzhangDomain   纯领域语言。禁 SwiftUI/SQLite/Network/LLM
 YuzhangFinance  确定性金融内核：Ledger/World/State/引擎
 YuzhangAI       Agent、Runtime、Tools、LLM Gateway、Prompts
 YuzhangTrust    横切信任面：Policy/Authorization/Evidence/Audit
-YuzhangData     GRDB/SQLite 实现，Repository 依赖倒置
+YuzhangData     自研 SQLite 封装（WAL + 迁移 + actor 串行），Repository 依赖倒置
 YuzhangProduct  SwiftUI：Home / Ledger / Ask / Me（四 Tab，不加第五个）
 YuzhangShared   基础工具（日志、时间、Hash）
 ```

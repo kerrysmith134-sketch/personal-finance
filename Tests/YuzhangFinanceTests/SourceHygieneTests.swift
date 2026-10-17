@@ -268,6 +268,19 @@ final class SourceHygieneTests: XCTestCase {
                       + "新增联网行为必须同时更新隐私说明并加入白名单：\n" + offenders.joined(separator: "\n"))
     }
 
+    /// 语音识别必须**强制端侧**（`requiresOnDeviceRecognition = true`）。
+    ///
+    /// 为什么用源码检查而不是单测：SpeechInput 是 iOS 专属（`#if os(iOS)`），
+    /// macOS 测试进程根本编译不到它，单测无法触达；而隐私承诺（LegalText §四
+    /// "语音在设备端转成文字"）一旦被无意删掉这个开关，iOS 会悄悄把音频送上
+    /// Apple 服务器——这是承诺与行为分叉的高危点，必须有一道会被踩响的闸。
+    func testSpeechRecognitionIsPinnedToOnDevice() throws {
+        let url = repositoryRoot.appendingPathComponent("Sources/YuzhangProduct/SpeechInput.swift")
+        let text = try String(contentsOf: url, encoding: String.Encoding.utf8)
+        XCTAssertTrue(text.contains("requiresOnDeviceRecognition = true"),
+                      "语音识别丢了「强制端侧」开关：音频可能被送到 Apple 服务器，违背隐私承诺")
+    }
+
     /// 交易对象的每个字段都要**要么被界面用上、要么明确列入"不展示"清单**。
     ///
     /// 为什么检查这个：本轮扫荡发现两次"字段存了但界面根本不显示"——
