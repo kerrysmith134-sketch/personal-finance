@@ -14,18 +14,25 @@ import os
 
 /// 需要订阅才能用的功能。
 public enum ProFeature: String, CaseIterable, Sendable {
-    /// 云端 AI 解释与 Agentic 问答（要调用第三方模型，有真实成本）
+    /// 云端 AI 解释与 Agentic 问答。
+    ///
+    /// ⚠️ **文案纪律**：这里**不能**写成"我们替你付模型费用"——实际上：
+    ///   · 用户填的是**他自己的** API Key，调用费由他直接付给模型厂商；
+    ///   · 端侧（Apple Foundation Models）路径是系统能力，开发者零成本；
+    ///   · 本项目没有服务器，开发者侧边际成本≈0。
+    /// 所以 Pro 卖的是**深度与省心**（高级预测、异常检测、把编排与证据链跑通），
+    /// 不是"算力"。写成"算力费"既不诚实、也会在用户发现"AI 花的还是我自己的钱"时反噬。
     case cloudAI
-    /// 高级分析：支出归因、异常检测、趋势预测
+    /// 高级分析：异常日检测、30/90 天趋势预测。
     case advancedAnalysis
-    /// 小票的 LLM 判读（在 OCR 之上的语义纠错）
+    /// 小票的 LLM 判读（在 OCR 之上的语义纠错）。
     case receiptAI
 
     /// 付费墙上的一句话说明（与门控表同源）。
     public var displayName: String {
         switch self {
-        case .cloudAI: return "云端 AI 解释"
-        case .advancedAnalysis: return "高级分析"
+        case .cloudAI: return "AI 问答与解释"
+        case .advancedAnalysis: return "高级分析与预测"
         case .receiptAI: return "小票智能判读"
         }
     }
@@ -34,6 +41,7 @@ public enum ProFeature: String, CaseIterable, Sendable {
         switch self {
         case .cloudAI:
             return "用你自己的 API Key 接入模型，把数字讲成人话；理解开放式问题（「为什么这个月这么紧」）。"
+                + "Key 是你自己的，我们不接触你的账目。"
         case .advancedAnalysis:
             // 文案必须与**实际门控的位置**一致：代码里锁的是异常检测与预测这两块。
             // 支出归因属于"看自己的数据"，保持免费——写在付费墙上就是虚假宣传。
@@ -88,12 +96,48 @@ public enum SubscriptionError: Error, Equatable {
     case failed(String)
 }
 
+/// 商品列表的加载结果。
+///
+/// ## 为什么要区分"失败"与"没商品"
+///
+/// 此前两者都返回**空数组**。后果很具体：一次临时网络失败，
+/// 付费墙会说"暂时没有可订阅的商品（可能是还没配置或未登录 App Store）"——
+/// 用户不会想到"可以重试"，直接流失。而这两种情况的**行动指引完全不同**：
+///   · 没商品 = 真的没什么可买（或未配置）；
+///   · 失败   = 网络/商店暂时不可用，**值得重试**。
+public enum SubscriptionProductsResult: Sendable {
+    case loaded([SubscriptionProduct])
+    case failed(String)
+
+    public var products: [SubscriptionProduct] {
+        if case .loaded(let items) = self { return items }
+        return []
+    }
+
+    public var failureMessage: String? {
+        if case .failed(let message) = self { return message }
+        return nil
+    }
+}
+
 /// 订阅通道抽象：生产用 StoreKit 2（App 层实现），测试与预览用 Mock。
 public protocol SubscriptionPort: Sendable {
     func products() async -> [SubscriptionProduct]
+
+    /// 带失败信息的加载（**默认实现**把 `products()` 视为成功）。
+    ///
+    /// 给默认实现是为了不打断既有 Mock——它们只关心"有哪些商品"。
+    /// 真实通道（StoreKit）**应覆盖它**，因为只有那里知道失败与空列表的区别。
+    func loadProducts() async -> SubscriptionProductsResult
     func currentEntitlement() async -> Entitlement
     func purchase(productID: String) async throws -> Entitlement
     func restore() async throws -> Entitlement
+}
+
+extension SubscriptionPort {
+    public func loadProducts() async -> SubscriptionProductsResult {
+        .loaded(await products())
+    }
 }
 
 /// 门控策略——**唯一一处**决定"什么功能需要订阅"。
@@ -142,8 +186,10 @@ public final class MockSubscriptionStore: SubscriptionPort, @unchecked Sendable 
         products: [SubscriptionProduct] = [
             SubscriptionProduct(id: "com.yuzhang.pro.yearly", displayName: "语账 Pro 年付",
                                 displayPrice: "¥68.00", periodDescription: "每年"),
+            SubscriptionProduct(id: "com.yuzhang.pro.lifetime", displayName: "语账 Pro 买断",
+                                displayPrice: "¥168.00", periodDescription: "买断"),
             SubscriptionProduct(id: "com.yuzhang.pro.monthly", displayName: "语账 Pro 月付",
-                                displayPrice: "¥8.00", periodDescription: "每月"),
+                                displayPrice: "¥12.00", periodDescription: "每月"),
         ]
     ) {
         self.state = OSAllocatedUnfairLock(initialState: State(
@@ -162,6 +208,10 @@ public final class MockSubscriptionStore: SubscriptionPort, @unchecked Sendable 
 
     public func products() async -> [SubscriptionProduct] {
         state.withLock { $0.products }
+    }
+
+    public func loadProducts() async -> SubscriptionProductsResult {
+        .loaded(state.withLock { $0.products })
     }
 
     public func currentEntitlement() async -> Entitlement {

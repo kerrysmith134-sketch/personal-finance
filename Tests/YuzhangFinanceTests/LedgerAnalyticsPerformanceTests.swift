@@ -79,26 +79,56 @@ final class LedgerAnalyticsPerformanceTests: XCTestCase {
     }
 
     /// 单笔账本规模翻 4 倍，耗时不应翻 16 倍（粗粒度 Anti-O(n²) 哨兵）。
+    ///
+    /// ## 这个测试曾经**不稳定**（实测同一命令 1/0/0 三次），所以测量方法重写过
+    ///
+    /// 原写法：先把 5k 跑 3 轮取最好，再把 20k 跑 3 轮取最好，然后比比值。
+    /// 两个问题：
+    ///   1. **两侧处在不同的机器负载下**——5k 那三轮可能都跑在空闲窗口，
+    ///      而 20k 那三轮在 `swift test` 并行跑别的 target 时运行；
+    ///   2. 5k 只跑 ~0.056s，**噪声主导**，"最好成绩"很容易被一次侥幸拉低，
+    ///      于是比值虚高（实测 16.8 倍），看起来像算法退化，其实不是。
+    ///
+    /// 修法：**预热 + 交替测量**。交替让两侧面对同一负载（比值才有意义），
+    /// 预热消掉首次运行的 JIT/缓存效应。判据仍是"4 倍数据不该带来 10 倍以上耗时"。
     func testAnalyticsScalingIsSubQuadratic() {
         let tz = TimeZone(identifier: "Asia/Shanghai")!
-        func measure(_ count: Int) -> TimeInterval {
+        let period = DateInterval(start: reference.addingTimeInterval(-365 * 86_400), end: reference)
+        let previous = DateInterval(start: period.start.addingTimeInterval(-period.duration), end: period.start)
+
+        func measureOnce(_ count: Int) -> TimeInterval {
             let (txs, categories, merchants) = makeLedger(count: count)
-            let period = DateInterval(start: reference.addingTimeInterval(-365 * 86_400), end: reference)
             let start = Date()
             _ = LedgerAnalytics.categoryTrends(
                 transactions: txs, categories: categories,
-                current: period, previous: DateInterval(start: period.start.addingTimeInterval(-period.duration), end: period.start),
-                currency: cny
+                current: period, previous: previous, currency: cny
             )
             _ = LedgerAnalytics.topMerchants(transactions: txs, merchantNames: merchants, period: period, currency: cny)
             _ = LedgerAnalytics.weekdayProfile(transactions: txs, period: period, currency: cny, timeZone: tz)
             return Date().timeIntervalSince(start)
         }
-        // 两侧各取 3 轮最好成绩再比（单次测量会被负载带偏；这里判的是"是否超线性"）
-        let small = (0..<3).map { _ in measure(5_000) }.min() ?? 0
-        let large = (0..<3).map { _ in measure(20_000) }.min() ?? 0
-        // 数据量 4 倍；允许 10 倍时间（线性应约 4 倍，O(n²) 会是 16 倍）
-        XCTAssertLessThan(large, max(small * 10, 0.5),
-                          "5k=\(String(format: "%.3f", small))s → 20k=\(String(format: "%.3f", large))s，疑似超线性")
+
+        // 预热：两侧各跑一次，把 JIT / 缓存 / 首次分配的影响吃掉，结果丢弃
+        _ = measureOnce(5_000)
+        _ = measureOnce(20_000)
+
+        // **交替**测量：同一轮里先小后大，两侧面对同一段负载
+        var small: [TimeInterval] = []
+        var large: [TimeInterval] = []
+        for _ in 0..<5 {
+            small.append(measureOnce(5_000))
+            large.append(measureOnce(20_000))
+        }
+        let smallBest = small.min() ?? 0
+        let largeBest = large.min() ?? 0
+
+        // 判据：数据量 4 倍 → 允许 10 倍耗时（线性约 4 倍，O(n²) 会是 16 倍）。
+        // 小样本侧加一个地板值：它本身只有几十毫秒，比值在那种量级上不可靠。
+        XCTAssertLessThan(largeBest, max(smallBest * 10, 0.5),
+                          "5k=\(String(format: "%.3f", smallBest))s → 20k=\(String(format: "%.3f", largeBest))s，疑似超线性"
+                            + "（交替测量 5 轮取最好；小样本 5 轮：\(small.map { String(format: "%.3f", $0) })）")
+        // 绝对值也要守住：20k 的分析不该要用户等
+        XCTAssertLessThan(largeBest, 3.0,
+                          "2 万笔的分析最好成绩应远快于 3s（实测 \(String(format: "%.3f", largeBest))s）")
     }
 }

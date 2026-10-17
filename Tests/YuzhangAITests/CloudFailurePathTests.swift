@@ -118,16 +118,24 @@ final class CloudFailurePathTests: XCTestCase {
         }
     }
 
-    /// 返回内容是空（推理模型把 token 全用在思考上时会发生）→ 视为 refusal，不是"空答案"。
-    func testEmptyContentIsRefusal() async {
+    /// 返回内容是空（推理模型把 token 全用在思考上时会发生）→ 必须当成**可重试的畸形响应**。
+    ///
+    /// 曾经这里断言的是 `.refusal`（"模型拒绝"），而 `isTransient` 把 refusal 判为不可重试——
+    /// 于是一个**随机**的截断问题被永久定性为"模型不肯答"，用户只看到"AI 没回答"。
+    /// 空 content 与"模型拒绝"是两回事：前者重试常常就好。
+    func testEmptyContentIsRetryableMalformedResponse() async {
         let provider = provider(body: Data(#"{"choices":[{"message":{"content":""}}]}"#.utf8))
         do {
             _ = try await provider.generate(request: request())
             XCTFail("空内容不该当成有效答案")
         } catch let error as LLMGatewayError {
-            if case .refusal = error { /* 预期 */ } else { XCTFail("应为 refusal，实际 \(error)") }
+            if case .malformedResponse = error {
+                XCTAssertTrue(AgentRuntime.isTransient(error), "空 content 应当可重试")
+            } else {
+                XCTFail("应为 malformedResponse，实际 \(error)")
+            }
         } catch {
-            XCTFail("应抛 LLMGatewayError.refusal，实际 \(error)")
+            XCTFail("应抛 LLMGatewayError.malformedResponse，实际 \(error)")
         }
     }
 

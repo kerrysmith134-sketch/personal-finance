@@ -18,6 +18,14 @@ public struct ModelDescriptor: Hashable, Codable, Sendable {
     }
 }
 
+/// OpenAI 兼容通道（云端）在审计里显示的 provider 名。
+///
+/// 为什么单独抽出来：审计链此前把所有云端调用都记成 `gateway/router`，
+/// **完全看不出是哪个模型产出的**——出问题时无法回答"这条回答来自哪个模型"。
+/// 各家同用一个客户端，所以 provider 名按协议族记，真实模型名由
+/// `RecordingLLMGateway` 从配置里补上（见 `RecordingLLMGateway.modelName`）。
+public let openAICompatibleProviderName = "openai-compatible"
+
 public struct StructuredLLMRequest<T: Decodable & Sendable>: Sendable {
     public let promptVersion: String
     public let schemaVersion: String
@@ -44,8 +52,15 @@ public struct StructuredLLMRequest<T: Decodable & Sendable>: Sendable {
 }
 
 public enum LLMGatewayError: Error, Sendable {
+    /// 模型给了内容，但结构不符合我们的 schema（提示词/schema 问题 → 重试通常无用）。
     case schemaViolation(String)
+    /// 传输层/信封层坏掉，或 content 为空（截断、服务端异常）→ **值得重试**。
+    ///
+    /// 与 `schemaViolation` 分开的理由：这两类失败的"该不该重试"结论相反。
+    /// 早先把空 content 当成 `refusal`（模型拒绝），于是这种**随机**故障永不重试。
+    case malformedResponse(String)
     case providerUnavailable
+    /// 模型明确拒绝回答（重试无用）。
     case refusal
 }
 

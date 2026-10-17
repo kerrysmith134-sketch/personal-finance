@@ -6,20 +6,11 @@ import YuzhangShared
 // iOS App target 在 Xcode 工程中创建；本包当前仅承载跨平台可编译的产品层类型。
 // View 禁止直接接触 Finance/AI/Data 类型（INV-04），一律经 Financial API / ViewModelState。
 
-public enum AppTab: String, CaseIterable, Sendable {
-    case home
-    case ledger
-    case ask
-    case me
-}
-
-/// 记账目标：输入→解析→Draft→确认→入账 < 10 秒（docs/05 §2）。
-public enum PerformanceBudget {
-    public static let recordFlowSeconds: TimeInterval = 10
-    public static let voiceToCardSeconds: TimeInterval = 1.5
-    public static let localParseMilliseconds: Int = 500
-    public static let coldStartSeconds: TimeInterval = 60 - 53 // Time to Financial Value < 60s
-}
+// 注：`AppTab` 已删除——App 的四个 Tab 由界面层自己的类型定义，这里那份从未被引用
+//（"四 Tab"的约束由界面与测试保证，不需要第二个类型）。
+// `PerformanceBudget` 已迁到 `YuzhangShared`：它需要被性能测试直接引用，
+// 而放在 Product 里既零引用、又让规格与门禁两头各写一份
+//（原值 `coldStartSeconds = 60 - 53` 还与自己的注释矛盾）。
 
 
 /// 报表周期（PRD §9.4：周/月/年/自定义 → v1.2 三档）。表现层逻辑，随 UI 层走。

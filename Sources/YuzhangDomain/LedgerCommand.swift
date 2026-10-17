@@ -28,6 +28,12 @@ public enum LedgerError: Error, Equatable, Sendable {
     case transferRequiresDestination
     case transferSourceEqualsDestination
     case idempotencyConflict(existingTransactionID: TransactionID)
+
+    /// 分类拆分的合计与交易金额不等。
+    ///
+    /// 这是**拒绝写入**而不是警告：明细合计与交易金额一旦不等，
+    /// 分类报表与账本总额就成了两套对不上的数字。宁可不拆（退回单一分类）。
+    case splitTotalMismatch(expected: Int64, actual: Int64)
 }
 
 /// 用户编辑分类时的参数错误。

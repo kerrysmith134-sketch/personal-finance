@@ -77,7 +77,7 @@ final class BackupSnapshotConsistencyTests: XCTestCase {
             accounts: [], transactions: [tx], events: [], exportedAt: ref, ledgerVersion: 42
         )
         let backup = try LedgerExporter.decodeBackup(data)
-        XCTAssertEqual(backup.schemaVersion, 3)
+        XCTAssertEqual(backup.schemaVersion, 4)
         XCTAssertEqual(backup.ledgerVersion, 42)
 
         // 不传版本时是 nil（老调用方行为不变），且不影响解码

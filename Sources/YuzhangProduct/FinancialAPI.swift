@@ -68,63 +68,73 @@ public final class FinancialAPI: Sendable {
 
     // MARK: Tell（解析 → Draft）
 
-    public func draft(from rawInput: String) async throws -> TransactionDraft {
-        let extraction = await agent.extract(rawInput)
+    /// 说一句话 → 草稿。
+    ///
+    /// **`categories` 必须传进来**：模型要"优先复用已有分类"，就得看见清单；
+    /// 不给清单时它只能猜名字，猜错就落到「其他」——那正是"分类不够智能"的一半原因。
+    ///
+    /// `allowNewCategories` 由 App 决定（用户开启 AI 且授权了自动分类时才为 true）：
+    /// 允许模型在清单里找不到合适分类时**建议新建**，而不是硬塞进「其他」。
+    public func draft(
+        from rawInput: String,
+        categories: [CategoryOption] = [],
+        allowNewCategories: Bool = false
+    ) async throws -> TransactionDraft {
+        let extraction = await agent.extract(
+            rawInput, categories: categories, proposeNewCategories: allowNewCategories
+        )
         return try await pipeline.draft(fromResolved: extraction, rawInput: rawInput)
+    }
+
+    /// 归属覆盖（用户在确认卡上明确表过态时用）。
+    public enum BeneficiaryOverride: Sendable, Equatable {
+        /// 不干预：由管线从原话里认（"给儿子买书"→儿子）。
+        case auto
+        /// 明确归到**这个 ID**。
+        ///
+        /// **按 ID 而不是按名字**：名字可能被用户改过，也可能出现同名竞争；
+        /// 按名字再查一次等于把"用户已经选定的事实"重新变成一次猜测。
+        case assign(BeneficiaryTagID)
+        /// 明确取消归属（用户点掉了标签）。
+        case cleared
     }
 
     public func confirm(
         _ draft: TransactionDraft,
         rawInput: String,
         source: TransactionSource,
-        receiptPath: String? = nil
+        receiptPath: String? = nil,
+        beneficiary: BeneficiaryOverride = .auto
     ) async throws -> Transaction {
-        try await pipeline.confirm(draft, rawInput: rawInput, source: source, receiptPath: receiptPath)
+        // 用户明确去掉标签时，先标明"这笔不归属"，管线里就**跳过**从原话再认一次。
+        // 有这一步，"去掉"才真的生效——否则界面点掉了、库里还是写上了，比不给按钮更糟。
+        let skipAutoBeneficiary = beneficiary == .cleared
+        let transaction = try await pipeline.confirm(
+            draft, rawInput: rawInput, source: source, receiptPath: receiptPath,
+            skipAutoBeneficiary: skipAutoBeneficiary
+        )
+        switch beneficiary {
+        case .assign(let tagID):
+            // 精确落到用户选的那个 ID。标签若在确认前被删掉，外键会拒绝 →
+            // 这里吞掉错误让记账本身不受影响（归属是属性，记账是事实）。
+            try? await pipeline.beneficiaries.setBeneficiary(transactionID: transaction.id, tagID: tagID)
+            return (try? await pipeline.ledger.fetchTransaction(transaction.id)) ?? transaction
+        case .cleared:
+            try? await pipeline.beneficiaries.setBeneficiary(transactionID: transaction.id, tagID: nil)
+            return transaction
+        case .auto:
+            return transaction
+        }
     }
 
-    // MARK: Home（State + Safe-to-Spend）
-
-    public func homeState(
-        accounts: [Account],
-        transactions: [Transaction],
-        ledgerVersion: Int64,
-        constitutionMinimumBufferMinor: Int64?
-    ) -> HomeState {
-        let now = clock.now()
-        let period = currentMonthToDateInterval(reference: now, calendar: calendar)
-        let currency = accounts.first(where: { $0.isDefault })?.currency ?? accounts.first?.currency ?? .cny
-        let flow = CashflowEngine.cashflow(transactions: transactions, period: period, currency: currency)
-
-        // Safe-to-Spend 唯一公式（docs/01 §4）：本月剩余天数 × 日均可用 → 近似档
-        let cashLike = accounts
-            .filter { $0.type == .cash || $0.type == .bank || $0.type == .eWallet }
-            .reduce(0) { $0 + $1.initialBalanceMinor }
-        let daysLeft = max(1, (calendar.range(of: .day, in: .month, for: now)?.count ?? 30) - calendar.component(.day, from: now) + 1)
-        let pace = Double(flow.expenseMinor) / Double(max(1, period.duration / 86_400))
-        let projectedSpend = Int64((pace * Double(daysLeft)).rounded())
-
-        var input = SafeToSpendInput(
-            availableCashMinor: cashLike + flow.netMinor,
-            minimumCashBufferMinor: constitutionMinimumBufferMinor
-        )
-        if flow.expenseMinor > 0 {
-            input.riskAdjustmentMinor = projectedSpend
-        }
-        let estimate: HomeState.EstimateDisplay
-        switch SafeToSpendEngine.compute(input) {
-        case .exact(let v): estimate = .exact(max(0, v))
-        case .approximate(let v): estimate = .approximate(max(0, v))
-        case .insufficientData: estimate = .unavailable
-        }
-
-        return HomeState(
-            monthSpentMinor: flow.expenseMinor,
-            monthIncomeMinor: flow.incomeMinor,
-            safeToSpend: estimate,
-            headline: nil, // AI Brief Phase 3b 接入；「一切正常」= nil
-            ledgerVersion: ledgerVersion
-        )
-    }
+    // MARK: Home
+    //
+    // `homeState(...)` 曾在这里**第二次实现**首页状态（Safe-to-Spend 的口径有两份），
+    // 后来改为委托 `SafeToSpendInputBuilder`。它现在**全仓无调用**，
+    // 且与 `AppModel.homeState`（同名、不同来源）容易混淆——
+    // 任何未来调用者都会静默拿到"看起来一样"的状态对象。
+    // 已删除：唯一的装配点是 `SafeToSpendInputBuilder`，
+    // 有守护测试 `testSafeToSpendInputAssembledOnlyInBuilder` 锁死这条铁律。
 
     // MARK: Ask（先计算再解释）
 
@@ -165,6 +175,8 @@ public enum RecordErrorCopy {
                 return "这笔没解析出商户，请补一句说明（例如「星巴克咖啡 35」）。"
             case .fxRateUnavailable(let from, let to):
                 return "暂时拿不到 \(from.rawValue) → \(to.rawValue) 的汇率（离线时会这样）。连上网再记一次，或先按本币记。"
+            case .notReady:
+                return "还在启动中，稍等一下再记这一笔（不要重复输入）。"
             }
         }
         // 账本层的错误也是**类型化**的：直接按 case 翻，别靠字符串匹配
@@ -173,6 +185,9 @@ public enum RecordErrorCopy {
             switch ledgerError {
             case .idempotencyConflict:
                 return "这句话今天已经记过了（同一笔不会重复入账）。"
+            case .splitTotalMismatch(let expected, let actual):
+                // 说清两个数：用户看到"对不上"才知道怎么办（少记/多记了哪一条）
+                return "小票明细合计 \(formatMinor(actual)) 与总额 \(formatMinor(expected)) 对不上，已按单一分类记下。你可以手动改分类。"
             case .accountNotFound:
                 return "这个账户不存在了（可能刚被清空）。换一个账户再试，或在「我的」里加一个。"
             case .accountArchived:
@@ -254,5 +269,12 @@ public enum CloudAIStatus: Equatable, Sendable {
             return .enabledButUnconfigured
         }
         return .configured(model: trimmedModel)
+    }
+}
+
+extension RecordErrorCopy {
+    /// 把 minor units 显示成两位小数的金额（错误文案里也要给用户能核对的数）。
+    static func formatMinor(_ minorUnits: Int64) -> String {
+        String(format: "%.2f", Double(minorUnits) / 100)
     }
 }

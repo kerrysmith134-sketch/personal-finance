@@ -11,11 +11,30 @@ public final class RecordingLLMGateway: LLMGateway, @unchecked Sendable {
     private let inner: any LLMGateway
     private let recorder: any AIRunRecordingPort
     private let agent: String
+    /// 实际配置的模型名（如 `deepseek-chat`、`mimo-v2.5`）。
+    ///
+    /// 为什么必须由外面传进来：调用点只写得出协议族（`openai-compatible`），
+    /// 它**不知道**用户配的是哪个模型（那在 `OpenAICompatibleConfig` 里）。
+    /// 此前审计里 `ai_runs.model` 恒为 `*/router`，于是出了问题没人能回答
+    /// "这条回答到底是哪个模型产出的"——审计链最关键的一问。
+    private let modelName: String?
 
-    public init(inner: any LLMGateway, recorder: any AIRunRecordingPort, agent: String = "TransactionAgent") {
+    public init(
+        inner: any LLMGateway, recorder: any AIRunRecordingPort,
+        agent: String = "TransactionAgent", modelName: String? = nil
+    ) {
         self.inner = inner
         self.recorder = recorder
         self.agent = agent
+        self.modelName = modelName
+    }
+
+    /// 审计里显示的模型标识：优先真实模型名，否则退回"provider/model"。
+    var auditedModel: String {
+        if let modelName, !modelName.isEmpty {
+            return "\(openAICompatibleProviderName)/\(modelName)"
+        }
+        return "\(openAICompatibleProviderName)/router"
     }
 
     public func generate<T: Decodable & Sendable>(request: StructuredLLMRequest<T>) async throws -> T {
@@ -23,7 +42,7 @@ public final class RecordingLLMGateway: LLMGateway, @unchecked Sendable {
         let inputHash = Self.hash(request.userContent)
         var run = AIRun(
             agent: agent,
-            model: "\(request.model.provider)/\(request.model.model)",
+            model: auditedModel,
             modelVersion: request.model.version,
             promptVersion: request.promptVersion,
             schemaVersion: request.schemaVersion,

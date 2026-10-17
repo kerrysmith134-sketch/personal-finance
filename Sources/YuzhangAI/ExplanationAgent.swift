@@ -41,7 +41,7 @@ public final class ExplanationAgent: Sendable {
             schemaVersion: Self.schemaVersion,
             systemPrompt: Self.systemPrompt,
             userContent: payload,
-            model: ModelDescriptor(provider: "gateway", model: "router", version: nil),
+            model: ModelDescriptor(provider: openAICompatibleProviderName, model: "router", version: nil),
             maxTokens: 256
         )
         do {
@@ -79,7 +79,11 @@ public final class ExplanationAgent: Sendable {
         for match in numberRegex.matches(in: cleaned, range: NSRange(cleaned.startIndex..., in: cleaned)) {
             if let range = Range(match.range, in: cleaned) {
                 let n = normalize(String(cleaned[range]))
-                if !allowed.contains(n) && !allowed.contains(String(Int(n) ?? -1)) {
+                // `String(Int(n) ?? -1)` 是个陷阱：`Int(n)` 是 `Int?`，`String(_:)` 会走
+                // `init(describing:)`，于是整数被写成 "Optional(123)" 而永远匹配不上——
+                // 大整数会被误判成"新数字"直接拒绝。这里显式解包。
+                let asInteger = Int(n).map(String.init)
+                if !allowed.contains(n) && !(asInteger.map(allowed.contains) ?? false) {
                     return true
                 }
             }
@@ -87,17 +91,14 @@ public final class ExplanationAgent: Sendable {
         return false
     }
 
-    static let numberRegex = try! NSRegularExpression(pattern: "\\d+(?:\\.\\d+)?")
+    static let numberRegex = SafeRegex.makeOrNeverMatch("\\d+(?:\\.\\d+)?")
 
     /// "3000" / "3000.00" / "3,000" 归一为整数比较口径。
+    ///
+    /// 实现**共用** `SafeNumber`：这里此前自己写了一份 `String(Int(d))`，
+    /// 同样会在模型输出天文数字时 trap；两份实现也让两个防火墙口径悄悄跑偏的风险翻倍。
     static func normalize(_ raw: String) -> String {
-        let cleaned = raw.replacingOccurrences(of: ",", with: "")
-        if let d = Double(cleaned) {
-            if d == d.rounded() && cleaned.hasSuffix(".00") || d == d.rounded() && !cleaned.contains(".") {
-                return String(Int(d))
-            }
-        }
-        return cleaned
+        SafeNumber.integerString(raw)
     }
 
     static func fmt(_ v: Int64) -> String {

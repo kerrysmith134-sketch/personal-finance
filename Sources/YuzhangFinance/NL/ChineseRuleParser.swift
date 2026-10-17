@@ -9,13 +9,32 @@ public struct NLParserConfig: Sendable {
     /// 未标明币种时的默认币种（中国区优先；管线会再按账户币种覆盖）。
     public var defaultCurrency: CurrencyCode
     public var cloudThreshold: Double
+    /// **用户纠正学到的「词 → 分类」**（来自 `learned_category_keywords` 表）。
+    ///
+    /// 语义边界（很重要，别搞反）：它是**兜底**，不是**优先**。
+    /// 只有在内置词典（具体内容分类 + 泛化口径）**全都没命中**时才看它。
+    /// 理由：内置词典是"通用语言知识"，用户学到的词是"个人偏好"；
+    /// 若让个人偏好抢在通用知识前面，「单车」被误学过一次就会永久污染所有单车交易。
+    /// 而"用户上次亲手把这个词归到某类"恰恰是词典没覆盖时的最佳证据。
+    public var learnedCategoryKeywords: [(category: String, keyword: String)]
 
-    public init(defaultCurrency: CurrencyCode = .cny, cloudThreshold: Double = 0.7) {
+    public init(
+        defaultCurrency: CurrencyCode = .cny, cloudThreshold: Double = 0.7,
+        learnedCategoryKeywords: [(category: String, keyword: String)] = []
+    ) {
         self.defaultCurrency = defaultCurrency
         self.cloudThreshold = cloudThreshold
+        self.learnedCategoryKeywords = learnedCategoryKeywords
     }
 
     public static let standard = NLParserConfig()
+
+    /// 便利构造：只换学到的词，其余沿用标准配置。
+    public func withLearned(_ learned: [(category: String, keyword: String)]) -> NLParserConfig {
+        var copy = self
+        copy.learnedCategoryKeywords = learned
+        return copy
+    }
 }
 
 public struct ParsedRecord: Sendable {
@@ -24,6 +43,11 @@ public struct ParsedRecord: Sendable {
     public let needsCloudCompletion: Bool
     /// 残余文本（剔除金额/时间/类型后的首个名词段），供调试与 Golden Case。
     public let residualText: String
+    /// 分类若来自**用户学到的词**，这里记下是哪个词。
+    ///
+    /// 为什么要传出来：用户推翻这个分类时，我们才知道"**是哪个学到的东西错了**"。
+    /// 只记"分类被改了"是不够的——那答不出"要不要把这条学习收窄"。
+    public let matchedLearnedKeyword: String?
 }
 
 public enum ChineseRuleParser {
@@ -148,13 +172,20 @@ public enum ChineseRuleParser {
         var categoryHint: String?
         // 收入走独立口径（工资/奖金/红包…），不与支出分类互相污染
         if type == .income || type == .refund {
-            let lower = text.lowercased()
-            for (category, keywords) in Knowledge.incomeCategoryKeywords
-            where keywords.contains(where: { lower.contains($0.lowercased()) }) {
-                categoryHint = category
-                break
+            // **报销到账不套收入分类**：它是冲抵垫款，不是一笔收入。
+            // 旧实现会把「报销到账」归进「报销」这个**收入**分类，正是本轮修掉的错误口径。
+            // 普通退款（收到退款 50）保持原行为——它确实常被当成一笔收入性入账。
+            if type == .refund, Knowledge.isReimbursementArrival(text) || ReimbursementContext.mentions(text) {
+                categoryHint = nil
+            } else {
+                let lower = text.lowercased()
+                for (category, keywords) in Knowledge.incomeCategoryKeywords
+                where keywords.contains(where: { lower.contains($0.lowercased()) }) {
+                    categoryHint = category
+                    break
+                }
+                if categoryHint == nil { categoryHint = Knowledge.fallbackIncomeCategory }
             }
-            if categoryHint == nil { categoryHint = Knowledge.fallbackIncomeCategory }
         }
         if categoryHint == nil {
             // 两轮匹配（此前按列表顺序取第一个命中，「健身卡年费」会被排在前面的「订阅/年费」抢走）：
@@ -176,6 +207,22 @@ public enum ChineseRuleParser {
                 return best?.category
             }
             categoryHint = bestMatch(onlyConcrete: true) ?? bestMatch(onlyConcrete: false)
+        }
+        // 内置词典全没命中 → 才看**用户纠正学到的词**（兜底，不抢判定，理由见 NLParserConfig）。
+        // 同一轮内取最长命中：「共享单车」比「单车」更具体，谁长信谁。
+        var matchedLearnedKeyword: String?
+        if categoryHint == nil, !config.learnedCategoryKeywords.isEmpty {
+            let lower = text.lowercased()
+            var best: (category: String, keyword: String, length: Int)?
+            for entry in config.learnedCategoryKeywords {
+                let keywordText = entry.keyword.lowercased()
+                guard !keywordText.isEmpty, lower.contains(keywordText) else { continue }
+                if best == nil || keywordText.count > best!.length {
+                    best = (entry.category, entry.keyword, keywordText.count)
+                }
+            }
+            categoryHint = best?.category
+            matchedLearnedKeyword = best?.keyword
         }
         if categoryHint == nil, let merchant {
             let normalized = MerchantNormalizer.normalize(merchant)
@@ -202,7 +249,8 @@ public enum ChineseRuleParser {
         return ParsedRecord(
             extraction: extraction,
             needsCloudCompletion: confidence < config.cloudThreshold,
-            residualText: residual
+            residualText: residual,
+            matchedLearnedKeyword: matchedLearnedKeyword
         )
     }
 
@@ -210,13 +258,26 @@ public enum ChineseRuleParser {
 
     private static func detectType(_ text: String) -> (TransactionType, Bool, String?) {
         for keyword in Knowledge.transferKeywords where text.contains(keyword) { return (.transfer, true, keyword) }
+        // **报销要看语境**，不能只看"含报销两个字"——
+        // 否则「买显示器 2000 要报销」会被判成 refund，变成一笔**负支出**（实测踩到）。
+        // 判定交给 `ReimbursementContext.arrivalOrIntent`（到账 / 垫钱 / 只说报销按到账）。
+        if ReimbursementContext.mentions(text),
+           ReimbursementContext.arrivalOrIntent(text) == .arrival {
+            return (.refund, true, "报销到账")
+        }
         for keyword in Knowledge.incomeKeywords where text.contains(keyword) { return (.income, true, keyword) }
         // **结构性问题**：收入分类表（incomeCategoryKeywords）里已经有「月薪/薪水/年终奖/提成/压岁钱」，
         // 但类型判定只看 incomeKeywords 那张表，两张表互不相通——于是「月薪2万」被判成支出、
         // 而分类器又认得它是工资。这类"两张表必须一致"的地方，让类型判定直接复用分类表，
         // 以后往分类表加词就自动生效，不会再漏。
+        //
+        // ⚠️ 但「报销」必须**排除**在外：它还在收入分类表里（历史数据可能已归到那个分类），
+        // 若在这里被当成收入，刚判好的 refund 会被覆盖回去——那正是上一版的错误。
         for (_, keywords) in Knowledge.incomeCategoryKeywords {
-            for keyword in keywords where text.contains(keyword) { return (.income, true, keyword) }
+            for keyword in keywords where text.contains(keyword) {
+                guard !Knowledge.reimbursementKeywords.contains(keyword) else { continue }
+                return (.income, true, keyword)
+            }
         }
         for keyword in Knowledge.expenseKeywords where text.contains(keyword) { return (.expense, true, keyword) }
         return (.expense, false, nil) // PRD §6.2：无法判断默认支出

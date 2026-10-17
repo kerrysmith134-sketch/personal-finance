@@ -133,3 +133,19 @@ public enum TransactionListBuilder {
         return max(0, gross)
     }
 }
+
+public extension TransactionListBuilder {
+    /// 补记时返回一个显眼的标签（如「补记 10/13」）；日期是今天或没有日期时返回 nil。
+    ///
+    /// 为什么要单独一个函数：确认卡的副标题里本来就有日期，但
+    /// **"今天"和"昨天"看起来一样**，用户扫一眼不会注意。
+    /// 而"忘的账记成了今天"会让**月度统计串期**——那是当时看不见、月底才会发现的错。
+    ///
+    /// - Parameter calendar: 注入而不是用 `.current`，这样"今天/昨天"的判定可测。
+    static func backfillLabel(
+        for date: Date?, now: Date, calendar: Calendar, formatter: DateFormatter
+    ) -> String? {
+        guard let date, !calendar.isDate(date, inSameDayAs: now) else { return nil }
+        return "补记 \(formatter.string(from: date))"
+    }
+}

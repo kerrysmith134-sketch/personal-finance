@@ -1,5 +1,6 @@
 import AppIntents
 import Foundation
+import YuzhangDomain
 import YuzhangFinance
 import YuzhangProduct
 import YuzhangData
@@ -27,17 +28,40 @@ final class AppServices: @unchecked Sendable {
     /// 账本打不开是真实会发生的（数据库版本比 App 新、文件损坏、磁盘满），
     /// 而这是 Siri 的入口——`try!` 会让"问一句还能花多少"直接崩掉，
     /// 用户只会看到「快捷指令没反应」。改成返回 nil，由各入口给出人话说明。
-    private(set) lazy var pipeline: RecordPipeline? = {
-        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        guard let store = try? LedgerStore(path: docs.appending(path: "yuzhang.sqlite").path) else {
+    ///
+    /// ## 为什么是 `async` 工厂而不是同步 `init`（本轮修）
+    ///
+    /// 此前这里写 `try? LedgerStore(path:)`——**同步初始化**，
+    /// 而它要在调用方的线程上完成 `sqlite3_open_v2` + PRAGMA + `Migrations.apply`
+    /// （实测首装 2.5s 量级）。这条 lazy 属性又从 `@MainActor` 的 Siri 入口触发，
+    /// 于是**用户第一次对 Siri 说"记一笔"时主线程会卡住**，
+    /// 而表现是"快捷指令没反应"——与"账本打不开"完全无法区分。
+    ///
+    /// `LedgerStore.open(path:)` 是 `nonisolated async`（actor 的 static 成员），
+    /// 不继承调用方 actor → 建库与迁移在**后台线程**跑（已实测，见那里的注释）。
+    private var cachedPipeline: RecordPipeline?
+
+    /// 取（必要时构建）管线。**失败返回 nil**，由入口给人话说明。
+    func loadPipeline() async -> RecordPipeline? {
+        if let cachedPipeline { return cachedPipeline }
+        let docs = AppDataDirectory.url
+        guard let store = try? await LedgerStore.open(path: docs.appending(path: "yuzhang.sqlite").path) else {
             return nil
         }
-        return RecordPipeline(
+        let built = RecordPipeline(
             ledger: store, merchants: store, categories: store,
+            // **学习与归属也要接上**：不接的话，这条入口记的账
+            // **永远不会被学到、也不会认归属**——而两者都是静默的
+            // （没有编译错、没有运行时错，只是"用 Siri 记的账它从来不学"）。
+            // 用户最常用的语音入口恰恰就是这条，所以不能漏。
+            beneficiaries: store,
+            learning: store,
             // 与首页同一条闸门：不能让"同一句话走 Siri 就绕过你的授权设置"
             autonomy: AutonomyGate(levels: UserChosenAutonomyLevels())
         )
-    }()
+        cachedPipeline = built
+        return built
+    }
 
     /// 保证"最小可用状态"：预置分类 + 一个默认现金账户。
     ///
@@ -46,7 +70,8 @@ final class AppServices: @unchecked Sendable {
     /// 只能被告知"去 App 里加一个账户"。Siri 入口不该有这种死路。
     /// 失败要如实说（不能假装准备好了）。
     func ensureReady() async throws {
-        guard let pipeline, let store = pipeline.ledger as? LedgerStore else {
+        guard let pipeline = await loadPipeline(),
+              let store = pipeline.ledger as? LedgerStore else {
             throw QuickRecordError.bookUnavailable
         }
         try await store.seedDefaultCategories()
@@ -61,14 +86,25 @@ final class AppServices: @unchecked Sendable {
     /// 「还能花多少」的可播报摘要（Siri/快捷指令用）。
     /// 输入装配走 SafeToSpendInputBuilder——与首页卡片同一份实现，不复制公式。
     func safeToSpendSummary() async -> String {
-        guard let pipeline, let store = pipeline.ledger as? LedgerStore else {
+        guard let pipeline = await loadPipeline(), let store = pipeline.ledger as? LedgerStore else {
             // 打不开≠没记过账：说清是"打不开"，别让用户以为账丢了
             return "暂时读不到你的账本（可能是数据库被更高版本的语账更新过）。打开 App 看一眼更清楚。"
         }
-        let transactions = (try? await store.fetchTransactions()) ?? []
-        let accounts = (try? await store.fetchAccounts()) ?? []
-        let categories = (try? await store.fetchCategories()) ?? []
-        let goals = (try? await store.fetchGoals()) ?? []
+        // **读失败 ≠ 账目少**。此前四个 fetch 都用 `try?` 折叠成 `[]`，
+        // 读挂了会走进 `.insufficientData` 分支，于是 Siri 告诉用户"账目还太少，先记几笔"——
+        // 把一个故障说成了用户的错觉，用户会真的去补记（并且怀疑自己的账）。
+        let transactions: [Transaction]
+        let accounts: [Account]
+        let categories: [CategoryRecord]
+        let goals: [GoalDefinition]
+        do {
+            transactions = try await store.fetchTransactions()
+            accounts = try await store.fetchAccounts()
+            categories = try await store.fetchCategories()
+            goals = try await store.fetchGoals()
+        } catch {
+            return "暂时读不到你的账本（\(error.localizedDescription)）。打开 App 看一眼更清楚。"
+        }
         let recurring = RecurringEngine.detect(
             transactions: transactions, categories: categories, currency: .cny, reference: Date()
         )
@@ -95,7 +131,7 @@ final class AppServices: @unchecked Sendable {
 
     /// 记录一句话并自动确认（Siri 场景无确认卡片，靠幂等键 + 学习闭环兜底）。
     func quickRecord(_ text: String) async throws -> String {
-        guard let pipeline else {
+        guard let pipeline = await loadPipeline() else {
             return "暂时读不到你的账本，打开 App 看一眼再试。"
         }
         // 首次使用（可能从没打开过 App）：先把基础数据备好，否则"没有账户"会让这次记账失败

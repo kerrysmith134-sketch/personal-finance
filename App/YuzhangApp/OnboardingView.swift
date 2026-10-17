@@ -112,8 +112,14 @@ struct OnboardingView: View {
 
     private var getStarted: some View {
         VStack(alignment: .leading, spacing: 20) {
-            Text("最后一件事").font(.title2.bold())
+            Text("关于「智能」与边界").font(.title2.bold())
             Text("建议开启每周财务摘要：每周日晚 8 点，一条消息告诉你这周的钱去了哪。随时可在「我的」里关闭。")
+            Text(LegalText.aiOptionalNotice)
+                .font(.footnote).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(LegalText.financialDisclaimer)
+                .font(.footnote).foregroundStyle(.tertiary)
+                .fixedSize(horizontal: false, vertical: true)
                 .font(.callout)
                 .foregroundStyle(.secondary)
             Button {

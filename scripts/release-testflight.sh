@@ -92,10 +92,28 @@ cat > "$EXPORT_PLIST" <<PLIST
 </plist>
 PLIST
 
-xcodebuild -exportArchive \
-  -archivePath "$ARCHIVE_PATH" \
-  -exportOptionsPlist "$EXPORT_PLIST" \
-  "${AUTH_ARGS[@]}"
+# `-allowProvisioningUpdates` 是必需的：本机只有一张 **Apple Development** 证书，
+# 没有 Apple Distribution 证书。导出 App Store 包时 Xcode 需要**创建/更新**分发证书与描述文件
+# （以及 App Store 的 provisioning profile），没有这个开关就会报签名类错误。
+# 同理，归档时也带着它（见上方 archive 调用）。
+if ! xcodebuild -exportArchive \
+      -archivePath "$ARCHIVE_PATH" \
+      -exportOptionsPlist "$EXPORT_PLIST" \
+      -allowProvisioningUpdates \
+      "${AUTH_ARGS[@]}"; then
+  fail "导出/上传失败。按报错分三种情况："
+  echo "  1) 'App record with bundle identifier … not found on App Store Connect'"
+  echo "     → 先去 appstoreconnect.apple.com 新建 App（Bundle ID 选 com.yuzhang.app）。"
+  echo "        这一步**必须手工做**（Apple 没有创建 app record 的公开 API），步骤见 docs/23 §七。"
+  echo "  2) 'No signing certificate \"iOS Distribution\" found' / 'no profiles'"
+  echo "     → 分发证书还没建出来。两种办法："
+  echo "        · 打开 Xcode → Settings → Accounts → 选中团队 → Manage Certificates"
+  echo "          → 左下 + → Apple Distribution（约 1 分钟）；"
+  echo "        · 或重跑本脚本（已带 -allowProvisioningUpdates，通常会自动创建）。"
+  echo "  3) 'Failed to Use Accounts'"
+  echo "     → Xcode → Settings → Accounts 里登录 Apple ID（本机 2026-10-13 已登录）。"
+  exit 1
+fi
 
 step "完成 ✅"
 echo "App 已上传到 App Store Connect。几分钟后出现在 TestFlight 构建列表。"

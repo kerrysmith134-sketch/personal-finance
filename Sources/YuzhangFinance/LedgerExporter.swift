@@ -68,13 +68,21 @@ public enum LedgerExporter {
         /// 导出时的账本版本（v3 新增，可选以兼容旧文件）。
         /// 有了它，"这份备份是哪一版账本"才可回答；否则撕裂的备份连自查都无从谈起。
         public let ledgerVersion: Int64?
+        /// **个人化数据**（v4 新增，可选以兼容旧文件）：
+        /// 身份标签、学到的词、小票拆分。
+        ///
+        /// 曾经是**静默缺口**：备份只装账号/交易/事件，换机后这三类全部丢失，
+        /// 而账目看起来完好——备份成功、恢复成功、余额对得上，
+        /// 只有用户自己知道"怎么全不认识了"。
+        public let personalization: BackupPersonalization?
 
         public init(
             schemaVersion: Int, exportedAt: Date, accounts: [Account],
             transactions: [Transaction], events: [EconomicEvent],
             categoryNames: [String: String]? = nil,
             merchantNames: [String: String]? = nil,
-            ledgerVersion: Int64? = nil
+            ledgerVersion: Int64? = nil,
+            personalization: BackupPersonalization? = nil
         ) {
             self.schemaVersion = schemaVersion
             self.exportedAt = exportedAt
@@ -84,6 +92,7 @@ public enum LedgerExporter {
             self.categoryNames = categoryNames
             self.merchantNames = merchantNames
             self.ledgerVersion = ledgerVersion
+            self.personalization = personalization
         }
     }
 
@@ -91,7 +100,8 @@ public enum LedgerExporter {
         accounts: [Account], transactions: [Transaction], events: [EconomicEvent], exportedAt: Date,
         categoryNames: [CategoryID: String] = [:],
         merchantNames: [MerchantID: String] = [:],
-        ledgerVersion: Int64? = nil
+        ledgerVersion: Int64? = nil,
+        personalization: BackupPersonalization? = nil
     ) throws -> Data {
         let names = categoryNames.isEmpty
             ? nil
@@ -100,9 +110,10 @@ public enum LedgerExporter {
             ? nil
             : Dictionary(uniqueKeysWithValues: merchantNames.map { ($0.key.rawValue.uuidString, $0.value) })
         let backup = Backup(
-            schemaVersion: 3, exportedAt: exportedAt, accounts: accounts,
+            schemaVersion: 4, exportedAt: exportedAt, accounts: accounts,
             transactions: transactions, events: events,
-            categoryNames: names, merchantNames: merchants, ledgerVersion: ledgerVersion
+            categoryNames: names, merchantNames: merchants, ledgerVersion: ledgerVersion,
+            personalization: personalization
         )
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601

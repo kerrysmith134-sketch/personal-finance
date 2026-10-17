@@ -115,7 +115,25 @@ BUNDLE="$APP_PATH/yuzhang.app"
 
 # ---------- 5. 安装 + 启动 ----------
 step "安装到设备"
-xcrun devicectl device install app --device "$DEVICE_UDID" "$BUNDLE" | tail -3
+# 为什么要重试：`devicectl ... install` 会偶发 `IXRemoteErrorDomain error 6 (Connection interrupted)`，
+# 而**紧接着重试就成功**（实测：首次失败、原样重跑即装上，设备侧 Developer Mode 与配对都正常）。
+# 这类瞬时 CoreDevice 掉线不该让用户以为是自己没配对好——所以自动重试一次再报错。
+install_app() {
+  xcrun devicectl device install app --device "$DEVICE_UDID" "$BUNDLE" 2>&1 | tail -12
+}
+if ! install_app | tee /tmp/yz_device_install.log | grep -q "App installed"; then
+  warn "首次安装失败，重试一次（CoreDevice 偶发掉线是已知现象）…"
+  sleep 2
+  if ! install_app | tee /tmp/yz_device_install.log | grep -q "App installed"; then
+    fail "安装失败，完整输出：/tmp/yz_device_install.log"
+    echo "  常见原因（按概率）："
+    echo "   1) iPhone 锁屏了 —— 解锁并保持亮屏，然后重跑本脚本"
+    echo "   2) 数据线接触不良 —— 换线/换口，确认手机上仍显示「已信任此电脑」"
+    echo "   3) 设备侧信任被重置 —— 设置 → 通用 → VPN与设备管理 → 信任你的开发者证书"
+    exit 1
+  fi
+fi
+ok "已安装"
 step "启动"
 xcrun devicectl device process launch --device "$DEVICE_UDID" com.yuzhang.app | tail -2
 

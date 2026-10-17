@@ -62,6 +62,14 @@ public struct RecurringPlan: Identifiable, Hashable, Sendable {
     public var createdAt: Date
     /// 累计已生成期数（纯展示，审计用）。
     public var generatedCount: Int
+    /// **这个计划是给谁的**（身份标签）。生成的新一期会继承它。
+    ///
+    /// 为什么必须存在计划上：重复计划恰恰是**最该带归属**的那类支出
+    /// （每月学费、每月生活费——高度固定，标一次就够）。
+    /// 而生成路径不走 `draft()`（金额/分类/账户都来自计划），
+    /// 没有这个字段就没有地方记住"这笔是给谁的"，
+    /// 于是**第二期开始静默丢掉标签**——而这笔最可预测，用户根本不会去检查。
+    public var beneficiaryTagID: BeneficiaryTagID?
 
     public init(
         id: RecurringPlanID = RecurringPlanID(),
@@ -75,7 +83,8 @@ public struct RecurringPlan: Identifiable, Hashable, Sendable {
         isPaused: Bool = false,
         note: String? = nil,
         createdAt: Date,
-        generatedCount: Int = 0
+        generatedCount: Int = 0,
+        beneficiaryTagID: BeneficiaryTagID? = nil
     ) {
         self.id = id
         self.name = name
@@ -89,6 +98,7 @@ public struct RecurringPlan: Identifiable, Hashable, Sendable {
         self.note = note
         self.createdAt = createdAt
         self.generatedCount = generatedCount
+        self.beneficiaryTagID = beneficiaryTagID
     }
 
     /// 这个计划是否已经结束（年付计划跨过下一个周年也不算结束——用户可随时停）。

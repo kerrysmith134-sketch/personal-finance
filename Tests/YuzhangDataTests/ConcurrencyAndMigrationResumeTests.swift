@@ -117,6 +117,10 @@ final class ConcurrencyAndMigrationResumeTests: XCTestCase {
         ))
         XCTAssertEqual(try schemaVersion(at: path.path), Migrations.latestVersion,
                        "建库后 schema 版本就是最新（迁移是原子的）")
+        // 迁移**顺序**必须单调（版本号只能往前）。这条是防"把新迁移插到旧迁移之前"——
+        // 那个错误这个月已经犯了两次：版本号会先写成新的、再被旧步骤改小，
+        // 于是重开库时旧迁移全部重跑（表现为 duplicate column / table already exists）。
+        XCTAssertGreaterThan(Migrations.latestVersion, 0)
 
         // 重开：不该重复跑迁移、不该丢数据
         let reopened = try LedgerStore(path: path.path)

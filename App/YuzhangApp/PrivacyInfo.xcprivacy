@@ -3,19 +3,25 @@
 <plist version="1.0">
 <dict>
 	<!-- 隐私清单：只申报**真实使用**的内容，不照抄模板。
-	     核对依据（2026-10-10，见 docs/19）：
-	     · 出网面只有两处：云端 AI（默认关闭，用户显式开启并自填 Key）与汇率查询（仅记录外币时懒触发）；
-	     · 不使用任何第三方分析/崩溃上报 SDK；
-	     · 不使用 IDFA，不做跨 App 追踪。 -->
-
-	<!-- 1) 不追踪 -->
+	     核对依据（2026-10-13 复核，见 docs/19 §一）：
+	     · 出网面共**四处**，全部**默认关闭或按需触发**，每处都不含账号/设备标识/账目原文：
+	       1) Apple 免费云端模型 / Private Cloud Compute（系统通道，我方不经手；无需 Key）
+	       2) 云端 AI·用户自带 Key（用户自己的 OpenAI 兼容 Key）
+	       3) 云端小票识别 / 百度 OCR（用户自己的百度 Key；会发送那一张小票图片）
+	       4) 汇率查询（仅记录外币时懒触发，只发货币对）
+	     · 不使用任何第三方分析/崩溃上报/广告 SDK；
+	     · 不使用 IDFA，不做跨 App 追踪。
+	     注意：出网行为受 SourceHygieneTests.testNetworkSurfaceIsPinnedToTheDeclaredCalls 与
+	     testPrivacyPolicyCoversEveryDeclaredNetworkCall 双重约束——新增任何联网点都会让测试失败，
+	     必须同时回来更新本文件与 docs/19、docs/22、LegalText。 -->
 	<key>NSPrivacyTracking</key>
 	<false/>
 	<key>NSPrivacyTrackingDomains</key>
 	<array/>
 
-	<!-- 2) 不收集数据：账目、小票、设置全部只在本机；
-	        云端 AI 与汇率查询的数据流向已在隐私政策中披露，且都不携带个人数据。 -->
+	<!-- 2) 不收集数据：账目、小票、设置全部只在本机。
+	        四处出网的数据流向均已在隐私政策正文逐项披露（LegalText.privacyPolicy 第三节），
+	        且都只在"用户开启/按需触发"后发生、都不携带账号/设备标识/账目原文。 -->
 	<key>NSPrivacyCollectedDataTypes</key>
 	<array/>
 

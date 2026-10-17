@@ -51,6 +51,7 @@ extension Capability {
         case .budgetChange: return "预算调整"
         case .transaction: return "记账确认"
         case .transfer: return "转账"
+        case .learning: return "自主改进"
         }
     }
 }

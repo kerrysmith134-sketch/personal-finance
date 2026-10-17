@@ -1,5 +1,6 @@
 import XCTest
 import Foundation
+import YuzhangProduct
 
 /// 源码卫生检查（repo-local lint）：把"同一件事只能有一份实现"这类约定
 /// 变成**会失败的测试**，而不是靠人记得。
@@ -76,6 +77,159 @@ final class SourceHygieneTests: XCTestCase {
                       "金额展示格式又出现第二处实现，请改用 YZMoney / MoneyText：\n" + offenders.joined(separator: "\n"))
     }
 
+    /// **出网白名单与隐私政策正文必须一致**。
+    ///
+    /// 为什么需要：`testNetworkSurfaceIsPinnedToTheDeclaredCalls` 守住了"代码里不许偷偷多一个出网口"，
+    /// 但**文档那一侧没人守**——百度 OCR 加进来以后，`docs/19` 与 `docs/22` 长期还写着"只有两处"，
+    /// 而审核恰恰是照材料问的。
+    ///
+    /// **这条测试的关键设计**：判据取自
+    /// `testNetworkSurfaceIsPinnedToTheDeclaredCalls` 的**真实白名单**（那份"源码里出现出网 marker 的文件"），
+    /// 而不是我在这里手抄一份文件名清单——手抄的清单在新增出网口时**不会自动更新**，
+    /// 于是"加了一个新 Provider 但没告诉任何人"就溜过去了（本轮 PCC 就是这么差点溜过去的：
+    /// 它只跟 Apple 通信、不出现 URLSession，所以旧的关键词式检查完全没反应）。
+    private var declaredNetworkSourceFiles: [String] {
+        // 出网 marker：任何真正发起网络请求的源码都会命中其中之一
+        let markers = ["URLSession", "dataTask(", "NWConnection(", "CFStreamCreatePair"]
+        var found: [String] = []
+        for file in swiftFiles(under: "Sources") + swiftFiles(under: "App") {
+            let relative = file.path.replacingOccurrences(of: repositoryRoot.path + "/", with: "")
+            guard let text = try? String(contentsOf: file, encoding: String.Encoding.utf8) else { continue }
+            let hit = text.components(separatedBy: .newlines).contains { line in
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                guard !trimmed.hasPrefix("//"), !trimmed.hasPrefix("///") else { return false }
+                return markers.contains { line.contains($0) }
+            }
+            if hit { found.append(relative) }
+        }
+        return found.sorted()
+    }
+
+    func testPrivacyPolicyCoversEveryDeclaredNetworkCall() throws {
+        let policy = LegalText.privacyPolicy
+        XCTAssertTrue(policy.contains("什么时候会联网"),
+                      "隐私政策必须有一节专门讲联网行为（审核最常问的一条）")
+
+        // 每个**真的会发网络请求**的源码文件，都必须在政策里被讲到。
+        // 这里用"文件 → 该文件对应的政策关键词"的映射；新增出网文件若没在映射里 → 测试红。
+        let coveredByKeyword: [String: String] = [
+            // 用户自带 Key 的 OpenAI 兼容通道
+            "Sources/YuzhangAI/OpenAICompatibleProvider.swift": "API Key",
+            // Apple 免费云端模型（PCC）：不走 URLSession、只跟系统通信，所以必须显式列出
+            "Sources/YuzhangAI/PCCModelsProvider.swift": "Private Cloud Compute",
+            // 百度云小票识别
+            "Sources/YuzhangProduct/ReceiptTextSource.swift": "aip.baidubce.com",
+            // 云端 AI 联通测试：与云端 AI 走同一个用户自填地址，故复用同一句披露
+            "Sources/YuzhangAI/ConnectionTester.swift": "API Key",
+            // 汇率查询
+            "App/YuzhangApp/YuzhangApp.swift": "frankfurter.app",
+        ]
+        for file in declaredNetworkSourceFiles {
+            guard let keyword = coveredByKeyword[file] else {
+                return XCTFail("新增了出网文件 \(file)，但本测试的映射里没有它——"
+                               + "请更新隐私政策正文并在这里登记它对应的关键词")
+            }
+            XCTAssertTrue(policy.contains(keyword),
+                          "隐私政策正文缺少「\(keyword)」（对应 \(file)）——出网行为变了但政策没跟上")
+        }
+
+        // **系统中介的第三方服务**也要覆盖：PCC 只跟系统通信、不出现 URLSession，
+        // 因此上面那轮 marker 扫描**看不见它**——本轮就是这么差点漏掉的。
+        // 数据确实离开了设备（交给 Apple 的云端），所以政策必须讲。
+        let systemMediated: [(file: String, keyword: String, why: String)] = [
+            ("Sources/YuzhangAI/PCCModelsProvider.swift", "Private Cloud Compute",
+             "Apple 免费云端模型：数据确实出设备，只是走系统通道而非 URLSession"),
+        ]
+        for entry in systemMediated {
+            let exists = FileManager.default.fileExists(
+                atPath: repositoryRoot.appendingPathComponent(entry.file).path
+            )
+            guard exists else { continue }
+            XCTAssertTrue(policy.contains(entry.keyword),
+                          "隐私政策正文缺少「\(entry.keyword)」（\(entry.file)）：\(entry.why)")
+        }
+    }
+
+    /// **Safe-to-Spend 的输入只能装配一次**。
+    ///
+    /// 为什么单列一条：这是全 App 最不能出错的数字，而它曾经**真的有两份**——
+    /// `FinancialAPI.homeState` 自己写了一份"现金 + 本月净流 − 日均推算"，
+    /// 静默漏掉可靠预期收入 / 周期义务 / 目标月供 / 安全底线四项输入。
+    /// 现在：`SafeToSpendInput` 的构造只允许在 `SafeToSpendInputBuilder.build` 里；
+    /// 其余各处（首页卡片、Siri、Ask 工具）都必须先问 builder 拿 input，再各自 `compute`。
+    /// 直接 `compute` 是允许的（公式只有一份，调用点可以有多处）；**手搓 input 才是漂移源**。
+    func testSafeToSpendInputAssembledOnlyInBuilder() throws {
+        let allowed = [
+            "Sources/YuzhangFinance/Intelligence/FinancialEngines.swift",   // builder 唯一定义处
+        ]
+        var offenders: [String] = []
+        for file in swiftFiles(under: "Sources") + swiftFiles(under: "App") {
+            let relative = file.path.replacingOccurrences(of: repositoryRoot.path + "/", with: "")
+            if allowed.contains(relative) { continue }
+            let text = try String(contentsOf: file, encoding: String.Encoding.utf8)
+            for (index, line) in text.components(separatedBy: .newlines).enumerated() {
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.hasPrefix("//") { continue }
+                if trimmed.contains("SafeToSpendInput(") {
+                    offenders.append("\(relative):\(index + 1)  \(trimmed)")
+                }
+            }
+        }
+        XCTAssertTrue(offenders.isEmpty,
+                      "Safe-to-Spend 的输入被手搓了第二份，请改用 SafeToSpendInputBuilder.build：\n"
+                      + offenders.joined(separator: "\n"))
+    }
+
+    /// **字号不许低于 Apple 的 11pt 可读底线，也不许硬编码 9pt 这种"看起来精致、其实读不出"的值。**
+    ///
+    /// 项目已有语义字号 token（`YZTypography`），但仍出现过 `.font(.system(size: 9))`：
+    /// 9pt 低于 11pt 底线，且完全不随「文字大小」缩放——大字号用户会看到一枚读不出的徽标。
+    /// 这里钉住"硬编码字号不得 < 11"，语义字号（`.caption2` 等）不受限制。
+    func testNoHardcodedFontBelowAppleMinimum() throws {
+        var offenders: [String] = []
+        for file in swiftFiles(under: "Sources") + swiftFiles(under: "App") {
+            let relative = file.path.replacingOccurrences(of: repositoryRoot.path + "/", with: "")
+            let text = try String(contentsOf: file, encoding: String.Encoding.utf8)
+            for (index, line) in text.components(separatedBy: .newlines).enumerated() {
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.hasPrefix("//") { continue }
+                guard let range = line.range(of: #"\.system\(size:\s*([0-9]+(?:\.[0-9]+)?)"#, options: .regularExpression) else { continue }
+                let digits = line[range].components(separatedBy: CharacterSet(charactersIn: "0123456789."))
+                    .filter { !$0.isEmpty }
+                guard let value = digits.first.flatMap(Double.init) else { continue }
+                if value < 11 {
+                    offenders.append("\(relative):\(index + 1)  \(trimmed)")
+                }
+            }
+        }
+        XCTAssertTrue(offenders.isEmpty,
+                      "硬编码字号小于 Apple 的 11pt 底线，请改用语义字号（YZTypography）：\n"
+                      + offenders.joined(separator: "\n"))
+    }
+
+    /// **确认交互只能有一套**：App 用的是 `pendingDrafts` 队列（逐笔编辑 + 批量确认 + 左滑丢弃）。
+    ///
+    /// 规格 §4 曾经描述过一张独立的"确认卡片"（右滑确认/左滑删除），后来 App 的草稿队列
+    /// 完整覆盖并且做得更多。那张卡片于是成了**174 行从未被实例化的死代码**——
+    /// 与真实交互长期并存，谁改规格都容易改错那一份。已删除，并在此钉住不许回来。
+    func testConfirmationCardIsNotResurrected() throws {
+        var offenders: [String] = []
+        for file in swiftFiles(under: "Sources") + swiftFiles(under: "App") {
+            let relative = file.path.replacingOccurrences(of: repositoryRoot.path + "/", with: "")
+            let text = try String(contentsOf: file, encoding: String.Encoding.utf8)
+            for (index, line) in text.components(separatedBy: .newlines).enumerated() {
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.hasPrefix("//") { continue }
+                if trimmed.contains("ConfirmationCardView") || trimmed.contains("AmountKeyboard") {
+                    offenders.append("\(relative):\(index + 1)  \(trimmed)")
+                }
+            }
+        }
+        XCTAssertTrue(offenders.isEmpty,
+                      "确认交互又出现了第二套实现；记账确认走 AppModel.pendingDrafts 队列：\n"
+                      + offenders.joined(separator: "\n"))
+    }
+
     /// **联网面必须被钉住**：产品承诺「数据只存本机 · 不上传」，这句话必须能被代码证明。
     ///
     /// 做法：源码里出现任何新的出网调用点（URLSession / dataTask / NWConnection…），
@@ -88,6 +242,10 @@ final class SourceHygieneTests: XCTestCase {
             "Sources/YuzhangProduct/ReceiptTextSource.swift":
                 "云端小票识别·百度 OCR（默认关闭；开启后只上传那一张小票图片，"
                 + "不发账目/账户/身份信息；隐私说明第三节已列明）",
+            "Sources/YuzhangAI/ConnectionTester.swift":
+                "云端 AI 的**联通测试**（用户主动点「测试连接」才发生；"
+                + "只发一句固定探针文本「回复两个字：可用」，**不带任何账目/账户/个人数据**；"
+                + "目的是把失败原因分辨清楚——401=Key 错、404=地址错，而不是笼统报“失败”）",
             "App/YuzhangApp/YuzhangApp.swift":
                 "汇率查询（仅在记录外币金额时懒加载一次，只发货币对，不发任何账目数据）",
         ]
@@ -392,5 +550,536 @@ final class SourceHygieneTests: XCTestCase {
         XCTAssertTrue(offenders.isEmpty,
                       "用户发起的写入被 try? 吞掉了（失败时要如实告知，不许静默）：\n"
                       + offenders.joined(separator: "\n"))
+    }
+}
+
+// MARK: - 迁移顺序门禁（这条错误犯过两次，所以用机器盯着）
+
+extension SourceHygieneTests {
+    /// **迁移步骤的版本号必须单调递增**。
+    ///
+    /// 为什么用静态检查而不是运行时断言：这个错误的症状很绕——
+    /// 把新迁移插到旧迁移之前，运行时**不会**报错，而是把 `user_version`
+    /// 先写成新版本、又被后续旧步骤改小；于是**下次打开数据库时旧迁移全部重跑**，
+    /// 表现为 `duplicate column name` / `table already exists`——
+    /// 排查时看到的是"迁移不幂等"，而真正的原因是"顺序错了"。
+    /// （本月的报销（013）与学习事件（016）两次都栽在这里。）
+    func testMigrationStepsAreInAscendingVersionOrder() throws {
+        let source = try String(
+            contentsOfFile: repositoryRoot.appendingPathComponent("Sources/YuzhangData/Migrations.swift").path,
+            encoding: .utf8
+        )
+        // 只取 applyStep / applyAddColumn / applyTableRebuild 的调用，按源码出现顺序取版本号
+        let pattern = "(?:applyStep|applyAddColumn|applyTableRebuild)\\(db,[^)]*toVersion:\\s*(\\d+)"
+        let regex = try NSRegularExpression(pattern: pattern, options: [.dotMatchesLineSeparators])
+        let range = NSRange(source.startIndex..<source.endIndex, in: source)
+        let versions = regex.matches(in: source, range: range).compactMap { match -> Int? in
+            guard let captured = Range(match.range(at: 1), in: source) else { return nil }
+            return Int(source[captured])
+        }
+        XCTAssertFalse(versions.isEmpty, "没解析到迁移步骤——正则或文件结构变了，请修测试")
+        for (previous, next) in zip(versions, versions.dropFirst()) {
+            XCTAssertLessThan(
+                previous, next,
+                "迁移顺序必须递增：\(previous) 出现在 \(next) 之前。"
+                    + "把新迁移插到旧迁移之前会让 user_version 回退，下次开库重跑旧迁移。"
+            )
+        }
+    }
+}
+
+// MARK: - 铁律文档与代码不许漂移
+
+extension SourceHygieneTests {
+    /// 规范文档必须存在，且它引用的**每个检查名都要真实存在**。
+    ///
+    /// 为什么要这条：文档最容易变成"写过就算做过"。
+    /// 而这份文档（`docs/27-development-invariants.md`）的价值恰恰在于
+    /// **每条铁律都指向一个真的会失败的门禁**——一旦某个检查被改名或删掉，
+    /// 文档就会开始撒谎，而这比没有文档更糟。
+    func testDevelopmentInvariantsDocReferencesRealChecks() throws {
+        let root = repositoryRoot
+        let doc = root.appendingPathComponent("docs/27-development-invariants.md")
+        let docText = try String(contentsOf: doc, encoding: .utf8)
+
+        // 四条铁律都要在
+        for phrase in ["写入路径清单", "信退出码", "个人化数据", "迁移"] {
+            XCTAssertTrue(docText.contains(phrase), "铁律文档缺少「\(phrase)」这一条")
+        }
+
+        // 文档里以 `testXxx` 形式提到的检查，必须真的能在测试目录里找到
+        let regex = try NSRegularExpression(pattern: "`(test[A-Za-z0-9_]+)`")
+        let range = NSRange(docText.startIndex..<docText.endIndex, in: docText)
+        let names = regex.matches(in: docText, range: range).compactMap { match -> String? in
+            Range(match.range(at: 1), in: docText).map { String(docText[$0]) }
+        }
+        XCTAssertFalse(names.isEmpty, "文档里应当以 `testXxx` 形式引用具体检查")
+
+        let testsRoot = root.appendingPathComponent("Tests")
+        let enumerator = FileManager.default.enumerator(at: testsRoot, includingPropertiesForKeys: nil)
+        var allTestSource = ""
+        while let file = enumerator?.nextObject() as? URL {
+            guard file.pathExtension == "swift" else { continue }
+            allTestSource += (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+        }
+        for name in Set(names) {
+            XCTAssertTrue(allTestSource.contains("func \(name)("),
+                          "铁律文档引用了 `\(name)`，但它已经不存在了——"
+                            + "要么恢复它，要么更新文档（文档撒谎比没文档更糟）")
+        }
+
+        // 门禁脚本也要在（铁律 2 的载体）
+        let gate = root.appendingPathComponent("scripts/gate.sh")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: gate.path),
+                      "铁律 2 的载体 `scripts/gate.sh` 不存在")
+    }
+}
+
+// MARK: - 「点了没反应」：用户动作必须最终产生可感知效果
+
+extension SourceHygieneTests {
+    /// Swift 方法体提取（大括号配对）。测试内部用，容忍不完美：
+    /// 解析不出来就**跳过**该候选，而不是误报。
+    private func methodBodies(in source: String) -> [String: String] {
+        var result: [String: String] = [:]
+        let pattern = "\n    (?:@MainActor\n    )?(?:@discardableResult\n    )?(?:private |public )?(?:static )?func ([A-Za-z_][A-Za-z0-9_]*)\\("
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return result }
+        let ns = source as NSString
+        for match in regex.matches(in: source, range: NSRange(location: 0, length: ns.length)) {
+            let name = ns.substring(with: match.range(at: 1))
+            let searchStart = match.range.location + match.range.length
+            guard let braceRange = source.range(of: "{", range: Range(NSRange(location: searchStart,
+                                                                             length: ns.length - searchStart), in: source)!)
+            else { continue }
+            var depth = 0
+            var index = braceRange.lowerBound
+            while index < source.endIndex {
+                let character = source[index]
+                if character == "{" { depth += 1 }
+                else if character == "}" {
+                    depth -= 1
+                    if depth == 0 { break }
+                }
+                index = source.index(after: index)
+            }
+            guard depth == 0 else { continue }
+            result[name] = String(source[braceRange.lowerBound...index])
+        }
+        return result
+    }
+
+    /// **用户动作必须最终产生可感知效果**。
+    ///
+    /// 用户实测反馈过两次"点了没反应"（`interventionIDs` 缺失导致静默 return、
+    /// 「待报销」表态后又被重新插回队列）。这类是**过程问题**：
+    /// 让用户一个个去发现是不可接受的。
+    ///
+    /// 做法：以"效果原子"为起点（写库 / 提示 / 改状态 / 写偏好 / 发通知），
+    /// 沿调用关系做**传递闭包**，得到所有"会有效果"的方法；
+    /// 然后检查每一个按钮/开关动作里引用的方法，是否落在集合里。
+    ///
+    /// 解析不出来的一律**跳过**（宁可漏报，不误报）——
+    /// 一个会误报的门禁只会教人忽略它。
+    func testEveryButtonActionReachesAVisibleEffect() throws {
+        var source = ""
+        for file in swiftFiles(under: "App/YuzhangApp") {
+            source += (try? String(contentsOf: file, encoding: String.Encoding.utf8)) ?? ""
+        }
+        let bodies = methodBodies(in: source)
+        XCTAssertFalse(bodies.isEmpty, "没解析到任何方法——解析逻辑失效了，请修测试")
+
+        // 效果原子：出现这些就等于"用户能看到 / 数据被改"
+        let atoms = ["notice(", "session.", "refresh()", "dismiss()", "store?.", "store.",
+                     "UserDefaults", "subscriptions", "checkpoint()", "writeWidgetSnapshot()",
+                     "path.append", "showExportShare", "showBillImporter", "showBackupImporter",
+                     "showBufferEditor", "showWipeConfirm", "exportFileURL", "onboardingDone",
+                     "needsPrivacyNotice", "autonomyRevision", "proProducts", "entitlement",
+                     "notificationPermissionDenied", "recentAIRuns", "cachedEvents",
+                     "eventsLoaded", "recurringPlans", "evidenceTitle", "evidenceTransactions",
+                     "detailTransaction", "editingDraftID", "cloudAPIKey", "appliedInsightIDs",
+                     "connectionTest", "reimbursementOutstanding", "learningDataQuality",
+                     "recentLearningEvents", "pendingDrafts", "workQueue", "receiptRawText",
+                     "renameAccountTarget", "newAccountName", "bufferInput", "recurrenceOptOut",
+                     "expandedSplitDraftIDs", "isPaused", "goalPlans"]
+        func hasAtom(_ body: String) -> Bool { atoms.contains { body.contains($0) } }
+
+        // 传递闭包：地不动点
+        var visible = Set(bodies.filter { hasAtom($0.value) }.keys)
+        var changed = true
+        while changed {
+            changed = false
+            for (name, body) in bodies where !visible.contains(name) {
+                if visible.contains(where: { body.contains($0 + "(") }) {
+                    visible.insert(name); changed = true
+                }
+            }
+        }
+
+        // 收集所有 Button / Toggle 的**动作块**（用括号配对，不用贪婪正则——
+        // 正则版本实测漏掉了故意插入的死胡同按钮，所以不能用）。
+        var actionBlocks: [String] = []
+        for keyword in ["Button", "Toggle", "onTapGesture"] {
+            var searchStart = source.startIndex
+            while let keywordRange = source.range(of: keyword, range: searchStart..<source.endIndex) {
+                searchStart = keywordRange.upperBound
+                // 找到该控件后面的**第一个 `{`**（动作块起点）
+                guard let brace = source.range(of: "{", range: searchStart..<source.endIndex) else { break }
+                // 只在"近距离"内认为它是这个动作块（避免把后续无关的 `{` 当成动作块）
+                let gap = source.distance(from: searchStart, to: brace.lowerBound)
+                guard gap < 400 else { continue }
+                var depth = 0
+                var index = brace.lowerBound
+                while index < source.endIndex {
+                    if source[index] == "{" { depth += 1 }
+                    else if source[index] == "}" {
+                        depth -= 1
+                        if depth == 0 { break }
+                    }
+                    index = source.index(after: index)
+                }
+                guard depth == 0 else { continue }
+                let block = String(source[brace.lowerBound...index])
+                // 只保留"看起来是动作"的块：里面有调用或状态写入
+                if block.contains("(") || block.contains("=") { actionBlocks.append(block) }
+            }
+        }
+        XCTAssertGreaterThan(actionBlocks.count, 10,
+                             "只解析到 \(actionBlocks.count) 个动作块——解析逻辑可能失效了")
+
+        var suspicious: [String] = []
+        for block in actionBlocks {
+            let referenced = bodies.keys.filter { block.contains($0 + "(") }
+            if referenced.contains(where: { visible.contains($0) }) { continue }
+            // 直接改 @State / Binding 也算有效果（Toggle 的 set 闭包就是这种）
+            if block.contains("$") || block.contains("= ") || block.contains("toggle()") { continue }
+            // 只有"调了方法但没有一个能到效果"才是可疑
+            guard !referenced.isEmpty else { continue }
+            suspicious.append(block.trimmingCharacters(in: .whitespacesAndNewlines).prefix(160).description)
+        }
+        XCTAssertTrue(suspicious.isEmpty,
+                      "有 \(suspicious.count) 个用户动作**到不了任何可感知效果**"
+                        + "（点了会没反应）：\n" + suspicious.joined(separator: "\n---\n"))
+    }
+}
+
+// MARK: - 用户动作不许在"未就绪"上静默返回
+
+extension SourceHygieneTests {
+    /// **按钮可达的方法里，任何 `guard … else { return }` 都必须"会说话"。**
+    ///
+    /// 用户实测抱怨过两次"点了没反应"。成因都是**空 return**：
+    /// 用户点了按钮、什么都没发生，也无法区分"没准备好" / "对象不在了" / "功能坏了"。
+    ///
+    /// 允许的两种写法：
+    ///   1. 用会说话的取用器 —— `readyStore()` / `readyAPI()` / `readySubscriptions()`
+    ///      / `readyPipeline()` / `pendingDraftIndex()` / `validatedName()`；
+    ///   2. 落在下面的**豁免名单**里（生命周期调用、或紧跟在一句提示之后）。
+    ///
+    /// 为什么要推广到"所有空 return"而不是只盯 store/api：
+    /// 我修完 store/api 那一类之后，剩下的空 return（"草稿不在了""名称没变"
+    /// "订阅服务不可用"）**全都是同一类问题**——只盯两种模式等于留了一大片。
+    func testButtonActionsNeverSilentlyReturnOnReadiness() throws {
+        var source = ""
+        for file in swiftFiles(under: "App/YuzhangApp") {
+            source += (try? String(contentsOf: file, encoding: String.Encoding.utf8)) ?? ""
+        }
+        XCTAssertFalse(source.isEmpty, "没读到 App 源码——路径逻辑可能失效了")
+
+        // 会说话的取用器：出现这些就等于"用户会看到一句话"
+        let speaking = [
+            "readyStore()", "readyAPI()", "readySubscriptions()", "readyPipeline()",
+            "pendingDraftIndex(", "validatedName(",
+        ]
+        // 豁免：生命周期调用（给它们弹提示只是噪声），以及取用器自身
+        let exempt: Set<String> = [
+            "refresh", "bootstrap", "persistOnBackground", "loadAIRuns", "reloadRecurringPlans",
+            "refreshAfterChange", "makeDraft", "record", "apply",
+            "readyStore", "readyAPI", "readySubscriptions", "readyPipeline",
+            "pendingDraftIndex", "validatedName", "loadEventsIfNeeded",
+        ]
+
+        // **只在 Button / Toggle 的动作块里直接调用的方法**才算"用户动作"。
+        //
+        // 一开始我用"源码里出现过 model.X("当判据，结果把内部 helper 与
+        // 生命周期调用（writeWidgetSnapshot / materializeRecurringPlans…）也算进来了——
+        // 那些地方的静默返回是**正确的**（不是用户点出来的）。
+        // 判据太宽就等于制造误报，而误报的门禁只会教人忽略它。
+        var actionBlocks: [String] = []
+        for keyword in ["Button", "Toggle", "onTapGesture"] {
+            var searchStart = source.startIndex
+            while let keywordRange = source.range(of: keyword, range: searchStart..<source.endIndex) {
+                searchStart = keywordRange.upperBound
+                guard let brace = source.range(of: "{", range: searchStart..<source.endIndex) else { break }
+                guard source.distance(from: searchStart, to: brace.lowerBound) < 400 else { continue }
+                var depth = 0
+                var cursor = brace.lowerBound
+                while cursor < source.endIndex {
+                    if source[cursor] == "{" { depth += 1 }
+                    else if source[cursor] == "}" {
+                        depth -= 1
+                        if depth == 0 { break }
+                    }
+                    cursor = source.index(after: cursor)
+                }
+                guard depth == 0 else { continue }
+                actionBlocks.append(String(source[brace.lowerBound...cursor]))
+            }
+        }
+        XCTAssertGreaterThan(actionBlocks.count, 10, "只解析到 \(actionBlocks.count) 个动作块")
+        var userActionNames = Set<String>()
+        for block in actionBlocks {
+            var searchRange = block.startIndex..<block.endIndex
+            while let found = block.range(of: "model.", range: searchRange) {
+                let rest = block[found.upperBound...]
+                let name = rest.prefix { $0.isLetter || $0.isNumber || $0 == "_" }
+                if !name.isEmpty { userActionNames.insert(String(name)) }
+                searchRange = found.upperBound..<block.endIndex
+            }
+        }
+        XCTAssertGreaterThan(userActionNames.count, 5, "没解析出用户动作名")
+
+        let lines = source.components(separatedBy: "\n")
+        var offenders: [String] = []
+        var scanned = 0
+        var index = 0
+        while index < lines.count {
+            let line = lines[index]
+            let isDeclaration = line.hasPrefix("    func ")
+                || line.hasPrefix("    private func ")
+                || line.hasPrefix("    static func ")
+                || line.hasPrefix("    private static func ")
+            guard isDeclaration else { index += 1; continue }
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard let parenIndex = trimmed.firstIndex(of: "("),
+                  let funcRange = trimmed.range(of: "func ") else { index += 1; continue }
+            let name = String(trimmed[funcRange.upperBound..<parenIndex])
+
+            var cursor = index
+            while cursor < lines.count && !lines[cursor].contains("{") { cursor += 1 }
+            var depth = 0
+            var end = cursor
+            while end < lines.count {
+                depth += lines[end].filter { $0 == "{" }.count
+                depth -= lines[end].filter { $0 == "}" }.count
+                if end > cursor && depth <= 0 { break }
+                end += 1
+            }
+            if userActionNames.contains(name), !exempt.contains(name) {
+                scanned += 1
+                for lineIndex in index...min(end, lines.count - 1) {
+                    let text = lines[lineIndex]
+                    // 只认"整行就是 guard … else { return }"这种空 return
+                    guard text.contains("else { return }") else { continue }
+                    if text.trimmingCharacters(in: .whitespaces).hasPrefix("//") { continue }
+                    if speaking.contains(where: { text.contains($0) }) { continue }
+                    offenders.append("\(name): \(text.trimmingCharacters(in: .whitespaces))")
+                }
+            }
+            index = max(end, index) + 1
+        }
+
+        XCTAssertGreaterThan(scanned, 20, "只扫到 \(scanned) 个方法——解析逻辑可能失效了")
+        XCTAssertTrue(offenders.isEmpty,
+                      "这些方法在用户动作上**静默返回**（点了没反应）——"
+                        + "请改用会说话的取用器，或把它加进豁免名单并写明理由：\n"
+                        + offenders.joined(separator: "\n"))
+    }
+}
+
+// MARK: - 元 → 分只许走 YuanConversion（防 Int64 trap 复发）
+
+extension SourceHygieneTests {
+    /// **禁止裸写 `Int64((x * 100).rounded())` 这类转换。**
+    ///
+    /// 为什么需要一条静态检查而不只是修掉现有几处：
+    ///
+    /// `Int64(someDouble)` 在数值超出可表示范围时**直接 trap（进程崩溃）**，
+    /// 而这个坑在本项目里**反复出现 4 次以上**——每处都各自写了一遍保护，
+    /// 于是必然有漏的：`ReceiptInterpreter.freeTextCitesUnstatedNumber`
+    /// 与 `ReceiptOCR` 的两处就是漏网的，而它们处理的正是
+    /// **模型自由文本**（提示注入可令其输出 25 位数字）与 **OCR 原始输出**
+    /// （长编号被读成带小数的数）——最不该崩的两条输入。
+    ///
+    /// 所以口径必须只有一份（`YuanConversion`），并禁止再写裸转换。
+    func testNoRawInt64ConversionFromDouble() throws {
+        // 允许的位置：`YuanConversion` 自己（它就是那一份实现）
+        let allowedFiles: Set<String> = ["Sources/YuzhangShared/YuanConversion.swift"]
+        var offenders: [String] = []
+        var scanned = 0
+
+        for target in ["Sources"] {
+            for file in swiftFiles(under: target) {
+                let relative = file.path.replacingOccurrences(of: repositoryRoot.path + "/", with: "")
+                if allowedFiles.contains(relative) { continue }
+                guard let text = try? String(contentsOf: file, encoding: String.Encoding.utf8) else { continue }
+                scanned += 1
+                for (offset, line) in text.components(separatedBy: "\n").enumerated() {
+                    // 裸转换：Int64( ... * 100 ... ) 或 Int64(( ... ).rounded())
+                    let stripped = line.trimmingCharacters(in: .whitespaces)
+                    if stripped.hasPrefix("//") { continue }
+                    let looksLikeConversion = line.contains("Int64(")
+                        && (line.contains("* 100") || line.contains("* 100.0"))
+                    // `SafeNumber` 那条路径用的是 String(Int(...))，不在禁止范围内
+                    if looksLikeConversion {
+                        offenders.append("\(relative):\(offset + 1): \(stripped)")
+                    }
+                }
+            }
+        }
+
+        XCTAssertGreaterThan(scanned, 20, "只扫到 \(scanned) 个源文件——路径逻辑可能失效了")
+        XCTAssertTrue(offenders.isEmpty,
+                      "这些地方**裸做**了 Double → Int64 的元分转换，超出范围时会让进程崩溃。"
+                        + "请改用 `YuanConversion.minorUnits(fromYuan:)`：\n"
+                        + offenders.joined(separator: "\n"))
+    }
+}
+
+// MARK: - 建库不许在主线程同步做
+
+extension SourceHygieneTests {
+    /// **App / 扩展层不许用同步 `LedgerStore(path:)`**，必须走 `LedgerStore.open(path:)`。
+    ///
+    /// ## 为什么
+    ///
+    /// 同步 `init(path:)` 在**调用方线程**上完成 `sqlite3_open_v2` + PRAGMA +
+    /// `Migrations.apply`（实测首装 2.5s 量级）。App 主路径与 Siri 入口都从
+    /// `@MainActor` 触发，用同步 init 就会**卡住主线程**——
+    /// 而 Siri 那条的表现是"快捷指令没反应"，与"账本打不开"无法区分。
+    ///
+    /// `LedgerStore.open(path:)` 是 `nonisolated async`（actor 的 static 成员），
+    /// 不继承调用方 actor → 建库与迁移在后台线程执行。
+    ///
+    /// ## 这条守卫的由来（值得记下）
+    ///
+    /// 我曾**误判** `open` 的注释"撒谎、其实仍阻塞主线程"（docs/18 D61），
+    /// 并据此改错了注释。后来用同形状探针实测：
+    /// `actor` 的 `static async` 从 `@MainActor` 调用 → 不在主线程（`ranOnMainThread=false`）。
+    /// **真正的漏洞在 Siri 那条路径用的同步 init**，与本条检查一致。
+    ///
+    /// 允许的位置：`Sources/`（库内部与测试夹具会用同步 init，那是刻意且不在主线程上）。
+    func testAppLayerNeverUsesSynchronousLedgerStoreInit() throws {
+        var offenders: [String] = []
+        for file in swiftFiles(under: "App") {
+            let relative = file.path.replacingOccurrences(of: repositoryRoot.path + "/", with: "")
+            guard let text = try? String(contentsOf: file, encoding: String.Encoding.utf8) else { continue }
+            for (offset, line) in text.components(separatedBy: "\n").enumerated() {
+                let stripped = line.trimmingCharacters(in: .whitespaces)
+                if stripped.hasPrefix("//") { continue }
+                if line.contains("LedgerStore(path:") {
+                    offenders.append("\(relative):\(offset + 1): \(stripped)")
+                }
+            }
+        }
+        XCTAssertTrue(offenders.isEmpty,
+                      "App 层用了**同步**建库（会卡住调用方线程，Siri 入口表现为\"没反应\"）。"
+                        + "请改用 `try await LedgerStore.open(path:)`：\n"
+                        + offenders.joined(separator: "\n"))
+    }
+}
+
+// MARK: - App Store 上架守卫
+
+extension SourceHygieneTests {
+    /// **调试后门不许编进商店版**：`#if DEBUG` 必须包住它们。
+    ///
+    /// `yuzhang.debugPro` 能白拿 Pro、`debugBaiduCredentials` 能按任意路径读文件。
+    /// 这两类东西在 Debug 里是我们的调试抓手，在商店版里则是**风控与隐私隐患**。
+    /// 编译条件（`#if DEBUG`）比"运行时读 UserDefaults"可靠得多——
+    /// 后者只要有人写进偏好设置就能打开。
+    func testDebugBackdoorsAreCompiledOutOfRelease() throws {
+        let appRoot = repositoryRoot.appendingPathComponent("App/YuzhangApp/YuzhangApp.swift")
+        let source = try String(contentsOf: appRoot, encoding: String.Encoding.utf8)
+
+        // 后门键：出现它（**在代码行里，不是注释里**）就必须在 #if DEBUG 区域内。
+        //
+        // 只匹配代码行很重要：这些键名在文档注释里也会出现，
+        // 而"注释里提了一句"当然不该被判成后门。
+        let lines = source.components(separatedBy: "\n")
+        var debugDepth = 0
+        for (offset, line) in lines.enumerated() {
+            let stripped = line.trimmingCharacters(in: .whitespaces)
+            if stripped.hasPrefix("#if DEBUG") { debugDepth += 1 }
+            else if stripped.hasPrefix("#elseif") || stripped.hasPrefix("#else") { debugDepth = max(0, debugDepth - 1) }
+            else if stripped.hasPrefix("#endif") { debugDepth = max(0, debugDepth - 1) }
+            guard !stripped.hasPrefix("//"), !stripped.hasPrefix("///") else { continue }
+            for key in ["yuzhang.debugPro", "yuzhang.debugBaiduCredentialsPath", "yuzhang.debugHideTips"] {
+                guard stripped.contains(key) else { continue }
+                XCTAssertGreaterThan(debugDepth, 0,
+                                     "第 \(offset + 1) 行的 `\(key)` 没有包在 `#if DEBUG` 里——"
+                                        + "商店版会带上这个后门。请用编译条件隔离，而不是运行时判断。")
+            }
+        }
+    }
+
+    /// **隐私清单必须申报真实用到的 Required-Reason API**。
+    ///
+    /// 漏申报是最常见的硬性拒收原因（ITMS-91053）。
+    /// 这条检查把"用了什么 API"与"清单里写了什么"绑在一起：
+    /// 以后谁引入文件时间戳/磁盘空间/开机时间 API，这里会先失败。
+    func testPrivacyManifestDeclaresEveryUsedRequiredReasonAPI() throws {
+        let manifestURL = repositoryRoot.appendingPathComponent("App/YuzhangApp/PrivacyInfo.xcprivacy")
+        let manifest = try String(contentsOf: manifestURL, encoding: String.Encoding.utf8)
+
+        var sources = ""
+        for target in ["Sources", "App"] {
+            for file in swiftFiles(under: target) {
+                sources += (try? String(contentsOf: file, encoding: String.Encoding.utf8)) ?? ""
+            }
+        }
+        XCTAssertFalse(sources.isEmpty)
+
+        // Required-Reason API 大类 → 触发它的写法 → 清单里必须出现的类别名
+        let rules: [(category: String, needles: [String])] = [
+            ("NSPrivacyAccessedAPICategoryUserDefaults", ["UserDefaults.standard"]),
+            ("NSPrivacyAccessedAPICategoryFileTimestamp",
+             ["creationDate", "contentModificationDate", "attributesOfItem"]),
+            // 磁盘空间：`attributesOfFileSystem` 是最容易漏的一个——
+            // 本轮的"守卫自测"就是靠它发现这条检查原来抓不到（匹配词不全 = 假守卫）。
+            ("NSPrivacyAccessedAPICategoryDiskSpace",
+             ["volumeAvailableCapacity", "volumeTotalCapacity", "systemFreeSize",
+              "systemSize", "statfs", "statvfs", "fstatfs", "fstatvfs",
+              "attributesOfFileSystem"]),
+            ("NSPrivacyAccessedAPICategorySystemBootTime",
+             ["systemUptime", "mach_absolute_time"]),
+        ]
+
+        var missing: [String] = []
+        for rule in rules {
+            let used = rule.needles.contains { sources.contains($0) }
+            guard used else { continue }
+            // 文件时间戳：本项目只读 `.size`（不属于时间戳），单独放行并注明
+            if rule.category == "NSPrivacyAccessedAPICategoryFileTimestamp",
+               !sources.contains("creationDate"),
+               !sources.contains("contentModificationDate") {
+                continue
+            }
+            if !manifest.contains(rule.category) { missing.append(rule.category) }
+        }
+        XCTAssertTrue(missing.isEmpty,
+                      "这些 Required-Reason API 在代码里用到了，但 `PrivacyInfo.xcprivacy` 没申报："
+                        + "\(missing.joined(separator: ", "))（会被 App Store 以 ITMS-91053 拒收）")
+    }
+
+    /// **商店版不许有 `try!`**：正则字面量虽然几乎不会失败，
+    /// 但"改错一个字符就启动即崩"是不该带上架的风险。
+    func testNoTryBangInShippingPaths() throws {
+        var offenders: [String] = []
+        for target in ["Sources", "App"] {
+            for file in swiftFiles(under: target) {
+                let relative = file.path.replacingOccurrences(of: repositoryRoot.path + "/", with: "")
+                guard let text = try? String(contentsOf: file, encoding: String.Encoding.utf8) else { continue }
+                for (offset, line) in text.components(separatedBy: "\n").enumerated() {
+                    let stripped = line.trimmingCharacters(in: .whitespaces)
+                    if stripped.hasPrefix("//") || stripped.hasPrefix("///") { continue }
+                    if stripped.contains("try!") {
+                        offenders.append("\(relative):\(offset + 1): \(stripped)")
+                    }
+                }
+            }
+        }
+        XCTAssertTrue(offenders.isEmpty,
+                      "`try!` 会在失败时**直接崩溃**。请给一个安全回退：\n"
+                        + offenders.joined(separator: "\n"))
     }
 }

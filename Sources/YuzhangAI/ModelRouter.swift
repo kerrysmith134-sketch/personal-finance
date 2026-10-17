@@ -37,15 +37,24 @@ public struct RouteContext: Sendable {
 }
 
 public enum ModelRouter {
-    /// 冻结决策表（docs/01 §6 升级 1 三层路由的正式化）：
+    /// 冻结决策表（docs/01 §8：Need → Complexity → Risk → Privacy → Latency → Cost）：
     /// 1. 本地规则置信度达标 → localRules（最快、零成本、零隐私面）
     /// 2. 复杂但端侧可用 → onDevice（免费/离线/私有）
     /// 3. 端侧不可用且用户开启云端 → cloud
     /// 4. 其余 → localRules 兜底（INV-18：AI 不可用记账照常）
+    ///
+    /// **关于"输入长度"**：原实现给云端加了 `inputLength > 12` 的门槛。
+    /// 那个判据对中文记账是错的复杂度代理——「昨天那个东西」只有 6 个字，
+    /// 却恰恰是最需要补全的一句；而按冻结规格，阈值属于**不冻结**清单（docs/01 §9），
+    /// 可以按产品判断修正。真正的成本优化在前面：本地规则能解析就根本走不到这里。
+    /// 所以只要用户**显式开启了云端**、本地与端侧都没接住，就应该让云端兜住这一层；
+    /// 否则会出现"本地没解析出来 + 端侧不可用 + 用户开了云端 → 仍然静默退回本地"，
+    /// 用户看到的是"AI 没反应"，且没有任何地方说明为什么。
+    /// 复杂度信号仍然采集（`complexitySignals`），供排序/遥测使用，不再作为硬门槛。
     public static func route(_ ctx: RouteContext) -> ModelTier {
         if ctx.localConfidenceSufficient { return .localRules }
         if ctx.onDeviceAvailable { return .onDevice }
-        if ctx.cloudEnabled && ctx.inputLength > 12 { return .cloud }
+        if ctx.cloudEnabled { return .cloud }
         return .localRules
     }
 

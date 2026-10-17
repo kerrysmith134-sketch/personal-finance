@@ -94,9 +94,11 @@ struct YuzhangApp: App {
             .datastoreLocation(.applicationDefault),
         ])
         // QA/截图：隐藏全部引导气泡（TipKit 官方测试接口），避免遮挡被截内容
+        #if DEBUG
         if UserDefaults.standard.bool(forKey: "yuzhang.debugHideTips") {
             Tips.hideAllTipsForTesting()
         }
+        #endif
     }
 
     var body: some Scene {
@@ -108,8 +110,44 @@ struct YuzhangApp: App {
     }
 }
 
+/// 与主线程隔离无关的常量（`nonisolated` 的方法也要能读它们）。
+enum AppSecrets {
+    static let legacyCloudAPIKey = "yuzhang.cloudAI.key"
+}
+
+/// 数据目录（**测试可覆盖**）。
+///
+/// 为什么要单独一个类型：`AppModel` 是 `@MainActor`，而 Swift 6 不允许
+/// `@MainActor` 类型里再标 `nonisolated` 成员（实测报
+/// "multiple actor-isolation attributes"）；而数据目录既要在主线程的 bootstrap 里用、
+/// 又要在测试的非隔离上下文里设。放在非隔离类型里两边都能用。
+///
+/// 为什么需要它：此前数据库路径写死在 `Documents`，
+/// 于是**没有任何办法在测试里构造真实的 `AppModel`** ——
+/// 交互层的编排只能靠真机手测，而用户实测已撞出两个缺陷（点了没反应、不能改日期）。
+enum AppDataDirectory {
+    static let overrideKey = "yuzhang.debug.dataDirectory"
+
+    /// 测试注入临时目录（传 nil 恢复默认）。
+    static func setOverride(_ url: URL?) {
+        if let url {
+            UserDefaults.standard.set(url.path, forKey: overrideKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: overrideKey)
+        }
+    }
+
+    /// 生产是 Documents；测试可覆盖。
+    static var url: URL {
+        if let path = UserDefaults.standard.string(forKey: overrideKey) {
+            return URL(fileURLWithPath: path)
+        }
+        return FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+    }
+}
+
 @Observable
-final class AppModel {
+final class AppModel: RecordOrchestrationHost {
     private let calendar: Calendar = {
         var c = Calendar(identifier: .gregorian)
         c.timeZone = TimeZone.current
@@ -127,7 +165,12 @@ final class AppModel {
     var cloudAIEnabled: Bool = UserDefaults.standard.bool(forKey: "yuzhang.cloudAI.enabled")
     /// 密钥存取：Keychain 优先，并做一次性搬迁（旧版本存在 UserDefaults 里）。
     nonisolated static let secrets: any SecretStoring = KeychainSecretStore()
-    static let legacyCloudKeyDefaultsKey = "yuzhang.cloudAI.key"
+    /// 历史遗留的明文 Key 名。
+    ///
+    /// **转发到文件层的非隔离常量**：`loadCloudAPIKey()` 是刻意 `nonisolated` 的
+    /// （启动时可能从后台调用），而 `@MainActor` 类型里的静态常量也是主线程隔离的，
+    /// 于是它读不到（实测编译报错）。常量本身没有隔离需求，放在文件层最合适。
+    static let legacyCloudKeyDefaultsKey = AppSecrets.legacyCloudAPIKey
 
     var cloudAPIKey: String = AppModel.loadCloudAPIKey()
     var cloudBaseURL: String = UserDefaults.standard.string(forKey: "yuzhang.cloudAI.baseURL") ?? "https://api.deepseek.com/v1"
@@ -149,7 +192,13 @@ final class AppModel {
     private(set) var accounts: [Account] = []
     private(set) var transactions: [YuzhangDomain.Transaction] = []
     private(set) var categories: [CategoryRecord] = []
+    /// 身份标签清单（"我""儿子""女儿"…）。空 = 用户还没用过标签，**完全正常**。
+    private(set) var beneficiaryTags: [BeneficiaryTag] = []
     var askInput: String = ""
+    /// Ask 正在等答案。存在的理由：一次问答最长要等 12 秒（AgentRuntime 租期），
+    /// 而这期间输入框已被清空——**屏幕上没有任何东西表明它在干活**，
+    /// 用户只会以为按钮坏了、然后反复点。这是"没有加载态"最典型的伤害。
+    private(set) var askInFlight = false
     enum AskResult {
         case analysis(FinancialAnswer)
         case decision(DecisionAnswer)
@@ -158,12 +207,26 @@ final class AppModel {
     private(set) var lastAskResult: AskResult?
 
     /// 一轮问答（对话历史：Ask 是对话，不是一次性查询）。
+    ///
+    /// **解释层状态必须挂在每一轮上**，不能放全局：`askHistory` 会把所有轮次都渲染出来，
+    /// 而解释是"这一轮"的属性。此前用 `lastExplanation` / `lastAgentDegradedReason` 这类全局量，
+    /// 导致**再问一次会把旧卡片的解释和降级提示改成最新一次的内容**——
+    /// 用户回头看一眼上一轮，读到的是这一轮的措辞，这是最伤信任的一类错。
     struct AskExchange: Identifiable {
         let id = UUID()
         let question: String
         let result: AskResult
         let grounded: GroundedAnswer?
         let at: Date
+        /// 这一轮的 AI 措辞（nil = 用确定性 headline）。
+        var explanation: String?
+        var explanationIsAI = false
+        /// 这一轮 Agent 实际调用的只读工具名（让「AI 在做什么」看得见）。
+        var agentTools: [String] = []
+        /// 这一轮的 Agentic 降级原因（nil = 正常）。
+        var degradedReason: String?
+        /// 这一轮还在等云端解释（UI 显示进度，避免"看起来没反应"）。
+        var isPending = false
     }
     private(set) var askHistory: [AskExchange] = []
 
@@ -185,6 +248,8 @@ final class AppModel {
         return nil
     }
     private(set) var bootstrapError: String?
+    /// 账本打不开时的**类型化原因**（用于给出一句能行动的话）。
+    private(set) var bootstrapFailure: LedgerOpenFailureKind?
     private(set) var ledgerVersion: Int64 = 0
     /// 首次数据读取是否完成。
     /// 用途：数据还没读出来时列表不能显示成"空"——那会让用户以为账户/账目没了。
@@ -236,6 +301,29 @@ final class AppModel {
     /// 每周摘要开关（用户可开可关）。此前只有 onboarding 那一个"开启"写入点，
     /// 用户一旦开了就再也关不掉——通知这种打扰型设置不能只能开不能关。
     @MainActor
+    /// 把每周摘要的**正文**刷新成"当下仍然成立的事实"。
+    ///
+    /// 为什么需要：本地通知的内容在排程时就固定了。不刷新的话，
+    /// 开启了周报的用户每周收到的永远是那句"打开看看这周的钱去了哪"——
+    /// 一个自称财务助理的 App，通知里一个具体信息都没有。
+    ///
+    /// 只在**内容变了**时才重排（用同一个固定标识符 → 覆盖，不叠加）。
+    private func refreshWeeklySummaryContentIfNeeded() async {
+        guard weeklyPushEnabled else { return }
+        let content = WeeklySummaryContent.compose(from: proactiveNudges)
+        let key = "yuzhang.weeklyPush.lastBody"
+        guard WeeklySummaryContent.shouldReschedule(
+            previous: UserDefaults.standard.string(forKey: key), next: content.body
+        ) else { return }
+        do {
+            try await UserNotificationReminderPort().scheduleWeekySummary(body: content.body)
+            UserDefaults.standard.set(content.body, forKey: key)
+        } catch {
+            // 权限被拒等：**不打扰用户**（开关本身已如实反映状态），也保留旧内容
+            return
+        }
+    }
+
     func setWeeklyPush(_ enabled: Bool) async {
         UserDefaults.standard.set(enabled, forKey: "yuzhang.weeklyPush.enabled")
         weeklyPushEnabled = enabled
@@ -282,7 +370,7 @@ final class AppModel {
     /// 静默 try? 会造成"我明明改了啊"——这是被用户实际投诉过的一类问题。
     @MainActor
     func deleteCategory(_ category: CategoryRecord) async {
-        guard let store else { return }
+        guard let store = readyStore() else { return }
         let report: LedgerStore.CategoryDeletionReport
         do { report = try await store.deleteCategory(category.id) }
         catch { notice("删除分类失败：\(error.localizedDescription)", isError: true); return }
@@ -294,9 +382,198 @@ final class AppModel {
         await refresh()
     }
 
+    // MARK: 自学习 / 自进化
+
+    /// 当前学习数据是不是**QA 样本**（界面据此明确标注，避免把合成洞见当成真学到的）。
+    var learningDataIsSample: Bool {
+        UserDefaults.standard.bool(forKey: LearningSampleLoader.markerKey)
+    }
+
+    /// QA：灌入一批样本数据（跨 12 天、三种输入方式），用来检查自进化的展示与判定。
+    @MainActor
+    func loadLearningSample() async {
+        guard let store = readyStore() else { return }
+        do { try await LearningSampleLoader.load(observer: store) }
+        catch {
+            notice("灌入样本失败：\(error.localizedDescription)", isError: true)
+            return
+        }
+        UserDefaults.standard.set(true, forKey: LearningSampleLoader.markerKey)
+        notice("已灌入 QA 样本（不是你的真实数据）。随时可清除。")
+        await refresh()
+    }
+
+    /// 清除全部学习数据。**不动账本任何一笔**——
+    /// "让系统忘掉学到的"与"删掉记账"是两件事，提示语里要说清。
+    @MainActor
+    func clearLearningData() async {
+        guard let store = readyStore() else { return }
+        do { try await store.clearLearningData() }
+        catch {
+            notice("清除失败：\(error.localizedDescription)", isError: true)
+            return
+        }
+        UserDefaults.standard.set(false, forKey: LearningSampleLoader.markerKey)
+        appliedInsightIDs = []
+        notice("已清除全部学习记录（账目一笔没动）。")
+        await refresh()
+    }
+
+    // 这里**没有** `allowsAutomaticSelfEvolution` 这类开关：自动应用路径还没接线。
+    // 项目里已有的教训是——把"档位已生效"写在界面上、而没有任何执行路径读它，
+    // 那是**假设置**（比不做这个设置更糟，它消耗信任）。
+    // 所以 `.learning` 这一档在授权表里显示为"生效中"，指的是**回测与撤回**这条链
+    // （它确实生效：每次改动都会被回测，变差会提示撤回）；自动应用留待接线后再声明。
+
+    /// 已应用的洞见（界面用它把按钮显示成"已采纳"）。
+    private(set) var appliedInsightIDs: Set<String> = []
+    /// 学习观察的**进料口诊断**（"攒数据"阶段最该看的东西）。
+    private(set) var learningDataQuality: DataQualityReview?
+    /// 最近几条原始观察（让用户能抽查"记的东西对不对"）。
+    private(set) var recentLearningEvents: [LearningEvent] = []
+
+    @MainActor
+    func selfEvolutionReport() async -> SelfEvolutionReport {
+        guard let store else {
+            return SelfEvolutionReport(insights: [], backtests: [], appliedCount: 0)
+        }
+        let report = await SelfEvolutionEngine.report(observer: store)
+        appliedInsightIDs = Set(
+            ((try? await store.fetchLearningApplications()) ?? [])
+                .filter { $0.revertedAt == nil }
+                .map(\.insightID)
+        )
+        // 进料口诊断：先确认"观察确实在记、且记的不是垃圾"，再谈结论
+        let events = (try? await store.fetchLearningEvents(since: nil, limit: 5_000)) ?? []
+        learningDataQuality = LearningDataQuality.review(events: events)
+        recentLearningEvents = Array(events.prefix(8))
+        return report
+    }
+
+    /// 采纳一条洞见的提案 → 记下"改动于此刻生效"，之后由回测判定有没有用。
+    @MainActor
+    func adoptLearning(_ insight: Insight) async {
+        guard let store = readyStore() else { return }
+        // 没有可执行的提案时**必须说话**：否则用户点"采纳"毫无反应，
+        // 而这条洞见本就只是"知情"类的（不该给它一个采纳按钮）。
+        guard let proposal = insight.proposal else {
+            notice("这条只是提示，没有可执行的改动，不需要采纳。")
+            return
+        }
+        let actionJSON: String
+        switch proposal.action {
+        case .inform: actionJSON = #"{"action":"inform"}"#
+        case .adjustCapture(let method): actionJSON = #"{"action":"adjustCapture","method":"\#(method)"}"#
+        case .adjustRouting(let field, let tier):
+            actionJSON = #"{"action":"adjustRouting","field":"\#(field)","tier":"\#(tier)"}"#
+        case .narrowLearnedMapping(let keyword):
+            actionJSON = #"{"action":"narrowLearnedMapping","keyword":"\#(keyword)"}"#
+        case .proposeMemory(let key): actionJSON = #"{"action":"proposeMemory","key":"\#(key)"}"#
+        }
+        do {
+            try await store.recordLearningApplication(LearningApplication(
+                insightID: insight.id, appliedAt: clock.now(), actionJSON: actionJSON,
+                target: proposal.target, measuredField: proposal.measuredField
+            ))
+        } catch {
+            notice("记录这次改动失败：\(error.localizedDescription)", isError: true)
+            return
+        }
+        appliedInsightIDs.insert(insight.id)
+        notice("已采纳。接下来我会用同样的口径验证它有没有真的减少出错。")
+        await refresh()
+    }
+
+    /// 撤回一次"反而变差了"的改动。
+    @MainActor
+    func revertLearning(_ insightID: String) async {
+        guard let store = readyStore() else { return }
+        do { try await store.markLearningApplicationReverted(insightID: insightID, at: clock.now()) }
+        catch {
+            notice("撤回失败：\(error.localizedDescription)", isError: true)
+            return
+        }
+        appliedInsightIDs.remove(insightID)
+        notice("已撤回。我会记住这类改动对你无效。")
+        await refresh()
+    }
+
+    // MARK: 身份标签（"这笔钱是给我儿子花的"）
+
+    /// 把**已记账**的一笔改到别的标签（或取消归属）。
+    ///
+    /// 与记账时的自动认不同：这是用户的**明确改口**（"这笔其实是给女儿的"），
+    /// 所以必须真的改到位并立刻反映到报表上。归属只改属性、不动金额。
+    @MainActor
+    func setBeneficiary(of transaction: YuzhangDomain.Transaction, to tagID: BeneficiaryTagID?) async {
+        guard let store = readyStore() else { return }
+        do { try await store.setBeneficiary(transactionID: transaction.id, tagID: tagID) }
+        catch {
+            notice("改归属失败：\(error.localizedDescription)", isError: true)
+            return
+        }
+        if let tagID, let tag = beneficiaryTags.first(where: { $0.id == tagID }) {
+            notice("已归到「\(tag.name)」")
+        } else {
+            notice("已取消归属（这笔会算进「未归属」）")
+        }
+        await refresh()
+    }
+
+    /// 新建标签（用户主动建，而不是等系统从话里认出来）。
+    @MainActor
+    func addBeneficiaryTag(named name: String) async {
+        guard let store = readyStore() else { return }
+        guard let trimmed = validatedName(name, current: nil) else { return }
+        do { _ = try await store.ensureBeneficiaryTag(named: trimmed) }
+        catch { notice(Self.beneficiaryTagErrorCopy(error), isError: true); return }
+        notice("已新建标签「\(trimmed)」")
+        await refresh()
+    }
+
+    @MainActor
+    func renameBeneficiaryTag(_ tag: BeneficiaryTag, to newName: String) async {
+        guard let store = readyStore() else { return }
+        guard let trimmed = validatedName(newName, current: tag.name) else { return }
+        do { try await store.renameBeneficiaryTag(id: tag.id, to: trimmed) }
+        catch { notice(Self.beneficiaryTagErrorCopy(error), isError: true); return }
+        notice("已改名为「\(trimmed)」（历史账目跟着改）")
+        await refresh()
+    }
+
+    /// 删除标签。**必须说清"账目不会丢"**——否则用户不敢删。
+    @MainActor
+    func deleteBeneficiaryTag(_ tag: BeneficiaryTag) async {
+        guard let store = readyStore() else { return }
+        do {
+            let removed = try await store.deleteBeneficiaryTag(id: tag.id)
+            guard removed else { notice("这个标签已经不在了", isError: true); return }
+        } catch {
+            notice("删除标签失败：\(error.localizedDescription)", isError: true)
+            return
+        }
+        notice("已删除「\(tag.name)」。原来归给它的账目都还在，只是变成「未归属」。")
+        await refresh()
+    }
+
+    /// 标签类错误翻成人话（空名/重名/找不到都是用户输入触发的，必须说清怎么改）。
+    static func beneficiaryTagErrorCopy(_ error: Error) -> String {
+        guard let tagError = error as? BeneficiaryTagError else {
+            return "操作失败：\(error.localizedDescription)"
+        }
+        switch tagError {
+        case .emptyName:
+            return "标签名不能是空的。"
+        case .nameTaken(let name):
+            return "已经有「\(name)」这个标签了，换个名字。"
+        case .notFound:
+            return "这个标签已经不在了（可能在别的页面被删了）。"
+        }
+    }
+
     @MainActor
     func setDefaultAccount(_ account: Account) async {
-        guard let store else { return }
+        guard let store = readyStore() else { return }
         do { try await store.setDefaultAccount(account.id) }
         catch { notice("设置默认账户失败：\(error.localizedDescription)", isError: true); return }
         notice("默认账户已改为「\(account.name)」")
@@ -305,9 +582,8 @@ final class AppModel {
 
     @MainActor
     func renameCategory(_ category: CategoryRecord, to newName: String) async {
-        guard let store else { return }
-        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed != category.name else { return }
+        guard let store = readyStore() else { return }
+        guard let trimmed = validatedName(newName, current: category.name) else { return }
         do { try await store.renameCategory(category.id, to: trimmed) }
         catch { notice("重命名失败：\(error.localizedDescription)", isError: true); return }
         notice("已改名为「\(trimmed)」")
@@ -316,9 +592,8 @@ final class AppModel {
 
     @MainActor
     func renameAccount(_ account: Account, to newName: String) async {
-        guard let store else { return }
-        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed != account.name else { return }
+        guard let store = readyStore() else { return }
+        guard let trimmed = validatedName(newName, current: account.name) else { return }
         do { try await store.renameAccount(account.id, to: trimmed) }
         catch { notice("重命名失败：\(error.localizedDescription)", isError: true); return }
         notice("已改名为「\(trimmed)」")
@@ -343,6 +618,15 @@ final class AppModel {
     var subscriptions: (any SubscriptionPort)?
     private(set) var entitlement: Entitlement = .free
     private(set) var proProducts: [SubscriptionProduct] = []
+    /// 商品列表**是否已真的拉过一次**。没有这个标志时，付费墙用 `proProducts.isEmpty`
+    /// 判断"没有可售商品"，而它的初值就是 `[]`——于是**加载中**会被显示成
+    /// "暂时没有可订阅的商品（可能是还没配置或未登录）"，把正常等待说成了故障。
+    private(set) var proProductsLoaded = false
+    /// 商品加载**失败**的原因（nil = 成功）。
+    ///
+    /// 与"加载成功但没有商品"是两件事：前者值得重试，后者只能等配置。
+    /// 此前两者都落到空列表，付费墙把临时网络失败说成"没有可订阅的商品"。
+    private(set) var proProductsLoadFailure: String?
     var showPaywall = false
     private(set) var purchaseInFlight = false
 
@@ -351,29 +635,77 @@ final class AppModel {
         FeatureGate.allows(feature, entitlement: effectiveEntitlement)
     }
 
-    /// QA/截图：`yuzhang.debugPro=true` 直接按 Pro 呈现（正常用户走不到）。
+    /// Agentic 作答要用的上下文窗口（token）。**按实际作答的模型给**：
+    ///
+    /// - Ask 走的是云端模型（用户自填 Key，常见 32k–128k 窗口）→ 给一个宽裕且保守的值。
+    ///   在这里套用设备端的小窗口，等于白白丢掉工具输出里用户真正想看的明细。
+    /// - 若哪天改走端侧模型，必须换成 `FoundationModelsProvider.contextTokens()`：
+    ///   OS 26 与 M1/M2 级机器只有 **4,096** token，超窗的表现是"AI 没回答"。
+    ///
+    /// 云端值取 32k 而不是 128k：这是**下限式**保守估计（绝大多数 OpenAI 兼容服务至少 32k），
+    /// 宁可少放一点明细，也不要因为超窗让整条回答消失。
+    ///
+    /// 真机若走端侧模型，这里会自然取到设备窗口（4,096 或 8,192），不需要另写分支。
+    static func plannerContextTokens() -> Int {
+        if let onDevice = FoundationModelsProvider.contextTokens(), onDevice > 0 {
+            return max(onDevice, 4_096)
+        }
+        return 32_768
+    }
+
+    /// 把 Agent 的降级原因翻成中文。
+    ///
+    /// 输入可能来自两处：`AgentRuntimeTrace.degradedReason`（机器可读的稳定标识，
+    /// 测试按它断言）与 `AgentTurn.fallbackReason`（更具体的人话，例如"运行时限 12s 已到"）。
+    /// 前者需要转写、后者本来就是中文——所以**认识的就换、不认识的原样透出**，
+    /// 绝不吞掉原因（吞掉之后用户只会看到"AI 没回答"，无从判断该不该重试）。
+    /// 实现已抽到 `AppPresentation`（Product 层，可测）。
+    /// 这里只转发——**不要**再写一份 switch：两份映射迟早漂移，
+    /// 而漂移的表现是"某个原因没被翻译"，界面上看不出是 bug。
+    static func degradedReasonText(_ reason: String) -> String {
+        AppPresentation.degradedReasonText(reason)
+    }
+
+    /// QA/截图：`yuzhang.debugPro=true` 直接按 Pro 呈现。
+    ///
+    /// **只在 Debug 编译**：App Store 版本里这个后门不存在——
+    /// 否则任何能写到本 App 偏好设置的人（越狱设备/备份注入）都能白拿 Pro，
+    /// 而这类"调试开关混进商店版"是审核与内购风控都会关注的。
     var effectiveEntitlement: Entitlement {
+        #if DEBUG
         if UserDefaults.standard.bool(forKey: "yuzhang.debugPro") {
             return .pro(expiresAt: nil, isInGracePeriod: false)
         }
+        #endif
         return entitlement
     }
 
     @MainActor
     func refreshEntitlement() async {
-        guard let subscriptions else { return }
+        guard let subscriptions = readySubscriptions() else { return }
         entitlement = await subscriptions.currentEntitlement()
     }
 
     @MainActor
     func loadProProducts() async {
-        guard let subscriptions else { return }
-        proProducts = await subscriptions.products()
+        guard let subscriptions = readySubscriptions() else { return }
+        proProductsLoaded = false
+        proProductsLoadFailure = nil
+        let result = await subscriptions.loadProducts()
+        proProducts = result.products
+        // **失败与"没有商品"要分开**：前者值得重试，后者只能等配置。
+        // 此前两者都落到空列表，付费墙把临时网络失败说成"没有可订阅的商品"。
+        proProductsLoadFailure = result.failureMessage
+        proProductsLoaded = true
     }
 
     @MainActor
     func purchase(_ productID: String) async {
-        guard let subscriptions, !purchaseInFlight else { return }
+        guard let subscriptions = readySubscriptions() else { return }
+        guard !purchaseInFlight else {
+            notice("上一次购买还在处理中，稍等一下。")
+            return
+        }
         purchaseInFlight = true
         defer { purchaseInFlight = false }
         do {
@@ -395,7 +727,7 @@ final class AppModel {
 
     @MainActor
     func restorePurchases() async {
-        guard let subscriptions else { return }
+        guard let subscriptions = readySubscriptions() else { return }
         do {
             entitlement = try await subscriptions.restore()
             if entitlement.isPro {
@@ -432,7 +764,7 @@ final class AppModel {
     /// 清空后立刻重建最小可用状态（默认分类 + 一个现金账户），不让用户面对一个坏掉的空壳。
     @MainActor
     func wipeAllData() async {
-        guard let store else { return }
+        guard let store = readyStore() else { return }
         do {
             _ = try await store.wipeAllData()
         } catch {
@@ -442,7 +774,7 @@ final class AppModel {
         // 账本之外的副本一并清掉（小票图片 / 搜索索引 / 小组件快照 / 设置里的金额）。
         // 走 LocalDataPurger：有端口、有报告、有测试——隐私承诺才不是一句散文。
         let purgeReport = await LocalDataPurger.purge(
-            sideChannels: [ReceiptImagePurger(), SpotlightPurger(), WidgetSnapshotPurger()]
+            sideChannels: [ReceiptImagePurger(directory: Self.receiptsDirectory()), SpotlightPurger(), WidgetSnapshotPurger()]
         )
         // 云端 AI 密钥也清掉（它属于"我的数据"）
         Self.secrets.delete(Self.legacyCloudKeyDefaultsKey)
@@ -478,8 +810,13 @@ final class AppModel {
 
     /// 清空流程的三个"账本之外的副本"渠道。
     private struct ReceiptImagePurger: LocalDataPurging {
+        /// 目录**在构造时取好**：`receiptsDirectory()` 是主线程隔离的，
+        /// 而 `LocalDataPurging` 是非隔离的（清理要在后台跑）。
+        /// 让清理器去调主线程方法会违反隔离约束——实测编译报错。
+        let directory: URL?
+
         func clearReceiptImages() async -> Int {
-            guard let directory = AppModel.receiptsDirectory() else { return 0 }
+            guard let directory else { return 0 }
             let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
             var removed = 0
             for file in files where (try? FileManager.default.removeItem(at: file)) != nil { removed += 1 }
@@ -513,6 +850,11 @@ final class AppModel {
 
     /// 保存小票图片，返回**文件名**（不是绝对路径——App 更新会换容器目录，
     /// 存绝对路径下次就打不开了）。
+    /// 保存小票原图。返回 nil = **写失败**（不是"没有图"）。
+    ///
+    /// 调用方必须把 nil 与"本来就没有图"区分开：图片落盘的唯一目的是"事后能追溯"
+    /// （用户核对金额时要能重看那张原图）。静默丢掉它，等于把这条承诺悄悄撤销——
+    /// 所以这里返回 nil 时调用方会明确告诉用户"这张图没存住"。
     static func saveReceiptImage(_ data: Data) -> String? {
         guard let directory = receiptsDirectory() else { return nil }
         let name = UUID().uuidString + ".jpg"
@@ -520,6 +862,7 @@ final class AppModel {
             try data.write(to: directory.appendingPathComponent(name), options: .atomic)
             return name
         } catch {
+            YuzhangLog.info("小票原图落盘失败：\(error)")
             return nil
         }
     }
@@ -541,7 +884,85 @@ final class AppModel {
     var userNotice: UserNotice?
 
     @MainActor
+    /// 取已就绪的账本。未就绪时**说一句话**再返回 nil。
+    ///
+    /// 为什么不直接写 `guard let store else { return }`：
+    /// 那是**静默**的——用户点了按钮、什么都没发生，也无法知道是"没准备好"还是"功能坏了"。
+    /// 用户实测已经为此抱怨过两次（"点了没反应"）。
+    /// 有了这个取用器，"未就绪"这种最常见的空 return 一律会说话。
+    ///
+    /// 静态检查 `testButtonActionsNeverSilentlyReturnOnReadiness` 禁止在按钮可达的
+    /// 方法里再写裸 `guard let store else { return }`。
+    func readyStore() -> LedgerStore? {
+        guard let store else {
+            notice("还在启动中，稍等一下再试。", isError: true)
+            return nil
+        }
+        return store
+    }
+
+    /// 取已就绪的订阅服务（StoreKit 未连接时**说一句话**）。
+    ///
+    /// 静默返回在这里格外糟：用户点了「升级到 Pro」什么都没发生，
+    /// 会以为"这 App 的付费按钮是坏的"。
+    func readySubscriptions() -> SubscriptionPort? {
+        guard let subscriptions else {
+            notice("订阅服务暂时用不了（App Store 未连接）。稍后再试。", isError: true)
+            return nil
+        }
+        return subscriptions
+    }
+
+    /// 取已就绪的记账管线（用于"保存云端设置"这类要重建 agent 的动作）。
+    func readyPipeline() -> RecordPipeline? {
+        guard let pipeline else {
+            notice("还在启动中，稍等一下再试。", isError: true)
+            return nil
+        }
+        return pipeline
+    }
+
+    /// 队列里某一笔草稿的下标；找不到时**说一句话**（它可能刚被确认或丢弃）。
+    func pendingDraftIndex(_ id: UUID) -> Int? {
+        guard let index = pendingDrafts.firstIndex(where: { $0.id == id }) else {
+            notice("这笔草稿已经不在待确认里了（可能刚记下或被丢掉）。", isError: true)
+            return nil
+        }
+        return index
+    }
+
+    /// 名称类输入的统一校验（空 / 没改）。**要说话**，否则用户以为按钮坏了。
+    ///
+    /// - Returns: 校验通过的规范化名称；不通过则返回 nil 并已提示。
+    func validatedName(_ raw: String, current: String?) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            notice("名称不能为空。", isError: true)
+            return nil
+        }
+        if let current, trimmed == current {
+            notice("名称没变，不用保存。")
+            return nil
+        }
+        return trimmed
+    }
+
+    /// 取已就绪的记账 API。未就绪时同样会说话。
+    func readyAPI() -> FinancialAPI? {
+        guard let api else {
+            notice("还在启动中，稍等一下再试。", isError: true)
+            return nil
+        }
+        return api
+    }
+
     func notice(_ text: String, isError: Bool = false) {
+        // 提交期间（`submitRecord`）的失败要落进**记账会话**——
+        // 那是用户正在看的那块界面；只弹个全局提示会让他以为"没反应"。
+        if isError, routingRecordErrorsToSession {
+            session.fail(text)
+            return
+        }
         withAnimation(.snappy) { userNotice = UserNotice(text: text, isError: isError) }
     }
 
@@ -550,7 +971,7 @@ final class AppModel {
     /// 只改分类/备注（不动金额与时间）：走元数据更新，不冲销重记，账本更干净。
     /// 写失败必须让用户看见——静默吞掉会导致"我明明改了啊"。（交付清单：不许 try? 吞写失败）
     func updateTransactionMetadata(_ tx: YuzhangDomain.Transaction, categoryID: CategoryID?, note: String?) async {
-        guard let store else { return }
+        guard let store = readyStore() else { return }
         do {
             try await store.updateTransactionMetadata(tx.id, categoryID: categoryID, note: note)
         } catch {
@@ -592,7 +1013,7 @@ final class AppModel {
 
     @MainActor
     func createCategory(name: String, kind: CategoryKind) async {
-        guard let store else { return }
+        guard let store = readyStore() else { return }
         do {
             let record = try await store.createCategory(name: name, kind: kind)
             notice("已新增分类「\(record.name)」")
@@ -629,11 +1050,40 @@ final class AppModel {
     }
 
     @MainActor
+    /// 数据目录覆盖（**仅供测试**注入临时目录）。
+    ///
+    /// 为什么要它：此前路径写死在 `Documents` 下，于是**没有任何办法在测试里
+    /// 构造一个真实的 `AppModel`** —— 交互层的编排只能靠真机手测，
+
+    /// 重试打开账本（磁盘腾出空间后常见）。
+    func retryBootstrap() async {
+        bootstrapError = nil
+        bootstrapFailure = nil
+        await bootstrap()
+    }
+
+    static func kind(_ failure: LedgerOpenFailure) -> LedgerOpenFailureKind {
+        switch failure {
+        case .diskFull: return .diskFull
+        case .versionTooNew: return .versionTooNew
+        case .corrupted: return .corrupted
+        case .unknown: return .unknown
+        }
+    }
+
+    /// 账本打不开时给用户看的文案（nil = 正常）。
+    var bootstrapFailureCopy: BootstrapFailureCopy.Copy? {
+        guard let bootstrapError else { return nil }
+        return BootstrapFailureCopy.copy(failure: bootstrapFailure, rawDescription: bootstrapError)
+    }
+
     func bootstrap() async {
         guard store == nil else { return }
         do {
-            let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-            let store = try LedgerStore(path: docs.appending(path: "yuzhang.sqlite").path)
+            let docs = AppDataDirectory.url
+            // 用 async 工厂：`nonisolated async` 不继承调用方 actor，
+            // 于是建库 + 迁移在**后台线程**执行，主线程继续出首帧（详见 `LedgerStore.open` 注释）。
+            let store = try await LedgerStore.open(path: docs.appending(path: "yuzhang.sqlite").path)
             self.store = store
             LaunchMetrics.mark("store-open")
             try await store.seedDefaultCategories()
@@ -662,6 +1112,10 @@ final class AppModel {
             }
             let pipeline = RecordPipeline(
                 ledger: store, merchants: store, categories: store,
+                // 身份标签（"这笔钱是给我儿子花的"）：接上 store 才能从话里认并落库
+                beneficiaries: store,
+                // 学习观察（自学习/自进化的进料口）：把"AI 猜了什么 / 用户改了什么"记下来
+                learning: store,
                 clock: clock, timeZone: timeZone, fx: fx,
                 // 把用户在「自主授权」里的选择真正接到执行路径上；
                 // 不注入的话闸门会退回冻结档位，那个设置就还是假的。
@@ -671,7 +1125,7 @@ final class AppModel {
             LaunchMetrics.mark("pipeline-ready")
             self.api = FinancialAPI(
                 pipeline: pipeline,
-                agent: TransactionAgent(gateway: buildCloudGateway(), onDeviceGateway: FoundationModelsProvider()),
+                agent: TransactionAgent(gateway: buildAgentGateway(), onDeviceGateway: FoundationModelsProvider()),
                 clock: clock, timeZone: timeZone
             )
             reminders = UserNotificationReminderPort()
@@ -694,7 +1148,14 @@ final class AppModel {
             await runDebugHooks()
             LaunchMetrics.mark("refresh-done")
         } catch {
+            // **必须让用户看见**：此前只把错误存进一个从未显示的属性，
+            // 于是账本打不开时用户看到的是空白首页——只能得出"这 App 坏了"
+            // （用户实测："提示已不可用"，但说不出哪里不可用）。
             bootstrapError = String(describing: error)
+            bootstrapFailure = (error as? LedgerOpenFailure).map(Self.kind) ?? .unknown
+            notice(BootstrapFailureCopy.copy(
+                failure: bootstrapFailure, rawDescription: bootstrapError ?? ""
+            ).headline, isError: true)
         }
     }
 
@@ -768,27 +1229,116 @@ final class AppModel {
         }
     }
 
+    /// 云端 AI 路由：**PCC 优先，用户自带 Key 兜底**。
+    ///
+    /// 为什么是这个顺序：Apple 给符合条件的小开发者**免费**的 Private Cloud Compute
+    /// （App Store Small Business Program + 首次下载 <200 万次）。能用 PCC 时，
+    /// 用户**不需要申请任何 Key** 就能获得云端级智能——这是产品体验上的一次实质提升。
+    /// 但 PCC 有两处不适用：**每日用量上限**，以及**只在 Apple Intelligence 可用地区生效**
+    /// （中国大陆目前不在其中）。所以自带 Key 的那条路必须保留，且顺序不能反：
+    /// 反了就等于让能免费的场景去花用户自己的钱。
+    private func buildAgentGateway() -> (any LLMGateway)? {
+        if let pcc = buildPCCGateway() { return pcc }
+        return buildCloudGateway()
+    }
+
+    /// PCC 通道（免费、无需 Key）。不可用/额度用尽 → 返回 nil，由调用方回落到自带 Key。
+    private func buildPCCGateway() -> (any LLMGateway)? {
+        let probe = PCCModelsProvider()
+        guard probe.availability.isAvailable, let store else { return nil }
+        return RecordingLLMGateway(
+            inner: probe, recorder: store, agent: "AskAgent", modelName: "pcc-foundation-model"
+        )
+    }
+
+    /// 给用户看的一句话（设置页右侧）：**我需要自己申请 Key 吗**。
+    var cloudAIRouteSummary: String {
+        AppPresentation.cloudRouteSummary(
+            pccAvailable: PCCModelsProvider().availability.isAvailable,
+            cloudEnabled: cloudAIEnabled, hasAPIKey: !cloudAPIKey.isEmpty
+        )
+    }
+
+    /// 完整说明（诊断/排查用；含 PCC 不可用的具体原因）。
+    var cloudAIRouteDescription: String {
+        var pccMessage: String?
+        if case .unavailable(let reason) = PCCModelsProvider().availability {
+            pccMessage = PCCModelsProvider.message(for: reason)
+        }
+        return AppPresentation.cloudRouteDescription(
+            pccAvailable: PCCModelsProvider().availability.isAvailable,
+            pccUnavailableMessage: pccMessage,
+            cloudEnabled: cloudAIEnabled, hasAPIKey: !cloudAPIKey.isEmpty, model: cloudModel
+        )
+    }
+
     /// 云端 AI（用户开启后）：RecordingGateway 装饰器把每次调用落 ai_runs 审计链。
     private func buildCloudGateway() -> (any LLMGateway)? {
         guard cloudAIEnabled, !cloudAPIKey.isEmpty, let url = URL(string: cloudBaseURL), let store else { return nil }
         let provider = OpenAICompatibleProvider(config: OpenAICompatibleConfig(
             baseURL: url, apiKey: cloudAPIKey, model: cloudModel
         ))
-        return RecordingLLMGateway(inner: provider, recorder: store)
+        // 把**真实模型名**告诉审计装饰器：否则 ai_runs 里永远只有 "*/router"，
+        // 出问题时无法回答"这条回答是哪个模型产出的"（审计链最关键的一问）。
+        return RecordingLLMGateway(
+            inner: provider, recorder: store, agent: "AskAgent", modelName: cloudModel
+        )
+    }
+
+    /// 云端 API Key 是否**仍以明文**留在 UserDefaults 里（= Keychain 写失败后的降级状态）。
+    ///
+    /// 界面据此如实告知：迁移逻辑刻意"宁可留明文也不让密钥丢"，
+    /// 但那是**取舍**而不是理想状态，用户有权知道并知道怎么纠正。
+    /// 主线程隔离（调用方是设置页的 View body）。
+    ///
+    /// 它此前标着 `nonisolated` 却要读 `Self.legacyCloudKeyDefaultsKey`——
+    /// 而 `@MainActor` 类型里的静态常量也是主线程隔离的，
+    /// 于是这个 `nonisolated` 其实**读不到**它（实测编译报错）。
+    var cloudKeyStoredInPlaintext: Bool {
+        guard let legacy = UserDefaults.standard.string(forKey: Self.legacyCloudKeyDefaultsKey),
+              !legacy.isEmpty else { return false }
+        return true
+    }
+
+    /// **测试连接**：先把当前输入保存生效（用户点"测试"的语义就是"用现在填的这套试试"），
+    /// 然后真的发一次最小请求，把结论如实说出来。
+    @MainActor
+    func testCloudConnection() async {
+        guard !connectionTestInFlight else {
+            notice("正在测试，稍等一下。")
+            return
+        }
+        connectionTestInFlight = true
+        connectionTestVerdict = nil
+        defer { connectionTestInFlight = false }
+
+        await saveCloudSettings()   // 先落盘，否则测的是旧配置
+        guard let url = URL(string: cloudBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)),
+              !cloudAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !cloudModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            connectionTestPassed = false
+            connectionTestVerdict = "先把地址、Key、模型名都填上再测。"
+            return
+        }
+        let result = await ConnectionTester.test(config: OpenAICompatibleConfig(
+            baseURL: url, apiKey: cloudAPIKey.trimmingCharacters(in: .whitespacesAndNewlines), model: cloudModel
+        ))
+        connectionTestPassed = result.isSuccess
+        connectionTestVerdict = result.message
     }
 
     /// 读取云端 API Key：先看安全存储，再把历史遗留的 UserDefaults 明文搬迁过来。
     /// 搬迁失败（例如 Keychain 不可用）时**保留旧值**——宁可暂时还在明文里，
     /// 也不能让用户"密钥丢了"。
     nonisolated static func loadCloudAPIKey() -> String {
-        if let existing = secrets.read(legacyCloudKeyDefaultsKey) {
+        if let existing = secrets.read(AppSecrets.legacyCloudAPIKey) {
             YuzhangLog.info("cloud key: 从安全存储读取")
             return existing
         }
         let migrated = SecretMigration.migrateToSecureStore(
-            key: legacyCloudKeyDefaultsKey, secureStore: secrets
+            key: AppSecrets.legacyCloudAPIKey, secureStore: secrets
         )
-        let value = secrets.read(legacyCloudKeyDefaultsKey) ?? ""
+        let value = secrets.read(AppSecrets.legacyCloudAPIKey) ?? ""
         // 搬迁结果要说清楚：Keychain 不可用时会保留明文（宁可这样也不能让密钥"丢了"），
         // 但这件事不能悄悄发生——运维/排查时需要看得到。
         YuzhangLog.info("cloud key: 搬迁=\(migrated) 读取到=\(value.isEmpty ? "空" : "有值")")
@@ -822,19 +1372,46 @@ final class AppModel {
     }
 
     /// 本次小票识别要用哪些来源（本机始终参与；云端仅在用户开启且密钥齐全时加入）。
-    nonisolated var receiptTextSources: [any ReceiptTextRecognizing] {
+    ///
+    /// **必须复用同一个 `BaiduOCRText` 实例**：百度 access_token 的缓存挂在实例上
+    /// （`BaiduAccessTokenStore` 是 actor，按 apiKey 缓存）。这里此前是"每次访问都 new 一个"，
+    /// 于是缓存从来没跨过小票生效过 —— 等于每张小票都去换一次 token。
+    /// 百度对**每日换取 token 的次数**有上限，轻度使用就可能耗光，
+    /// 而耗光的表现是「OCR 不可用」（`ReceiptTextSource` 的注释已写明这个坑）。
+    /// 主线程隔离（调用方 `submitReceipt` 本来就是 `@MainActor`）。
+    ///
+    /// 它此前标着 `nonisolated`，却要读 `cloudOCREnabled` / `baiduAPIKey` / `baiduSecretKey`
+    /// —— 那些都是主线程隔离的，于是这个 `nonisolated` **读不到**它们（实测编译报错）。
+    var receiptTextSources: [any ReceiptTextRecognizing] {
         var sources: [any ReceiptTextRecognizing] = [OnDeviceReceiptText()]
         // QA/截图：密钥从沙盒里的 JSON 读，避免为了验收把密钥写进 UserDefaults。
         if let qa = Self.debugBaiduCredentials() {
-            sources.append(BaiduOCRText(credentials: qa))
+            sources.append(Self.sharedBaiduSource(for: qa))
         } else if cloudOCREnabled {
             let credentials = BaiduOCRText.Credentials(apiKey: baiduAPIKey, secretKey: baiduSecretKey)
-            if credentials.isComplete { sources.append(BaiduOCRText(credentials: credentials)) }
+            if credentials.isComplete { sources.append(Self.sharedBaiduSource(for: credentials)) }
         }
         return sources
     }
 
+    /// 按凭据缓存 `BaiduOCRText`，让 token 缓存真正跨小票生效；凭据换了才重建。
+    private static let baiduSourceLock = OSAllocatedUnfairLock<[String: BaiduOCRText]>(initialState: [:])
+
+    static func sharedBaiduSource(for credentials: BaiduOCRText.Credentials) -> BaiduOCRText {
+        let key = "\(credentials.apiKey)|\(credentials.secretKey)"
+        return baiduSourceLock.withLock { cache in
+            if let existing = cache[key] { return existing }
+            let created = BaiduOCRText(credentials: credentials)
+            cache[key] = created
+            return created
+        }
+    }
+
     /// QA/截图专用：`yuzhang.debugBaiduCredentialsPath` 指向一个 JSON（{"apiKey":…,"secretKey":…}）。
+    ///
+    /// **只在 Debug 编译**：它按偏好设置里的**任意路径**读文件——
+    /// 这类"可被外部指向的读文件"入口不应出现在商店版里。
+    #if DEBUG
     nonisolated static func debugBaiduCredentials() -> BaiduOCRText.Credentials? {
         guard let path = UserDefaults.standard.string(forKey: "yuzhang.debugBaiduCredentialsPath"),
               !path.isEmpty,
@@ -843,31 +1420,52 @@ final class AppModel {
               let apiKey = object["apiKey"], let secretKey = object["secretKey"] else { return nil }
         return BaiduOCRText.Credentials(apiKey: apiKey, secretKey: secretKey)
     }
+    #else
+    nonisolated static func debugBaiduCredentials() -> BaiduOCRText.Credentials? { nil }
+    #endif
 
     /// 保存云端 AI 设置并热重建 agent（无需重启）。
     @MainActor
     func saveCloudSettings() async {
+        guard readyPipeline() != nil else { return }
         UserDefaults.standard.set(cloudAIEnabled, forKey: "yuzhang.cloudAI.enabled")
         // 密钥只进 Keychain；旧位置若还残留则一并抹掉（不留明文副本）
+        // 落盘策略走可测的 `CloudKeyPersistence`：**任何情况下都不写明文**。
+        // 此前钥匙串不可用时会退回 UserDefaults 明文——与本项目自己的
+        // "密钥不该躺在 plist 里"纪律冲突，而这条路只在少数设备走到，平时看不见。
         let trimmedKey = cloudAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmedKey.isEmpty {
+        let secureStoreSucceeded = !trimmedKey.isEmpty
+            && Self.secrets.save(trimmedKey, for: Self.legacyCloudKeyDefaultsKey)
+        let outcome = CloudKeyPersistence.decide(key: trimmedKey, secureStoreSucceeded: secureStoreSucceeded)
+        switch outcome {
+        case .cleared:
             Self.secrets.delete(Self.legacyCloudKeyDefaultsKey)
             UserDefaults.standard.removeObject(forKey: Self.legacyCloudKeyDefaultsKey)
-        } else if Self.secrets.save(trimmedKey, for: Self.legacyCloudKeyDefaultsKey) {
-            // 写进安全存储成功 → 抹掉可能存在的明文副本
+        case .storedSecurely:
+            // 已安全落盘 → 抹掉可能存在的历史明文副本
             UserDefaults.standard.removeObject(forKey: Self.legacyCloudKeyDefaultsKey)
-        } else {
-            // 安全存储不可用时**不能假装存好了**：保留一份本机明文保证 AI 仍能用，
-            // 但必须明确告诉用户"密钥存在本机、不是系统钥匙串"。
-            UserDefaults.standard.set(trimmedKey, forKey: Self.legacyCloudKeyDefaultsKey)
-            notice("系统钥匙串暂不可用，密钥已存在本机（仅此设备）。建议稍后在「我的」里重新保存一次。", isError: true)
+        case .memoryOnly:
+            // 钥匙串不可用：**不落盘**。本次会话仍可用（`cloudAPIKey` 就在内存里），
+            // 但必须如实告诉用户"没保存"，否则他以为存好了、重启后 Key 不见了。
+            UserDefaults.standard.removeObject(forKey: Self.legacyCloudKeyDefaultsKey)
+            if let text = CloudKeyPersistence.notice(for: outcome) {
+                notice(text, isError: true)
+            }
         }
         UserDefaults.standard.set(cloudBaseURL, forKey: "yuzhang.cloudAI.baseURL")
         UserDefaults.standard.set(cloudModel, forKey: "yuzhang.cloudAI.model")
-        guard let pipeline else { return }
+        // 保存成功也要有反馈：此前静默成功，用户无从判断"到底存上没存上"。
+        // 注意措辞：保存 ≠ 连得上，所以这里只说"已保存"，连通性交给「测试连接」。
+        notice(cloudAIEnabled ? "云端 AI 设置已保存（如需确认能否连通，点「测试连接」）" : "已保存（云端 AI 当前关闭）")
+        // 顶层已经 `readyPipeline()` 校验过，这里正常不会为 nil；
+        // 但万一为 nil，**不能静默**——上面刚说过"已保存"，用户会以为云端已经生效。
+        guard let pipeline else {
+            notice("设置已保存，但本次没能切换到云端（稍后重启 App 生效）。", isError: true)
+            return
+        }
         api = FinancialAPI(
             pipeline: pipeline,
-            agent: TransactionAgent(gateway: buildCloudGateway(), onDeviceGateway: FoundationModelsProvider()),
+            agent: TransactionAgent(gateway: buildAgentGateway(), onDeviceGateway: FoundationModelsProvider()),
             clock: clock, timeZone: timeZone
         )
     }
@@ -878,6 +1476,7 @@ final class AppModel {
         accounts = (try? await store.fetchAccounts()) ?? []
         transactions = (try? await store.fetchTransactions()) ?? []
         categories = (try? await store.fetchCategories()) ?? []
+        beneficiaryTags = (try? await store.fetchBeneficiaryTags()) ?? []
         categoryNameByID = TransactionListBuilder.categoryNames(categories)
         let version = (try? await store.currentLedgerVersion()) ?? 0
         ledgerVersion = version
@@ -896,7 +1495,7 @@ final class AppModel {
     ///   全被关进 if 里，只在极少数情况下执行——症状是画像与曲线时有时无。）
     @MainActor
     private func buildIntelligenceSnapshot() async {
-        guard let store else { return }
+        guard let store = readyStore() else { return }
         let goals = (try? await store.fetchGoals()) ?? []
         recurring = RecurringEngine.detect(transactions: transactions, categories: categories, currency: .cny, reference: Date())
         incomeModel = IncomeModelEngine.model(transactions: transactions, currency: .cny, reference: Date())
@@ -925,10 +1524,19 @@ final class AppModel {
         // 分类预算（账本页进度 + 控制塔候选 + Ask 的 get_budgets 工具共用一份输出）
         let budgetRecords = (try? await store.fetchCategoryBudgets()) ?? []
         categoryBudgets = budgetRecords
+        budgetSuggestionPlan = BudgetSuggestionEngine.plan(
+            transactions: transactions, categories: categories, goals: goals,
+            incomeModel: incomeModel, now: Date(), calendar: calendar, currency: .cny
+        )
         budgetStatuses = BudgetEngine.statuses(
             transactions: transactions, categories: categories, budgets: budgetRecords,
             reference: Date(), currency: .cny, calendar: calendar
         )
+        proactiveNudges = ProactiveNudgeEngine.nudges(
+            transactions: transactions, categories: categories,
+            budgetStatuses: budgetStatuses, now: Date(), calendar: calendar, currency: .cny
+        )
+        await refreshWeeklySummaryContentIfNeeded()
 
         // 个人财务画像（收入结构/固定支出/储蓄率/行为特征）——后续多个环节依赖它
         let merchantNames = (try? await store.fetchMerchantNames()) ?? [:]
@@ -1048,6 +1656,31 @@ final class AppModel {
         }
         noActionHeadline = tower.noActionHeadline
 
+        // **待报销**（用户原话："买的东西可报销，我也是要记下来的**不然会忘**"）。
+        // 这是"提醒"性质而不只是"统计"性质：所以把它做成首页待关注队列的**一等条目**，
+        // 而不是藏在某个报表里。金额与笔数都由账本现算（`ReimbursementEngine`），不额外存状态。
+        let outstandingReimbursements = (try? await store.fetchOutstandingReimbursements()) ?? []
+        reimbursementOutstandingMinor = outstandingReimbursements.reduce(0) { $0 + $1.amount.minorUnits }
+        reimbursementOutstandingCount = outstandingReimbursements.count
+        if let latest = outstandingReimbursements.first, reimbursementOutstandingCount > 0,
+           shouldShowReimbursementCard {
+            let total = YZMoney.format(minor: reimbursementOutstandingMinor)
+            workQueue.insert(
+                WorkItem(
+                    id: "reimbursement-\(latest.id.rawValue.uuidString)",
+                    icon: "doc.text.magnifyingglass",
+                    tint: "orange",
+                    title: "有 \(reimbursementOutstandingCount) 笔待报销",
+                    detail: "合计 \(total)（最近一笔：\(latest.rawInput ?? latest.note ?? "支出")）。"
+                        + "报下来后说一句「报销到账」就会自动冲抵。",
+                    priority: "minor",
+                    channel: "inbox",
+                    episodeKey: "reimbursement"
+                ),
+                at: 0
+            )
+        }
+
         // 长期记忆与个人模型
         memories = (try? await store.fetchMemoryItems()) ?? []
         let personalModelValue = PersonalModelEngine.build(
@@ -1164,7 +1797,99 @@ final class AppModel {
     @MainActor
     private func apiDraft(from text: String) async throws -> TransactionDraft {
         guard let api else { throw RecordPipelineError.missingAmount }
-        return try await api.draft(from: text)
+        return try await api.draft(
+            from: text, categories: categoryOptions, allowNewCategories: allowsAutoCategorization
+        )
+    }
+
+    /// 从一句话里认出"给谁花的"（已存在的标签优先，否则用抽出的候选名**仅作展示**）。
+    ///
+    /// 展示与落库分开：这里只负责"界面上告诉用户我认出了什么"，
+    /// 真正写库在 `RecordPipeline.confirm`（那里才有建标签的能力）。
+    /// 两处用同一个 `BeneficiaryMatcher`，所以不会出现"显示的和写进去的不一样"。
+    func matchedBeneficiaryName(in text: String) -> String? {
+        let tags = beneficiaryTags
+        let matched = BeneficiaryMatcher.match(text: text, tags: tags)
+        return matched.tag?.name ?? matched.candidateName
+    }
+
+    /// 确认卡上手动选归属（覆盖自动认出的那个）。
+    @MainActor
+    func setPendingBeneficiary(_ id: UUID, tagID: BeneficiaryTagID?) {
+        guard let index = pendingDraftIndex(id) else { return }
+        pendingDrafts[index].beneficiaryTagID = tagID
+        // 手动选过就不再算"用户想去掉"；选 nil 则明确表示"这笔不归属"
+        pendingDrafts[index].suppressBeneficiary = tagID == nil
+        pendingDrafts[index].beneficiaryName = tagID.flatMap { id in
+            beneficiaryTags.first { $0.id == id }?.name
+        }
+    }
+
+    /// 把这一期确认后的归属**写回重复计划**，让后续期次继承。
+    ///
+    /// 只在"用户明确表过态"时写回：手动选了标签、或明确取消。
+    /// 自动认出来的（从原话）不写回——那可能只是这一次的说法，不代表计划属性。
+    @MainActor
+    private func syncBeneficiaryToRecurringPlan(for entry: PendingDraft, recorded: YuzhangDomain.Transaction) async {
+        guard let store, let planID = entry.recurringPlanID else { return }
+        let explicitlyChosen = entry.beneficiaryTagID != nil || entry.suppressBeneficiary
+        guard explicitlyChosen else { return }
+        guard var plan = try? await store.fetchRecurringPlans().first(where: { $0.id == planID }) else { return }
+        let target = entry.suppressBeneficiary ? nil : recorded.beneficiaryTagID
+        guard plan.beneficiaryTagID != target else { return }
+        plan.beneficiaryTagID = target
+        do { try await store.upsertRecurringPlan(plan) }
+        catch { return }   // 写回失败不影响账目；下次仍可在计划里设置
+        await reloadRecurringPlans()
+        if let tagID = target, let name = beneficiaryTags.first(where: { $0.id == tagID })?.name {
+            notice("以后「\(plan.name)」都记成给「\(name)」的")
+        } else {
+            notice("以后「\(plan.name)」不再记归属")
+        }
+    }
+
+    /// 用户去掉了归属标签 → 确认时不再写归属（"去掉"要真的生效）。
+    @MainActor
+    func suppressBeneficiary(_ id: UUID) {
+        guard let index = pendingDraftIndex(id) else { return }
+        pendingDrafts[index].suppressBeneficiary = true
+    }
+
+    /// 分类 ID → 名字（拆分明细要显示名字与徽标）。
+    func categoryName(_ id: CategoryID) -> String {
+        categories.first { $0.id == id }?.name ?? CategoryFallback.name
+    }
+
+    /// 喂给模型的**用户分类清单**（含收支口径与使用频次）。
+    ///
+    /// 频次让模型倾向复用常用的，而不是为同义概念再建一个（"有餐饮就别写吃饭"）。
+    /// 只统计**已确认**的交易（`countsTowardTotals`），草稿不计入。
+    var categoryOptions: [CategoryOption] {
+        var usage: [String: Int] = [:]
+        for transaction in transactions where transaction.countsTowardTotals {
+            guard let id = transaction.categoryID else { continue }
+            usage[id.rawValue.uuidString, default: 0] += 1
+        }
+        return categories.map { record in
+            CategoryOption(
+                name: record.name,
+                kind: record.kind == .income ? "income" : "expense",
+                usageCount: usage[record.id.rawValue.uuidString] ?? 0
+            )
+        }
+    }
+
+    /// 是否允许 AI 自动定分类（含建议新建分类）。
+    ///
+    /// 三个条件都要：
+    ///   1. 有可用的 AI 层（用户配了云端 Key，或系统提供 Apple 免费云端模型）；
+    ///   2. 「自动分类」档位允许它**不问就做**（走 `AutonomyGate`，不自己比较枚举）；
+    ///   3. 与页面上那张自主授权表同源（`UserChosenAutonomyLevels`），
+    ///      否则会出现"设置里调低了、记账时仍然自动定"的假设置。
+    var allowsAutoCategorization: Bool {
+        guard cloudAIEnabled || PCCModelsProvider().availability.isAvailable else { return false }
+        return AutonomyGate(levels: UserChosenAutonomyLevels())
+            .mayActWithoutAsking(.categorization)
     }
 
     private func yuan(_ minorUnits: Int64) -> String {
@@ -1276,7 +2001,7 @@ final class AppModel {
         // LLM 判读层（可选）：确定性抽取弱时才升上去。LLM 只允许**从票面文本里挑数**，
         // 挑出的数必须能在 OCR 原文里逐字找到，否则整条拒绝（ReceiptNumberFirewall）。
         // 只有用户开启了云端 AI 才会走这一步；不可用/失败一律退回确定性结果（INV-18）。
-        let interpreter = ReceiptInterpreter(gateway: cloudAIEnabled ? buildCloudGateway() : nil)
+        let interpreter = ReceiptInterpreter(gateway: buildAgentGateway())
         let interpretation = await interpreter.interpret(
             lines: ocr.lines,
             deterministicTotalMinor: extracted?.amountMinor,
@@ -1294,8 +2019,26 @@ final class AppModel {
         if let totalMinor = interpretation.totalMinor {
             draft.resolvedAmount = Money(unchecked: totalMinor, currency: draft.resolvedAmount?.currency ?? .cny)
         }
-        // extraction 是 let（AI 原始抽取结果不该被就地改写）→ 重建草稿
-        if let merchant = interpretation.merchant, !merchant.isEmpty, draft.extraction.merchant == nil {
+        // **票面日期**：判读层一直会算它，此前**没有任何消费者**（`grep dateISO App/` 为 0）——
+        // 于是"昨天买的东西今天才扫码"只能记成今天，而日期错了会让月度统计串期。
+        // 采纳规则在 `ReceiptDateResolution`（可测）：未来日期与过于久远的一律不采纳，
+        // 宁可退回今天（用户看得见、能自己改），也不静默写一个错的日期。
+        if let ticketDate = ReceiptDateResolution.resolve(
+            dateISO: interpretation.dateISO, now: clock.now(), calendar: appCalendar
+        ) {
+            draft.resolvedDate = ticketDate
+            if let note = ReceiptDateResolution.note(
+                dateISO: interpretation.dateISO, now: clock.now(), calendar: appCalendar
+            ) {
+                receiptScanNote = [receiptScanNote, note].compactMap { $0 }.joined(separator: " ")
+            }
+        }
+        // extraction 是 let（AI 原始抽取结果不该被就地改写）→ 重建草稿。
+        //
+        // 判据不能是 `merchant == nil`：上面已经把**没读出店名时的兜底名**（餐厅/商店/商户）
+        // 写进了 extraction，所以这个条件恒为假——整段成了死代码，用户永远只看到「餐厅」，
+        // 哪怕模型其实认出了真实店名。真正的意思是"**票头没给出现实店名**时才让模型补"。
+        if let merchant = interpretation.merchant, !merchant.isEmpty, headerMerchant == nil {
             var extraction = draft.extraction
             extraction.merchant = merchant
             draft = TransactionDraft(
@@ -1323,11 +2066,54 @@ final class AppModel {
         // 小票图片落盘：只存文件不存库（库要保持小而快）。
         // 存下来是为了"事后能追溯"——用户核对金额时要能重新看到那张原图。
         let imageName = Self.saveReceiptImage(imageData)
-        if !pendingDrafts.contains(where: { $0.draft == draft }) {   // 防重复：同一张票只入队一次
-            pendingDrafts.append(PendingDraft(
-                draft: draft, raw: ocr.text, source: .receipt, receiptPath: imageName
-            ))
+        if imageName == nil {
+            // 写失败必须让用户知道：否则"每笔都能回看原图"这个承诺会静默失效，
+            // 而用户是在**事后想核对时**才发现图没了——那时已经无从补救。
+            notice("这张小票的图片没能存到本机（金额与明细不受影响，但以后无法回看原图）。", isError: true)
         }
+        // **不静默丢弃重复小票**：内容相同也可能是**真的买了两份**。
+        // 此前这里是 `if !pendingDrafts.contains(where: { $0.draft == draft })`——
+        // 一样就静默丢掉，于是"两杯同款咖啡"的第二张**少记一笔**，而用户不会知道。
+        // 现在照常入队，只在可能重复时提示一句，由用户决定是"真的两份"还是"重复拍了"。
+        let dedupeDecision = ReceiptScanPolicy.decide(
+            draft: draft, pendingDrafts: pendingDrafts, transactions: transactions
+        )
+        if let warning = ReceiptScanPolicy.warning(for: dedupeDecision) {
+            receiptVerificationNote = [receiptVerificationNote, warning].compactMap { $0 }.joined(separator: "；")
+        }
+        // **小票分类拆分**（一笔支付 × 多个分类）。
+            // 票种在这里真正生效：餐饮票不拆（吃了什么菜对分类归集没意义），零售票才拆。
+            var outcome = ReceiptSplitsBuilder.Outcome.none
+            if let amount = draft.resolvedAmount?.minorUnits {
+                let kind = ReceiptOCR.receiptKind(in: ocr.lines)
+                outcome = await ReceiptSplitsBuilder.build(
+                    lines: ocr.lines,
+                    totalMinor: amount,
+                    isRetail: kind == .retail,
+                    categories: categoryOptions,
+                    categoryIDsByName: Dictionary(
+                        uniqueKeysWithValues: categories.map { ($0.name, $0.id) }
+                    ),
+                    fallbackCategoryName: CategoryFallback.name,
+                    gateway: buildAgentGateway(),
+                    // LLM 判读出的行项作为**兜底**（确定性解析没读出行项时用）——
+                    // 此前它被算出来（含逐项过防火墙）却无人消费。
+                    llmItems: interpretation.items
+                )
+            }
+            var entry = PendingDraft(
+                draft: draft, raw: ocr.text, source: .receipt, receiptPath: imageName
+            )
+            entry.beneficiaryName = matchedBeneficiaryName(in: ocr.text)
+            entry.splits = outcome.splits
+            entry.splitItemCount = outcome.itemCount
+            entry.splitsAbandoned = outcome.abandonedBecauseTotalMismatch
+            // 主分类按"金额最大的一份"定（比硬写「购物」更不依赖假设）
+            if let primary = outcome.primaryCategoryName,
+               let id = categories.first(where: { $0.name == primary })?.id {
+                entry.draft.resolvedCategoryID = id
+            }
+            pendingDrafts.append(entry)
         // 极端情况：连金额都没有 → 明确告诉用户怎么办
         if draft.resolvedAmount == nil {
             session.fail("这张小票没解析出金额。可以说一句「小票 128」补上，或换更清楚的照片。")
@@ -1455,6 +2241,16 @@ final class AppModel {
         let episodeKey: String
     }
     private(set) var workQueue: [WorkItem] = []
+    /// 展开了明细的那几笔草稿（用户点"看明细"才展开——默认折叠，
+    /// 因为记账主路径要快，明细是**想核对时**才看的东西）。
+    var expandedSplitDraftIDs: Set<UUID> = []
+    /// 待报销合计与笔数（账本现算；用于首页提示"不然会忘"）。
+    /// 联通测试状态（真实发一次最小请求，不是配置检查）。
+    private(set) var connectionTestInFlight = false
+    private(set) var connectionTestVerdict: String?
+    private(set) var connectionTestPassed = false
+    private(set) var reimbursementOutstandingMinor: Int64 = 0
+    private(set) var reimbursementOutstandingCount: Int = 0
     /// 本轮 Control Tower 结果（候选/判决/注意力消耗/Negative Assurance）
     private(set) var controlTower: ControlTowerResult?
     /// 无值得打扰之事时的明确结论
@@ -1468,38 +2264,29 @@ final class AppModel {
         return history.filter { cal.isDate($0.at, inSameDayAs: Date()) }.count
     }
 
+    /// 实现已抽到 `AppPresentation`（Product 层，可测）——
+    /// 那里有测试**遍历全部真实来源**，断言每个都有自己独立的图标
+    /// （实测抓到过：`budget` 没映射，落到与"未知来源"相同的默认图标）。
     static func icon(for source: String) -> String {
-        switch source {
-        case "planning": return "flag.badge.ellipsis"
-        case "lifeEvent": return "exclamationmark.triangle.fill"
-        case "recurring": return "repeat.circle.fill"
-        case "cashFlowTimeline": return "chart.line.downtrend.xyaxis"
-        default: return "sparkle"
-        }
+        AppPresentation.icon(forCandidateSource: source)
     }
 
+    /// 实现已抽到 `AppPresentation`（那里**穷举 enum、不用 default**，
+    /// 以后加优先级档位时编译器会提醒，而不是静默落进默认色）。
     static func tint(for priority: PriorityLevel) -> String {
-        switch priority {
-        case .p0: return "red"
-        case .p1: return "orange"
-        case .p2: return "indigo"
-        case .p3: return "teal"
-        case .p4: return "gray"
-        }
+        AppPresentation.tintName(for: priority)
     }
 
+    /// 实现已抽到 `AppPresentation`（那里注入时区，跨时区不会显示成前一天）。
     static func shortLabel(_ date: Date) -> String {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "zh_CN")
-        f.dateFormat = "M月d日"
-        return f.string(from: date)
+        AppPresentation.shortDateLabel(date)
     }
 
     /// 改目标（名称/金额/截止日）。此前目标**只能创建**——写错金额就永远卡住，
     /// 而错误的目标会持续参与决策硬门槛与"每月需存"。
     @MainActor
     func updateGoal(_ goal: GoalDefinition, name: String, targetYuan: Int64, deadline: Date?) async {
-        guard let store else { return }
+        guard let store = readyStore() else { return }
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             notice("目标名不能为空", isError: true)
@@ -1524,7 +2311,7 @@ final class AppModel {
     /// 删除目标。
     @MainActor
     func deleteGoal(_ goal: GoalDefinition) async {
-        guard let store else { return }
+        guard let store = readyStore() else { return }
         do { try await store.deleteGoal(id: goal.id) }
         catch {
             notice("删除目标失败：\(error.localizedDescription)", isError: true)
@@ -1537,18 +2324,69 @@ final class AppModel {
     /// 用户对一条干预的回应（记录结果回流：Intervention Precision 的度量基础）。
     @MainActor
     func respond(to item: WorkItem, outcome: InterventionOutcome) async {
-        guard let store, let id = interventionIDs[item.episodeKey] else { return }
-        // 这是用户亲自表达的反馈（"知道了/不用了"）——失败必须说话，
-        // 否则"我点过了它又来问"（回流数据缺失会让精确度指标失真）
-        do {
-            try await store.recordInterventionOutcome(id: id, outcome: outcome.rawValue, at: Date())
-        } catch {
-            notice("这条反馈没记上：\(error.localizedDescription)", isError: true)
-            return
+        // **不要再 `guard … else { return }`**：那是"点了没反应"的直接原因。
+        // 有些条目（例如"待报销"提示）是**由账本现算出来的**，没有对应的干预记录，
+        // 于是旧写法在第一个 guard 就静默返回——用户点了两个按钮都毫无变化。
+        // 现在把"该做什么"交给可测的纯函数（`WorkQueueResponder`），
+        // 它保证任何一次回应**至少做一件用户能感知的事**。
+        let actions = WorkQueueResponder.actions(
+            for: item.id, episodeKey: item.episodeKey,
+            interventionID: interventionIDs[item.episodeKey], outcome: outcome
+        )
+        for action in actions {
+            switch action {
+            case .recordOutcome(let id, let outcome):
+                // 这是用户亲自表达的反馈（"知道了/不用了"）——失败必须说话，
+                // 否则"我点过了它又来问"（回流数据缺失会让精确度指标失真）
+                do {
+                    try await store?.recordInterventionOutcome(id: id, outcome: outcome.rawValue, at: Date())
+                } catch {
+                    notice("这条反馈没记上：\(error.localizedDescription)", isError: true)
+                }
+            case .removeFromQueue(let itemID):
+                workQueue.removeAll { $0.id == itemID }
+                // 由账本现算的提醒（"待报销"）要**记住这次表态**，
+                // 否则刷新一次它又冒出来——用户会以为"点了根本没用"。
+                if item.episodeKey == "reimbursement" { dismissReimbursementCard() }
+            case .acknowledgeWithoutRecord:
+                break   // 提示在下面统一给（避免同一动作说两遍）
+            }
         }
-        if outcome == .dismissed || outcome == .acted {
-            workQueue.removeAll { $0.id == item.id }
+        if outcome == .dismissed {
+            notice("好，不再提醒这一条。")
+        } else if outcome == .acted {
+            notice("记下了。")
         }
+    }
+
+    /// 用户已经看过并处理了"待报销"提示 → 在待报销集合变化之前不再重复弹出。
+    ///
+    /// 为什么必须持久化：这个提示是**每次刷新时由账本现算**再插入队列的，
+    /// 不记住表态的话，下一次 `refresh()` 就会把它重新插回来——
+    /// 表现就是"我点了「不用了」，它又出现了"。
+    private func dismissReimbursementCard() {
+        let key = "yuzhang.reimbursement.dismissedSignature"
+        UserDefaults.standard.set(reimbursementSignature, forKey: key)
+    }
+
+    /// 当前待报销集合的"指纹"（实现与判定都在 `ReimbursementCardVisibility`，那里可测）。
+    var reimbursementSignature: String {
+        ReimbursementQuery.signature(of: transactions)
+    }
+
+    private var outstandingReimbursementIDs: [UUID] {
+        // 口径收敛到 `ReimbursementQuery`（唯一实现），与存储层同一份。
+        ReimbursementQuery.outstanding(in: transactions).map { $0.id.rawValue }
+    }
+
+    /// 这次该不该显示"待报销"提示。
+    var shouldShowReimbursementCard: Bool {
+        ReimbursementCardVisibility.shouldShow(
+            outstandingIDs: outstandingReimbursementIDs,
+            dismissedSignature: UserDefaults.standard.string(
+                forKey: "yuzhang.reimbursement.dismissedSignature"
+            )
+        )
     }
     /// 目标及其计划（里程碑/预计完成）
     private(set) var goalPlans: [GoalID: FinancialPlan] = [:]
@@ -1567,11 +2405,50 @@ final class AppModel {
     /// 分类预算（记录 + 执行状态）
     private(set) var categoryBudgets: [CategoryBudget] = []
     private(set) var budgetStatuses: [CategoryBudgetStatus] = []
+    /// **自动建议的预算**（按你的历史消费 + 目标月供算出）。
+    ///
+    /// 为什么默认就有：此前每个分类的上限都要用户手填——而用户既不知道合理数是多少
+    /// （填高了没约束、填低了天天报警），又得逐个填一遍。
+    /// 现在默认给建议，用户只需核对与采纳；写入仍走唯一的 `setCategoryBudget`。
+    private(set) var budgetSuggestionPlan: BudgetSuggestionPlan?
+    /// **主动提醒**（分类环比异常 / 额度撑不到月底 / 垫款该报了）。
+    ///
+    /// 与"工作队列"不同：这些是**当前事实**，不需要用户确认——
+    /// 条件消失（月底过了、报了销、调了额度）它自己就不见了。
+    /// 所以刻意**不给"知道了"按钮**：给了又会变成"点了没反应"那类问题。
+    private(set) var proactiveNudges: [ProactiveNudge] = []
+
+    /// 采纳一条预算建议（写入仍走唯一的 `setCategoryBudget`）。
+    @MainActor
+    func adoptBudgetSuggestion(_ suggestion: BudgetSuggestion) async {
+        await setCategoryBudget(categoryID: suggestion.categoryID, monthlyMinor: suggestion.suggestedMinor)
+        notice("已采纳「\(suggestion.categoryName)」每周期的 \(MoneyText.format(minor: suggestion.suggestedMinor)) 额度")
+    }
+
+    /// 一键采纳全部建议。
+    ///
+    /// 这是把"逐个手填"变成"核对一次"的关键动作；采纳的数量如实报告，
+    /// 而不是笼统说"已设置"（用户要知道到底动了几项）。
+    @MainActor
+    func adoptAllBudgetSuggestions() async {
+        guard let plan = budgetSuggestionPlan, !plan.suggestions.isEmpty else {
+            notice("现在还没有可采纳的建议——多记一两个月消费，或先设一个目标。")
+            return
+        }
+        for suggestion in plan.suggestions {
+            await setCategoryBudget(categoryID: suggestion.categoryID, monthlyMinor: suggestion.suggestedMinor)
+        }
+        notice("已按建议设置 \(plan.suggestions.count) 个分类的额度（合计 \(MoneyText.format(minor: plan.totalSuggestedMinor))）")
+    }
+
+    /// 设置分类预算。用**分**为单位（避免"元"与"分"在调用方来回换算出错）。
+    func setCategoryBudget(categoryID: CategoryID, monthlyMinor: Int64?) async {
+        await setCategoryBudget(categoryID, monthlyYuan: monthlyMinor.map { $0 / 100 })
+    }
 
     /// 设置/清除某分类的月预算（账本页交互入口）。
-    @MainActor
     func setCategoryBudget(_ categoryID: CategoryID, monthlyYuan: Int64?) async {
-        guard let store else { return }
+        guard let store = readyStore() else { return }
         // 用户发起的写入**不许 try? 吞失败**：失败要说话（曾因静默吞掉，出现"我明明设了预算"的投诉）
         do {
             try await store.setCategoryBudget(categoryID: categoryID, monthlyMinor: monthlyYuan.map { $0 * 100 })
@@ -1618,7 +2495,8 @@ final class AppModel {
             let report = try await store.restoreBackup(
                 accounts: backup.accounts, transactions: backup.transactions, events: backup.events,
                 categoryNames: backup.categoryNames ?? [:],
-                merchantNames: backup.merchantNames ?? [:]
+                merchantNames: backup.merchantNames ?? [:],
+                personalization: backup.personalization
             )
             await refresh()
             var message = "恢复完成：新增 \(report.insertedTotal) 条，已存在跳过 \(report.skippedTotal) 条"
@@ -1627,6 +2505,10 @@ final class AppModel {
             }
             if !report.inconsistencies.isEmpty {
                 message += "。有 \(report.inconsistencies.count) 处不一致已跳过：\(report.inconsistencies.first ?? "")"
+            }
+            // 个人化数据的恢复量要**如实报**：用户有权知道"学到的东西回来了多少"
+            if report.personalizationRestored > 0 {
+                message += "；另恢复了 \(report.personalizationRestored) 项个人化数据（标签/学到的词/小票明细）"
             }
             return message
         } catch {
@@ -1639,7 +2521,7 @@ final class AppModel {
     /// 账本历史保持可追溯（不是原地改写）。
     @MainActor
     func amendTransaction(_ transactionID: TransactionID, to amendment: TransactionAmendment) async {
-        guard let store else { return }
+        guard let store = readyStore() else { return }
         do {
             _ = try await store.amend(transactionID: transactionID, to: amendment, reason: "编辑更正")
             detailTransaction = nil
@@ -1656,7 +2538,7 @@ final class AppModel {
     /// （统计、曲线、预算、控制塔全部随之更新）。
     @MainActor
     func correct(transactionID: TransactionID, mode: CorrectionMode, reason: String) async {
-        guard let store else { return }
+        guard let store = readyStore() else { return }
         do {
             _ = try await store.correct(
                 transactionID: transactionID, mode: mode,
@@ -1771,7 +2653,7 @@ final class AppModel {
     /// 审计要能回答"曾学到过什么、何时被收回"；同时它会进 revokedKeys，避免被重新学回来。
     @MainActor
     func revokeMemory(_ item: MemoryItem) async {
-        guard let store else { return }
+        guard let store = readyStore() else { return }
         do { try await store.revokeMemoryItem(key: item.key) }
         catch { notice("收回失败：\(error.localizedDescription)", isError: true); return }
         notice("已收回「\(item.value)」，以后不会再自动学它")
@@ -1779,10 +2661,20 @@ final class AppModel {
     }
 
     /// 撤销一条学习（Trust：用户可收回 AI 学到的东西）。
+    ///
+    /// 与 `revokeMemory` 一样必须**失败即说话**：此前这里用 `try?` 吞掉写失败，
+    /// 用户点了"撤销"、界面刷新后映射还在，只会认为"这个功能是假的"——
+    /// 而"能收回 AI 学到的东西"是本产品对用户的核心承诺之一。
     @MainActor
     func forgetMapping(_ merchant: String) async {
-        guard let store else { return }
-        try? await store.clearMerchantMapping(named: merchant)
+        guard let store = readyStore() else { return }
+        do {
+            try await store.clearMerchantMapping(named: merchant)
+        } catch {
+            notice("撤销失败：\(error.localizedDescription)", isError: true)
+            return
+        }
+        notice("已撤销「\(merchant)」，下次会重新按内容判断")
         await refresh()
     }
 
@@ -1914,9 +2806,8 @@ final class AppModel {
 
     @MainActor
     func addAccount(name: String) async {
-        guard let store else { return }
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard let store = readyStore() else { return }
+        guard let trimmed = validatedName(name, current: nil) else { return }
         do {
             let account = try await store.createAccount(name: trimmed, type: .bank, currency: .cny)
             notice("已添加账户「\(account.name)」")
@@ -1993,7 +2884,7 @@ final class AppModel {
     /// 现在：写日期化文件名 → 直接弹出分享面板（可存到「文件」/AirDrop）→ 失败要说清。
     @MainActor
     func exportBackup() {
-        guard let store else { return }
+        guard let store = readyStore() else { return }
         Task { @MainActor in
             do {
                 // 三次抓取要尽量落在**同一版账本**上：抓完比对版本，变了就重抓一次。
@@ -2027,7 +2918,10 @@ final class AppModel {
                     // 否则恢复出来的账目分类会全部悬空（用户看到"分类全乱了"）
                     categoryNames: categoryNameByID,
                     merchantNames: merchantNames,
-                    ledgerVersion: version
+                    ledgerVersion: version,
+                    // **个人化数据也要备份**：标签、学到的词、小票拆分。
+                    // 不带它们，换机后这些会**静默丢失**（账目却看起来完好）。
+                    personalization: try? await store.personalizationPayload()
                 )
                 exportFileURL = try ExportNaming.write(data, kind: .fullBackup, date: clock.now())
             } catch {
@@ -2038,18 +2932,92 @@ final class AppModel {
 
     @MainActor
     func submitRecord(_ text: String) async {
-        guard let api else { return }
+        guard readyAPI() != nil else { return }
         session.beginDrafting(input: text)
-        do {
-            let draft = try await api.draft(from: text)
-            session.showDraft(draft)
-            pendingDrafts.append(PendingDraft(draft: draft, raw: text))
-        } catch {
-            // 记账失败是高频路径，必须翻译成"能据此行动"的一句话
-            // （此前这里直接把枚举名甩给用户：accountNotFound、missingAmount…）
-            session.fail(RecordErrorCopy.message(for: error, input: text))
+        // 入队逻辑走**可测的编排**（`RecordOrchestration.submit`）：
+        // 此前这段散在这里，于是"提交后归属有没有一起认出来"只能靠手测。
+        routingRecordErrorsToSession = true
+        let before = pendingDrafts.count
+        await RecordOrchestration.submit(text, to: self)
+        routingRecordErrorsToSession = false
+        if pendingDrafts.count > before, let entry = pendingDrafts.last {
+            session.showDraft(entry.draft)
+        }
+        // 失败时：编排已经通过 `notice(_, isError: true)` 说话，
+        // 而那个提示在提交期间会被路由到 `session.fail`（见 `notice`）——
+        // 于是"记账这一步失败了"既有会话内的一行字，也不会静默。
+    }
+
+    // MARK: - RecordOrchestrationHost（把编排接上真实依赖）
+
+    /// 提交期间的错误路由开关（见 `notice`）。
+    private var routingRecordErrorsToSession: Bool = false
+
+    /// 说一句话 → 草稿。**与生产原有的调用完全一致**
+    /// （同一套分类、同一个"是否允许新建分类"判定）。
+    func makeDraft(from text: String) async throws -> TransactionDraft {
+        guard let api else { throw RecordPipelineError.notReady }
+        return try await api.draft(
+            from: text, categories: categoryOptions, allowNewCategories: allowsAutoCategorization
+        )
+    }
+
+    /// 确认入账。
+    func record(
+        _ draft: TransactionDraft, raw: String, source: TransactionSource,
+        receiptPath: String?, beneficiary: FinancialAPI.BeneficiaryOverride
+    ) async throws -> YuzhangDomain.Transaction {
+        guard let api else { throw RecordPipelineError.notReady }
+        return try await api.confirm(
+            draft, rawInput: raw, source: source, receiptPath: receiptPath, beneficiary: beneficiary
+        )
+    }
+
+    /// 执行一条旁路动作。
+    ///
+    /// **两个确认入口共用这里**（逐笔 / 全部确认）——此前"全部确认"漏做旁路，
+    /// 导致同一批草稿两个入口结果不一致。
+    func apply(_ effect: PendingSideEffect, entry: PendingDraft) async {
+        switch effect {
+        case .saveSplits(let transactionID, let splits, _):
+            // 存储层会再校验"合计 == 交易金额"，不成立就抛错、不写。
+            // 这里**吞掉**错误：拆分只是"解释"，交易本身已经记好了，
+            // 不该因为明细没读准就让用户以为记账失败。
+            do {
+                try await store?.saveCategorySplits(transactionID: transactionID, splits: splits)
+            } catch {
+                notice("小票明细与总额对不上，这笔已按单一分类记下（明细没写入）。", isError: true)
+            }
+        case .noteSplitsAbandoned:
+            notice("小票明细合计与总额对不上，已按单一分类记下。可以手动改分类。", isError: true)
+        case .writeBeneficiaryBackToPlan(let planID, let tagID):
+            await writeBeneficiaryBackToPlan(planID: planID, tagID: tagID)
         }
     }
+
+    /// 把归属写回重复计划（含给用户一句话）。
+    private func writeBeneficiaryBackToPlan(planID: RecurringPlanID, tagID: BeneficiaryTagID?) async {
+        guard let store, var plan = try? await store.fetchRecurringPlans().first(where: { $0.id == planID })
+        else { return }
+        guard plan.beneficiaryTagID != tagID else { return }
+        plan.beneficiaryTagID = tagID
+        do { try await store.upsertRecurringPlan(plan) }
+        catch { return }   // 写回失败不影响账目；下次仍可在计划里设置
+        await reloadRecurringPlans()
+        if let tagID, let name = beneficiaryTags.first(where: { $0.id == tagID })?.name {
+            notice("以后「\(plan.name)」都记成给「\(name)」的")
+        } else {
+            notice("以后「\(plan.name)」不再记归属")
+        }
+    }
+
+    func beneficiaryName(in text: String) -> String? { matchedBeneficiaryName(in: text) }
+
+    func beneficiaryTagID(named name: String) -> BeneficiaryTagID? {
+        beneficiaryTags.first { $0.name == name }?.id
+    }
+
+    func refreshAfterChange() async { await refresh() }
 
     var pendingDraftCount: Int { pendingDrafts.count }
 
@@ -2060,8 +3028,11 @@ final class AppModel {
 
     /// 修改队列里某一笔（金额/分类/账户/日期/备注）——不确认就不进账本。
     @MainActor
-    func updatePendingDraft(_ id: UUID, amountMinor: Int64?, categoryID: CategoryID?, accountID: AccountID?) {
-        guard let index = pendingDrafts.firstIndex(where: { $0.id == id }) else { return }
+    func updatePendingDraft(
+        _ id: UUID, amountMinor: Int64?, categoryID: CategoryID?, accountID: AccountID?,
+        date: Date? = nil
+    ) {
+        guard let index = pendingDraftIndex(id) else { return }
         var draft = pendingDrafts[index].draft
         if let amountMinor, amountMinor > 0 {
             draft.resolvedAmount = Money(unchecked: amountMinor, currency: draft.resolvedAmount?.currency ?? .cny)
@@ -2070,6 +3041,10 @@ final class AppModel {
         // 展示名由 resolvedCategoryID 反查，见 draftCategoryName。
         if let categoryID { draft.resolvedCategoryID = categoryID }
         if let accountID { draft.resolvedAccountID = accountID }
+        // **日期可以改**：补记昨天忘了的账是刚需（用户反馈原话：
+        // "我昨天忘记停车费了，今天补记，应该自动日期到昨天，或者输出后我可以改日期"）。
+        // 说得出"昨天"时解析器已经会落到昨天；说不出来时就要靠这里改。
+        if let date { draft.resolvedDate = date }
         pendingDrafts[index].draft = draft
     }
 
@@ -2086,9 +3061,27 @@ final class AppModel {
     /// 确认队列里某一笔（其余保留）。
     @MainActor
     func confirmPendingDraft(_ id: UUID) async {
-        guard let api, let entry = pendingDrafts.first(where: { $0.id == id }) else { return }
+        guard let api = readyAPI() else { return }
+        // 草稿不在了要**说话**：用户点了"确认"，而它可能刚被"全部确认"或丢弃处理掉了，
+        // 静默返回会让他以为"我点了确认但没记上"。
+        guard let entry = pendingDrafts.first(where: { $0.id == id }) else {
+            notice("这笔草稿已经不在待确认里了（可能刚记下或被丢掉）。", isError: true)
+            return
+        }
         do {
-            _ = try await api.confirm(entry.draft, rawInput: entry.raw, source: entry.source, receiptPath: entry.receiptPath)
+            let recorded = try await api.confirm(
+                entry.draft, rawInput: entry.raw, source: entry.source, receiptPath: entry.receiptPath,
+                // 用户去掉了标签 → 明确告诉管线"这笔不归属"，否则它会从原话再认一次
+                beneficiary: {
+                    if let chosen = entry.beneficiaryTagID {
+                        return .assign(chosen)   // 手动选的具体标签优先，且按 ID 精确落
+                    }
+                    return entry.suppressBeneficiary ? .cleared : .auto
+                }()
+            )
+            // 旁路动作（拆分落库 / 明细对不上的提示 / 归属写回计划）走**共用清单**——
+            // 与「全部确认」同一处实现，避免两个入口行为不一致。
+            await applyConfirmSideEffects(for: entry, recorded: recorded)
             pendingDrafts.removeAll { $0.id == id }
             // 用户说过"每个月15号都还"→ 确认这一笔的同时把重复计划建起来，
             // 下个月就不用再打一遍。**只有用户显式表达过**才自动建（猜测的要手动开）。
@@ -2103,18 +3096,69 @@ final class AppModel {
         }
     }
 
+    /// 确认一笔之后的**全部旁路动作**（两个确认入口共用这一处）。
+    ///
+    /// 为什么必须共用：此前「全部确认」只做了记账 + 建重复计划，
+    /// **漏掉了拆分落库、归属写回计划、以及明细对不上的如实提示**——
+    /// 于是同一批草稿，逐笔确认与全部确认的结果不一样，而用户看不出为什么。
+    ///
+    /// 动作清单由 `RecordFlow.sideEffects`（可测）给出，这里只负责执行。
+    @MainActor
+    private func applyConfirmSideEffects(
+        for entry: PendingDraft, recorded: YuzhangDomain.Transaction
+    ) async {
+        let flowEntry = RecordFlow.PendingDraft(
+            id: entry.id, draft: entry.draft, raw: entry.raw, source: entry.source,
+            receiptPath: entry.receiptPath, splits: entry.splits,
+            splitItemCount: entry.splitItemCount, splitsAbandoned: entry.splitsAbandoned,
+            beneficiaryName: entry.beneficiaryName, beneficiaryTagID: entry.beneficiaryTagID,
+            suppressBeneficiary: entry.suppressBeneficiary,
+            recurringPlanID: entry.recurringPlanID, periodKey: entry.periodKey
+        )
+        let effects = RecordFlow.sideEffects(
+            for: flowEntry, recordedTransactionID: recorded.id,
+            recordedBeneficiary: recorded.beneficiaryTagID
+        )
+        for effect in effects {
+            switch effect {
+            case .saveSplits(let transactionID, let splits, _):
+                // 存储层会再校验"合计 == 交易金额"，不成立就抛错、不写。
+                // 这里**吞掉**那个错误：拆分只是"解释"，交易本身已经记好了，
+                // 不该因为明细没读准就让用户以为记账失败。
+                do {
+                    try await store?.saveCategorySplits(transactionID: transactionID, splits: splits)
+                } catch {
+                    notice("小票明细与总额对不上，这笔已按单一分类记下（明细没写入）。", isError: true)
+                }
+            case .noteSplitsAbandoned:
+                notice("小票明细合计与总额对不上，已按单一分类记下。可以手动改分类。", isError: true)
+            case .writeBeneficiaryBackToPlan:
+                // 归属写回计划的实现在 `syncBeneficiaryToRecurringPlan`（它还要给用户一句提示）
+                await syncBeneficiaryToRecurringPlan(for: entry, recorded: recorded)
+            }
+        }
+    }
+
     /// 批量确认（PRD §9.2：连续多笔语音输入堆叠，可批量确认）。
     /// 批量确认。稳定性：逐笔收集失败原因，绝不「吞掉失败还报成功」——
     /// 未写进账本的草稿保留在队列里，用户可以重试。
     @MainActor
     func confirmAll() async {
-        guard let api else { return }
+        guard let api = readyAPI() else { return }
         var failed: [PendingDraft] = []
         var reasons: [String] = []
         for entry in pendingDrafts {
             do {
-                _ = try await api.confirm(entry.draft, rawInput: entry.raw, source: entry.source, receiptPath: entry.receiptPath)
-                // 与逐笔确认走同一条逻辑：否则"全部确认"会漏掉重复计划的建立
+                let recorded = try await api.confirm(
+                    entry.draft, rawInput: entry.raw, source: entry.source, receiptPath: entry.receiptPath,
+                    beneficiary: {
+                        if let chosen = entry.beneficiaryTagID { return .assign(chosen) }
+                        return entry.suppressBeneficiary ? .cleared : .auto
+                    }()
+                )
+                // 与逐笔确认走**同一套旁路**：否则"全部确认"会漏掉拆分落库、
+                // 归属写回计划、明细对不上的提示（此前就是这样漏的）。
+                await applyConfirmSideEffects(for: entry, recorded: recorded)
                 await establishRecurringPlanIfNeeded(for: entry)
             } catch {
                 failed.append(entry)
@@ -2147,23 +3191,18 @@ final class AppModel {
     }
 
     /// 待确认草稿（带稳定 id：TransactionDraft 本身没有 id，队列的增删需要身份）。
-    struct PendingDraft: Identifiable {
-        let id = UUID()
-        var draft: TransactionDraft
-        /// 原始输入（文本或 OCR 全文）：确认时作为幂等键与学习信号。
-        var raw: String
-        /// 来自重复计划的那一期（用户手输时为 nil）。带着它才知道确认后要把
-        /// `recurring_occurrences.transaction_id` 补上，以及界面上标注「按计划生成」。
-        var recurringPlanID: RecurringPlanID?
-        var periodKey: String?
-        /// 这笔的来源（语音/文本/小票/按计划生成）——详情页据此说明"怎么来的"。
-        var source: TransactionSource = .text
-        /// 小票图片在沙盒 Documents 下的文件名（相对路径，避免容器路径变化失效）。
-        var receiptPath: String?
+    /// 队列里的待确认草稿。
+    ///
+    /// **直接用 `RecordFlow.PendingDraft`**（已抽到 Product 且被测试覆盖），
+    /// 而不是在 App 层再定义一份：两份状态载体迟早漂移，
+    /// 而漂移的表现是"某条路径少带了一个字段"——正是这几轮反复出现的静默缺陷。
+    typealias PendingDraft = RecordFlow.PendingDraft
 
-        var isFromPlan: Bool { recurringPlanID != nil }
-    }
-    private(set) var pendingDrafts: [PendingDraft] = []
+    /// 队列里待确认的草稿。
+    ///
+    /// **可写**：确认/丢弃要出队，而 `RecordOrchestrationHost` 协议要求 setter
+    /// （编排自己负责出队，界面只读）。此前是 `private(set)`，符合协议时编译报错。
+    var pendingDrafts: [PendingDraft] = []
     /// 票据识别的原文（可展开自查，识别不准时用户能立刻看到读到了什么）
     private(set) var receiptRawText: String?
     /// 正在编辑的草稿（点队列任一笔打开）
@@ -2232,7 +3271,7 @@ final class AppModel {
 
     @MainActor
     func setRecurringPlanPaused(_ plan: RecurringPlan, paused: Bool) async {
-        guard let store else { return }
+        guard let store = readyStore() else { return }
         do { try await store.setRecurringPlanPaused(id: plan.id, paused: paused) }
         catch { notice("操作失败：\(error.localizedDescription)", isError: true); return }
         await reloadRecurringPlans()
@@ -2241,7 +3280,7 @@ final class AppModel {
 
     @MainActor
     func deleteRecurringPlan(_ plan: RecurringPlan) async {
-        guard let store else { return }
+        guard let store = readyStore() else { return }
         do { try await store.deleteRecurringPlan(id: plan.id) }
         catch { notice("删除失败：\(error.localizedDescription)", isError: true); return }
         await reloadRecurringPlans()
@@ -2258,7 +3297,7 @@ final class AppModel {
     /// 幂等靠 `recurring_occurrences.period_key` 唯一约束，不靠"记得别重复跑"。
     @MainActor
     func materializeRecurringPlans() async {
-        guard let store else { return }
+        guard let store = readyStore() else { return }
         let plans = (try? await store.fetchRecurringPlans()) ?? []
         recurringPlans = plans
         guard !plans.isEmpty else { return }
@@ -2268,30 +3307,15 @@ final class AppModel {
             periodKeyFor: { RecurringPlanEngine.periodKey(planID: $0, dueDate: $1, calendar: self.appCalendar) }
         )
 
-        for occurrence in materialization.occurrences {
-            // 已经在这个队列里（同一期）就跳过，避免界面重复
-            if pendingDrafts.contains(where: { $0.periodKey == occurrence.periodKey }) { continue }
-            var extraction = TransactionExtraction()
-            extraction.merchant = occurrence.name
-            extraction.amount = MoneyCandidate(minorUnits: occurrence.amountMinor,
-                                              currency: occurrence.currency, confidence: FieldConfidence(1))
-            var draft = TransactionDraft(
-                extraction: extraction,
-                resolvedAmount: Money(unchecked: occurrence.amountMinor, currency: occurrence.currency),
-                resolvedDate: occurrence.dueDate,
-                resolvedAccountID: occurrence.accountID,
-                resolvedCategoryID: occurrence.categoryID,
-                type: .expense
-            )
-            draft.resolvedDestinationAccountID = nil
-            pendingDrafts.append(PendingDraft(
-                draft: draft,
-                raw: "\(occurrence.name) \(Double(occurrence.amountMinor) / 100)（按\(plans.first { $0.id == occurrence.planID }?.cadence.summary ?? "计划")自动生成）",
-                recurringPlanID: occurrence.planID,
-                periodKey: occurrence.periodKey,
-                source: .recurring
-            ))
-        }
+        // 草稿构造与"跳过已在队列的期次"走**可测的纯函数**
+        // （`RecurringMaterialization`）：那里的契约有测试守着——
+        // 尤其是"继承计划归属"（曾经静默丢失）与"同一期不重复生成"。
+        let specs = RecurringMaterialization.draftSpecs(
+            for: materialization.occurrences, plans: plans,
+            queuedPeriodKeys: Set(pendingDrafts.compactMap(\.periodKey))
+        )
+        pendingDrafts.append(contentsOf: RecurringMaterialization.entries(from: specs))
+
         // **逐期**落库并推进（每期一个事务）。即使草稿被用户丢弃，这一期也算"已生成"，
         // 不会在下次启动时又冒出来——丢弃是用户的明确决定。
         for occurrence in materialization.occurrences {
@@ -2331,8 +3355,13 @@ final class AppModel {
     @MainActor
     func ask(_ questionOverride: String? = nil) async {
         let question = (questionOverride ?? askInput).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !question.isEmpty else { return }
+        guard !question.isEmpty else {
+            notice("先写个问题再问。", isError: true)
+            return
+        }
         askInput = ""
+        askInFlight = true
+        defer { askInFlight = false }
 
         if DecisionEngine.isDecisionQuestion(question) {
             let answer = DecisionEngine.evaluate(
@@ -2364,8 +3393,15 @@ final class AppModel {
                 engine: "DebtEngine"
             )
             lastAskResult = .analysis(debtAnswer)
-            askHistory.append(AskExchange(question: question, result: .analysis(debtAnswer), grounded: lastGrounded, at: Date()))
-            await explainIfCloudEnabled(debtAnswer, question: question)
+            var exchange = AskExchange(question: question, result: .analysis(debtAnswer), grounded: lastGrounded, at: Date())
+            askHistory.append(exchange)
+            if cloudAIEnabled {
+                exchange.isPending = true
+                Self.replace(&askHistory, with: exchange)
+                await explainIfCloudEnabled(debtAnswer, question: question, exchange: &exchange)
+                exchange.isPending = false
+                Self.replace(&askHistory, with: exchange)
+            }
             return
         }
 
@@ -2376,27 +3412,43 @@ final class AppModel {
                 safeToSpendMinor: homeState?.safeToSpend.minorValue
             )
             // Trust Plane：答案必须变成「主张 + 证据链」才允许离开引擎（INV-16，coverage 100%）
-            lastGrounded = AnswerGrounding.ground(
+            let grounded = AnswerGrounding.ground(
                 answer, ledgerVersion: ledgerVersion, transactions: transactions, reference: Date()
             )
+            lastGrounded = grounded
             lastAskResult = .analysis(answer)
-            askHistory.append(AskExchange(question: question, result: .analysis(answer), grounded: lastGrounded, at: Date()))
-            await explainIfCloudEnabled(answer, question: question)
+            var exchange = AskExchange(question: question, result: .analysis(answer), grounded: grounded, at: Date())
+            askHistory.append(exchange)
+            // 云端解释（最长 12s）期间把这一轮标成"正在算"——否则屏幕上没有任何进度迹象
+            if cloudAIEnabled {
+                exchange.isPending = true
+                Self.replace(&askHistory, with: exchange)
+                await explainIfCloudEnabled(answer, question: question, exchange: &exchange)
+                exchange.isPending = false
+                Self.replace(&askHistory, with: exchange)
+            }
         }
     }
 
+    /// 按 id 覆盖历史里的那一轮（AskExchange 是值类型，改完要写回）。
+    static func replace(_ history: inout [AskExchange], with exchange: AskExchange) {
+        guard let index = history.firstIndex(where: { $0.id == exchange.id }) else { return }
+        history[index] = exchange
+    }
+
     /// 云端解释/Agentic 编排（确定性答案已产出后调用；未开启云端则不做任何事，INV-18）。
+    ///
+    /// 结果**写回这一轮自己的 `exchange`**（而不是全局量）：`askHistory` 会把所有轮次
+    /// 都渲染出来，解释是"这一轮"的属性。写全局会让旧卡片显示新内容。
     @MainActor
-    private func explainIfCloudEnabled(_ answer: FinancialAnswer, question: String) async {
+    private func explainIfCloudEnabled(
+        _ answer: FinancialAnswer, question: String, exchange: inout AskExchange
+    ) async {
         do {
             // 解释层：确定性答案先出。开启云端 AI 时升级为 **Agentic 编排**——
             // LLM 决定查哪些确定性工具 → 工具执行（唯一数字来源）→ LLM 综合作答 →
             // 数字防火墙（工具结果之外的数字 = 整体拒绝）。任何失败都退回纯确定性路径（INV-18）。
-            lastExplanation = nil
-            lastExplanationIsAI = false
-            lastAgentTools = []
-            lastAgentDegradedReason = nil
-            if cloudAIEnabled, let gateway = buildCloudGateway() {
+            if cloudAIEnabled || PCCModelsProvider().availability.isAvailable, let gateway = buildAgentGateway() {
                 let snapshot = AgentSnapshot(
                     transactions: transactions, categories: categories, accounts: accounts,
                     goals: goalProgress, recurring: recurring,
@@ -2411,27 +3463,33 @@ final class AppModel {
                 let outcome = await AgentRuntime.run(
                     question: question,
                     availableTools: AgentTools.registry(for: snapshot),
-                    planner: LLMAgentPlanner(gateway: gateway),
+                    // 上下文预算按**实际作答的模型**给：
+                    //   · 云端（用户自填 Key）窗口通常远大于端侧 → 给一个宽裕值，不必为省 token 丢信息；
+                    //   · 端侧模型在 OS 26 / M1-M2 上只有 4,096 token → 必须收紧。
+                    // 两者的共同意义不是省钱，而是**不超窗**：超窗的表现是"AI 没回答"，用户看不到原因。
+                    planner: LLMAgentPlanner(gateway: gateway, contextTokens: Self.plannerContextTokens()),
                     config: AgentRuntimeConfig(maxTotalSeconds: 12, maxPlanningRetries: 1),
                     checkpointKey: "ask-\(question.hashValue)",
                     checkpointStore: agentCheckpoints
                 )
                 let turn = outcome.turn
                 if turn.usedAI {
-                    lastExplanation = turn.answer
-                    lastExplanationIsAI = true
-                    lastAgentTools = turn.toolCalls.map(\.tool)
+                    exchange.explanation = turn.answer
+                    exchange.explanationIsAI = true
+                    exchange.agentTools = turn.toolCalls.map(\.tool)
                 } else if turn.toolCalls.isEmpty == false {
                     // 走了编排但被防火墙拦下：如实告知，证据链仍在
-                    lastAgentTools = turn.toolCalls.map(\.tool)
+                    exchange.agentTools = turn.toolCalls.map(\.tool)
                 } else {
-                    // Agentic 没答上来：如实记录原因（区分"连不上/超时"与"问法没学会"），
-                    // 再退回措辞层（同样受数值防火墙约束）
-                    lastAgentDegradedReason = outcome.trace.degradedReason
+                    // Agentic 没答上来：如实记录原因（区分"连不上/超时"与"问法没学会"）。
+                    // 优先用 `fallbackReason`：它比 trace 的机器标识更具体
+                    //（例如"运行时限 12s 已到"、"规划失败：…"），用户能看懂发生了什么。
+                    // 两个都可能是英文常量（"deadline"），显示前统一走 degradedReasonText 转写。
+                    exchange.degradedReason = turn.fallbackReason ?? outcome.trace.degradedReason
                     let explained = await ExplanationAgent(gateway: gateway).explain(answer)
                     if explained != answer.headline {
-                        lastExplanation = explained
-                        lastExplanationIsAI = true
+                        exchange.explanation = explained
+                        exchange.explanationIsAI = true
                     }
                 }
             }
@@ -2439,14 +3497,11 @@ final class AppModel {
     }
 
     /// 当前答案的可信度标注与证据链（Ask 结果卡展示「来源」与「为什么」）。
+    ///
+    /// 只保留"最近一次"用于**非历史**场景（例如刚答完还没入历史时的过渡）。
+    /// 解释层/工具轨迹/降级原因**不再放全局**——它们是每一轮自己的属性，
+    /// 放全局会让旧卡片显示新内容（见 `AskExchange` 的注释）。
     private(set) var lastGrounded: GroundedAnswer?
-    /// 解释层文本（LLM 组织语言，数字仍来自引擎）。为 nil 时 UI 用确定性 headline。
-    private(set) var lastExplanation: String?
-    private(set) var lastExplanationIsAI = false
-    /// 本次回答 Agent 实际调用的工具名（让「AI 在做什么」看得见）。
-    private(set) var lastAgentTools: [String] = []
-    /// Agentic 降级原因（nil = 正常）。用于把"连不上/超时"与"问法没学会"区分开。
-    private(set) var lastAgentDegradedReason: String?
     /// Agent 运行断点（进程内；落盘实现留给后续）
     private let agentCheckpoints = InMemoryCheckpointStore()
     /// 票据识别：进行中（用于输入条的进度与禁用）
@@ -2716,6 +3771,28 @@ struct RootView: View {
             ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: YZSpacing.large) {
+                    // 账本打不开时要**说清楚**（否则用户看到空白首页，只能以为 App 坏了）
+                    if let failure = model.bootstrapFailureCopy {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Label(failure.headline, systemImage: "exclamationmark.triangle.fill")
+                                .font(YZTypography.primary).foregroundStyle(.orange)
+                            Text(failure.detail)
+                                .font(YZTypography.meta).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            if failure.isRetryable {
+                                Button {
+                                    Task { await model.retryBootstrap() }
+                                } label: {
+                                    Label("重试", systemImage: "arrow.clockwise")
+                                        .frame(minHeight: 44)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+                        }
+                        .padding(YZSpacing.large)
+                        .background(.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
+                    }
                     // 第一屏：我现在能花多少 + 立即记账（最高频动作紧跟主卡）
                     if let state = model.homeState {
                         SafeToSpendCard(state: state)
@@ -2930,7 +4007,15 @@ struct RootView: View {
                                         .background(Color.accentColor.opacity(0.12), in: Capsule())
                                         .foregroundStyle(Color.accentColor)
                                 }
-                                askResultCard(exchange.result, grounded: exchange.grounded)
+                                askResultCard(exchange)
+                                // 云端解释进行中：这一轮明确显示"正在组织语言"，
+                                // 而不是先给出确定答案、过几秒内容自己变（用户会以为看错了）
+                                if exchange.isPending {
+                                    HStack(spacing: 6) {
+                                        ProgressView().controlSize(.small)
+                                        Text("AI 正在组织语言…").font(YZTypography.meta).foregroundStyle(.secondary)
+                                    }
+                                }
                             }
                             .padding(.horizontal, YZSpacing.large)
                         }
@@ -2953,8 +4038,18 @@ struct RootView: View {
                     TextField("问语账：这个月为什么花这么多？", text: $model.askInput)
                         .textFieldStyle(.roundedBorder)
                         .onSubmit { Task { await model.ask() } }
+                        .disabled(model.askInFlight)
+                    if model.askInFlight {
+                        // 明确说"正在算"，而不是让输入框空着、用户反复点
+                        HStack(spacing: 6) {
+                            ProgressView().controlSize(.small)
+                            Text("正在算…").font(YZTypography.meta).foregroundStyle(.secondary)
+                        }
+                        .frame(minWidth: 76)
+                    }
                     Button("问") { Task { await model.ask() } }
                         .buttonStyle(.borderedProminent)
+                        .disabled(model.askInFlight)
                 }
                 .padding()
                 .background(.bar)
@@ -2984,11 +4079,12 @@ struct RootView: View {
     }
 
     @ViewBuilder
-    /// 每轮问答对应的证据链（历史轮次用它自己的 grounded，而不是"当前"那条）。
-    private func askResultCard(_ result: AppModel.AskResult, grounded: GroundedAnswer? = nil) -> some View {
-        switch result {
+    /// 每轮问答对应的证据链与解释层——**全部取自这一轮自己**，而不是"当前"那条。
+    /// 此前解释/降级原因读的是 `AppModel` 上的全局量，导致再问一次会改掉旧卡片上的文字。
+    private func askResultCard(_ exchange: AppModel.AskExchange) -> some View {
+        switch exchange.result {
         case .analysis(let answer):
-            answerCard(answer, grounded: grounded)
+            answerCard(answer, exchange: exchange)
         case .decision(let decision):
             decisionCard(decision)
         case .scenario(let scenario, let question):
@@ -3147,8 +4243,8 @@ struct RootView: View {
         }
     }
 
-    private func answerCard(_ answer: FinancialAnswer, grounded: GroundedAnswer? = nil) -> some View {
-        let proof = grounded ?? model.lastGrounded
+    private func answerCard(_ answer: FinancialAnswer, exchange: AppModel.AskExchange) -> some View {
+        let proof = exchange.grounded ?? model.lastGrounded
         return VStack(alignment: .leading, spacing: YZSpacing.small) {
             HStack {
                 Text(answer.headline).font(YZTypography.title)
@@ -3162,15 +4258,15 @@ struct RootView: View {
                 }
             }
             // Agentic 没答上来时如实说明原因（不要含糊成"没学会"）
-            if let reason = model.lastAgentDegradedReason, !model.lastExplanationIsAI {
+            if let reason = exchange.degradedReason, !exchange.explanationIsAI {
                 HStack(alignment: .top, spacing: 6) {
                     Image(systemName: "exclamationmark.bubble").font(YZTypography.meta).foregroundStyle(.orange)
-                    Text("云端 AI 这次没有给出回答（\(reason)）。下面是账本里能确定的部分。")
+                    Text("云端 AI 这次没有给出回答（\(AppModel.degradedReasonText(reason))）。下面是账本里能确定的部分。")
                         .font(YZTypography.meta).foregroundStyle(.secondary)
                 }
             }
             // 解释层（可选）：措辞由 AI 组织，数字一律来自工具输出（超出即被防火墙拦下）
-            if model.lastExplanationIsAI, let explained = model.lastExplanation {
+            if exchange.explanationIsAI, let explained = exchange.explanation {
                 HStack(alignment: .top, spacing: 6) {
                     Image(systemName: "text.bubble").font(YZTypography.meta).foregroundStyle(Color.accentColor)
                     Text(explained).font(.subheadline).foregroundStyle(.secondary)
@@ -3214,14 +4310,14 @@ struct RootView: View {
                 }
             }
             // AI 侧的"做了什么"是管道，不是答案：收到折叠里，别把结论挤到屏幕外。
-            if !model.lastAgentTools.isEmpty || model.lastExplanationIsAI {
+            if !exchange.agentTools.isEmpty || exchange.explanationIsAI {
                 DisclosureGroup {
                     VStack(alignment: .leading, spacing: 6) {
-                        if !model.lastAgentTools.isEmpty {
-                            Text("只读工具：" + model.lastAgentTools.map { Self.toolLabel($0) }.joined(separator: "、"))
+                        if !exchange.agentTools.isEmpty {
+                            Text("只读工具：" + exchange.agentTools.map { Self.toolLabel($0) }.joined(separator: "、"))
                                 .font(YZTypography.meta).foregroundStyle(.secondary)
                         }
-                        Text(model.lastExplanationIsAI
+                        Text(exchange.explanationIsAI
                              ? "措辞由云端 AI 组织；数字全部来自工具输出，越界会被防火墙拦下。"
                              : "本次没有使用云端 AI，下面的数字全部来自确定性引擎。")
                             .font(YZTypography.meta).foregroundStyle(.secondary)
@@ -3413,6 +4509,15 @@ struct RootView: View {
                                             .background(Color.accentColor.opacity(0.14), in: Capsule())
                                             .foregroundStyle(Color.accentColor)
                                     }
+                                    // **补记标签**：日期不是今天就显眼地标出来。
+                                    // 副标题里本来就有日期，但"今天"与"昨天"长得一样——
+                                    // 而静默记成今天正是用户踩过的坑（"我昨天忘的停车费"）。
+                                    if let backfill = Self.backfillLabel(entry.draft) {
+                                        Text(backfill).font(YZTypography.micro.weight(.semibold))
+                                            .padding(.horizontal, 5).padding(.vertical, 1)
+                                            .background(Color.purple.opacity(0.16), in: Capsule())
+                                            .foregroundStyle(.purple)
+                                    }
                                     Text(Self.draftSubtitle(entry.draft))
                                         .font(YZTypography.meta).foregroundStyle(.secondary)
                                 }
@@ -3432,6 +4537,82 @@ struct RootView: View {
                             Label("不记这笔", systemImage: "trash")
                         }
                     }
+                    // **单一分类 + 可展开明细**（用户选定的呈现方式）：
+                    // 主行是「购物 ¥128.60」，点开才看到「服饰 ¥42.30 / 餐饮 ¥56.80 / 日用 ¥29.50」。
+                    // 默认折叠：记账主路径要快，明细是"想核对时"才看的东西。
+                    if !entry.splits.isEmpty {
+                        DisclosureGroup(
+                            isExpanded: Binding(
+                                get: { model.expandedSplitDraftIDs.contains(entry.id) },
+                                set: { expanded in
+                                    if expanded { model.expandedSplitDraftIDs.insert(entry.id) }
+                                    else { model.expandedSplitDraftIDs.remove(entry.id) }
+                                }
+                            )
+                        ) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                ForEach(entry.splits, id: \.categoryID) { split in
+                                    HStack(spacing: 8) {
+                                        CategoryBadge(name: model.categoryName(split.categoryID), size: 22)
+                                        Text(model.categoryName(split.categoryID))
+                                            .font(YZTypography.meta)
+                                        Spacer()
+                                        Text(YZMoney.format(minor: split.amountMinor))
+                                            .font(YZTypography.meta).monospacedDigit()
+                                    }
+                                    // 品名（"薯片、可乐"）——回答"为什么这笔算餐饮"
+                                    if !split.itemNames.isEmpty {
+                                        Text(split.itemNames.joined(separator: "、"))
+                                            .font(YZTypography.micro).foregroundStyle(.tertiary)
+                                            .lineLimit(2)
+                                    }
+                                }
+                            }
+                            .padding(.top, 4)
+                        } label: {
+                            Text("明细 \(entry.splitItemCount) 条")
+                                .font(YZTypography.meta).foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, YZSpacing.large)
+                    } else if entry.splitsAbandoned {
+                        // 如实说明：明细没读准就没拆，别让用户以为拆了
+                        Text("明细合计与总额对不上，这笔按单一分类记。")
+                            .font(YZTypography.meta).foregroundStyle(.orange)
+                            .padding(.horizontal, YZSpacing.large)
+                    }
+                    // **身份标签**（"给儿子买书"→「儿子」）。
+                    // 默认是"认出来 + 可一键去掉"，而不是逼用户去选：
+                    // 标签是**可选**的，让用户每次选一个"可不选"的东西，就违背了可选的初衷。
+                    // 但也要**能手动指定**（认错了、或想说的人还没建过）——所以点它可换。
+                    HStack(spacing: 6) {
+                        Image(systemName: "person.crop.circle")
+                            .font(.caption2).foregroundStyle(.secondary)
+                        // 点这一行 → 换人或取消（复用「改归属」同一套 UI）
+                        NavigationLink {
+                            PendingBeneficiaryPicker(entryID: entry.id)
+                        } label: {
+                            Text(entry.suppressBeneficiary
+                                 ? "分给谁？"
+                                 : entry.beneficiaryName.map { "给\($0)" } ?? "分给谁？")
+                                .font(YZTypography.meta)
+                                .foregroundStyle(entry.beneficiaryName == nil || entry.suppressBeneficiary
+                                                 ? Color.secondary : Color.accentColor)
+                        }
+                        .buttonStyle(.plain)
+                        if entry.beneficiaryName != nil, !entry.suppressBeneficiary {
+                            Button {
+                                model.suppressBeneficiary(entry.id)
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.caption2).foregroundStyle(.tertiary)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("去掉「给\(entry.beneficiaryName ?? "")」标签")
+                        }
+                        Spacer()
+                    }
+                    .padding(.horizontal, YZSpacing.large)
+                    .frame(minHeight: 28)
                 }
                 Text("点任意一笔可改金额或分类；不确认就不会进账本。")
                     .font(YZTypography.meta).foregroundStyle(.tertiary)
@@ -3444,13 +4625,9 @@ struct RootView: View {
 
     /// 列表里显示的名字：**分类优先**，没有分类才退到"支出/收入"。
     /// 用户口中的"这是什么账"指的就是分类。
+    /// 实现已抽到 `AppPresentation`（有测试断言**每个类型都有且互不相同**）。
     static func typeLabel(_ type: TransactionType) -> String {
-        switch type {
-        case .expense: return "支出"
-        case .income: return "收入"
-        case .transfer: return "转账"
-        case .refund: return "退款"
-        }
+        AppPresentation.typeLabel(type)
     }
 
     /// 分类展示名：优先用用户已改过的 resolvedCategoryID，
@@ -3461,6 +4638,14 @@ struct RootView: View {
             return name
         }
         return draft.extraction.category ?? "未分类"
+    }
+
+    /// 补记标签。实现放在 `YuzhangProduct.TransactionListBuilder` —— 那里可测
+    /// （注入日历，"今天/昨天"的判定才能被测试覆盖）。
+    static func backfillLabel(_ draft: TransactionDraft) -> String? {
+        TransactionListBuilder.backfillLabel(
+            for: draft.resolvedDate, now: Date(), calendar: .current, formatter: DateFormatter.short
+        )
     }
 
     static func draftSubtitle(_ draft: TransactionDraft) -> String {
@@ -3551,7 +4736,9 @@ struct RootView: View {
                     HStack(spacing: 6) {
                         Text(item.title).font(.subheadline.weight(.medium))
                         Text(item.priority)
-                            .font(.system(size: 9, weight: .bold))
+                            // 语义字号而非硬编码 9pt：9pt 既低于 Apple 的 11pt 可读底线，
+                            // 也完全不随「文字大小」缩放——大字号用户会看到一枚读不出的徽标。
+                            .font(.caption2.weight(.bold))
                             .padding(.horizontal, 5).padding(.vertical, 1)
                             .background(workTint(item.tint).opacity(0.15), in: Capsule())
                             .foregroundStyle(workTint(item.tint))

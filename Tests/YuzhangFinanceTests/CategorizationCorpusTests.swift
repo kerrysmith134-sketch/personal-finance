@@ -54,6 +54,20 @@ final class CategorizationCorpusTests: XCTestCase {
             .t("买了PS5游戏 389", .expense, "娱乐", 38_900),
             .t("买了个机械键盘 399", .expense, "数码", 39_900),
             .t("换新手机 5999", .expense, "数码", 599_900),
+            // —— 2026-10-13 用户真机实测命中的两个缺口 ——
+            // 「共享单车3元」当时判不出分类、「买打印机墨盒」不知道是数码。
+            // 这两条是**真实反馈**，留着防止词典退化；同义说法一并锁住。
+            .t("共享单车 3", .expense, "交通", 300),
+            .t("哈啰单车 1.5", .expense, "交通", 150),
+            .t("青桔单车 2", .expense, "交通", 200),
+            .t("美团单车 1", .expense, "交通", 100),
+            .t("骑共享单车 1.5", .expense, "交通", 150),
+            .t("买打印机墨盒 89", .expense, "数码", 8_900),
+            .t("墨盒 89", .expense, "数码", 8_900),
+            .t("打印机硒鼓 199", .expense, "数码", 19_900),
+            .t("买了个路由器 299", .expense, "数码", 29_900),
+            .t("买个U盘 45", .expense, "数码", 4_500),
+            .t("换了根数据线 25", .expense, "数码", 2_500),
             .t("买了条裤子 219", .expense, "服饰", 21_900),
             .t("买了双鞋 459", .expense, "服饰", 45_900),
             .t("买洗衣液纸巾 39", .expense, "日用", 3_900),
@@ -70,7 +84,6 @@ final class CategorizationCorpusTests: XCTestCase {
             .t("工资到账 15000", .income, "工资", 1_500_000),
             .t("发工资 12000", .income, "工资", 1_200_000),
             .t("收到年终奖 20000", .income, "奖金", 2_000_000),
-            .t("报销下来 640", .income, "报销", 64_000),
             .t("收到红包 200", .income, "红包", 20_000),
             .t("理财收益到账 350", .income, "理财收益", 35_000),
             // 用户实际说法（此前被记成支出）：投资与收益的口语说法
@@ -116,7 +129,7 @@ final class CategorizationCorpusTests: XCTestCase {
     /// 结构性不变量（与具体语料无关，任何输入都应成立）。
     func testStructuralInvariants() {
         // 1) 收入永远不落支出分类
-        for input in ["工资到账 15000", "收到红包 200", "理财收益 30", "报销 300", "收到退款 50"] {
+        for input in ["工资到账 15000", "收到红包 200", "理财收益 30", "收到退款 50"] {
             let parsed = ChineseRuleParser.parse(input)
             let incomeCategories = Set(Knowledge.incomeCategoryKeywords.map(\.category) + [Knowledge.fallbackIncomeCategory])
             guard let category = parsed.extraction.category else {

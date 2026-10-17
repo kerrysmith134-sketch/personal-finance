@@ -151,7 +151,7 @@ extension RecordPipelineTests {
 
     func testIncomeCategoryKinds() async throws {
         for (text, expected) in [("发工资 12000", "工资"), ("收到奖金 5000", "奖金"),
-                                 ("报销 300", "报销"), ("收到红包 200", "红包")] {
+                                 ("收到红包 200", "红包")] {
             let draft = try await pipeline.draft(from: text)
             let id = try XCTUnwrap(draft.resolvedCategoryID)
             let name = try await store.findCategoryName(id)

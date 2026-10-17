@@ -13,6 +13,11 @@ public enum RecordPipelineError: Error, Equatable, Sendable {
     case accountHintNotFound(String)
     case missingMerchantResolution
     case fxRateUnavailable(from: CurrencyCode, to: CurrencyCode)
+    /// 还没准备好的状态（App 刚启动、账本/管线尚未就绪）。
+    ///
+    /// 单独一档而不是复用别的错误：对用户来说"稍等一下再记"与
+    /// "这句话没听出金额"是**完全不同**的行动指引。
+    case notReady
 }
 
 /// FX 供给协议（Phase 3 接公开汇率源 + 本地缓存；INV-17：写入时快照汇率，保证可重放）。
@@ -42,6 +47,10 @@ public final class RecordPipeline: Sendable {
     public let ledger: any LedgerPort
     public let merchants: any MerchantDirectory
     public let categories: any CategoryDirectory
+    /// 身份标签（可选能力：默认 no-op，见 `BeneficiaryDirectory` 的默认实现）。
+    public let beneficiaries: any BeneficiaryDirectory
+    /// 学习观察记录（自学习/自进化的进料口；可选能力，默认不记录）。
+    public let learning: any LearningObserver
     public let clock: YuzhangClock
     public let timeZone: TimeZone
     public let parserConfig: NLParserConfig
@@ -53,6 +62,8 @@ public final class RecordPipeline: Sendable {
         ledger: any LedgerPort,
         merchants: any MerchantDirectory,
         categories: any CategoryDirectory,
+        beneficiaries: any BeneficiaryDirectory = NoBeneficiaryDirectory(),
+        learning: any LearningObserver = NoLearningObserver(),
         clock: YuzhangClock = SystemClock(),
         timeZone: TimeZone = .current,
         parserConfig: NLParserConfig = .standard,
@@ -62,6 +73,8 @@ public final class RecordPipeline: Sendable {
         self.ledger = ledger
         self.merchants = merchants
         self.categories = categories
+        self.beneficiaries = beneficiaries
+        self.learning = learning
         self.clock = clock
         self.timeZone = timeZone
         self.parserConfig = parserConfig
@@ -73,17 +86,32 @@ public final class RecordPipeline: Sendable {
 
     /// 说一句话 → 待确认卡片的数据（Draft ≠ Transaction）。
     /// 学习命中（已记住的商户→分类）在此直接应用。
+    ///
+    /// **每次解析都带上"学到的词"**：用户刚纠正过的词必须**立刻**对下一句生效
+    /// （否则"我改了它却没记住"就是最刺眼的体验缺口）。量级只有几十~几百行，不值得缓存。
     public func draft(from rawInput: String) async throws -> TransactionDraft {
-        let parsed = ChineseRuleParser.parse(rawInput, config: parserConfig)
-        return try await draft(fromResolved: parsed.extraction, rawInput: rawInput)
+        let learned = (try? await merchants.fetchLearnedClassKeywords()) ?? []
+        let parsed = ChineseRuleParser.parse(rawInput, config: parserConfig.withLearned(learned))
+        return try await draft(
+            fromResolved: parsed.extraction, rawInput: rawInput,
+            matchedLearnedKeyword: parsed.matchedLearnedKeyword
+        )
     }
 
     /// 接受上游（TransactionAgent 已做云端补全）的 Extraction，解析链从这里接管。
-    public func draft(fromResolved extraction: TransactionExtraction, rawInput: String) async throws -> TransactionDraft {
+    public func draft(
+        fromResolved extraction: TransactionExtraction,
+        rawInput: String,
+        matchedLearnedKeyword: String? = nil
+    ) async throws -> TransactionDraft {
         var extraction = extraction
         let reference = clock.now()
 
-        var draft = TransactionDraft(extraction: extraction, type: extraction.type ?? .expense)
+        var draft = TransactionDraft(
+            extraction: extraction, type: extraction.type ?? .expense,
+            // 分类若是学到的词判的，记下是哪个词——被推翻时才知道该收窄哪条学习
+            matchedLearnedKeyword: matchedLearnedKeyword
+        )
 
         // 金额解析：币种未标明 → 默认账户币种（在 resolveAccount 后回填）；已标明 → 原币种
         if let candidate = extraction.amount {
@@ -157,6 +185,14 @@ public final class RecordPipeline: Sendable {
             draft.resolvedAmount = extraction.amount.flatMap { Money(minorUnits: $0.minorUnits, currency: account.currency) }
         }
 
+        // 金额还是没落地时，如实告诉用户**为什么**没有金额，而不是让他面对一个空框猜。
+        // 这里的判据是"用户这句话里根本没出现任何数字"——这是最常见也最容易解释的一种：
+        // 用户说了事由、没说多少钱（「星巴克」）。NL 层认不出来、AI 报的数又没有证据，
+        // 于是金额留空等用户填。**空着是正确的，但必须解释**。
+        if draft.resolvedAmount == nil, InputAmountEvidence.amountsMinor(in: rawInput).isEmpty {
+            draft.notes.append("这句话里没有金额，请补一个数——AI 报的数如果不在你的原话里，我们不会替你填。")
+        }
+
         // 分类的"候选"（学习映射 或 内容关键词给出的那个）。**是否代填由自主授权决定**：
         // 用户把「自动分类」调低之后，语账仍然可以"猜"，但必须把决定权交回去。
         var candidate: (categoryID: CategoryID, why: String)?
@@ -183,6 +219,18 @@ public final class RecordPipeline: Sendable {
                 candidate = (created.id, "按这句话的内容像是这一类")
             }
         }
+
+        // **把 AI 的语义判断讲出来**：为什么归到这一类；以及"这个分类是它新建的"。
+        // 用户会质疑分类（"为什么给儿子买书算教育？"）——一句依据比一个分类名有用得多；
+        // 而"AI 替你新建了分类"是用户必须知道的事，否则他会以为是系统内置的。
+        if let reason = extraction.categoryReason, !reason.isEmpty {
+            let name = extraction.category ?? ""
+            if extraction.categoryIsNew, !name.isEmpty {
+                draft.notes.append("AI 新建了分类「\(name)」：\(reason)。不对就改，改完会记住。")
+            } else if !name.isEmpty {
+                draft.notes.append("归到「\(name)」：\(reason)")
+            }
+        }
         // 闸门：**只有"自动分类"档位在 auto 及以上时，语账才替用户决定分类**。
         // 调低之后不是"不给分类"，而是"不替你决定"——仍然给出候选与理由，
         // 由确认卡上的人来定。这一条让「自主授权」从展示变成真的生效。
@@ -196,10 +244,13 @@ public final class RecordPipeline: Sendable {
             }
         }
 
-        // 兜底分类**只给收支**：转账没有"花在什么上"的概念，
-        // 给它塞「其他」会让列表把它显示成「其他」而不是「转账」，
-        // 也会污染分类选择器（压力测试扫出来的）。
-        if draft.resolvedCategoryID == nil, draft.type != .transfer {
+        // 兜底分类**只给支出**。
+        //   · 转账没有"花在什么上"的概念——塞「其他」会让列表把它显示成「其他」而不是「转账」，
+        //     也会污染分类选择器（压力测试扫出来的）。
+        //   · **退款同样不该有**：它是"把钱拿回来"，不是一类消费。
+        //     尤其**报销到账**：它冲抵的是**原来那笔支出**的分类，自己不该另立一个消费分类
+        //     （早先会被套上「报销」这个**收入**分类，正是本轮修掉的错误口径）。
+        if draft.resolvedCategoryID == nil, draft.type == .expense {
             let fallback = try await categories.ensureCategory(named: Knowledge.fallbackCategory)
             draft.resolvedCategoryID = fallback.id
         }
@@ -220,7 +271,8 @@ public final class RecordPipeline: Sendable {
         _ draft: TransactionDraft,
         rawInput: String,
         source: TransactionSource,
-        receiptPath: String? = nil
+        receiptPath: String? = nil,
+        skipAutoBeneficiary: Bool = false
     ) async throws -> Transaction {
         guard let amount = draft.resolvedAmount else { throw RecordPipelineError.missingAmount }
         guard let accountID = draft.resolvedAccountID else { throw RecordPipelineError.missingAccount }
@@ -263,8 +315,142 @@ public final class RecordPipeline: Sendable {
                 name: draft.extraction.merchant ?? "",
                 categoryID: categoryID
             )
+            // **关键词级学习**（跨商户泛化）：商户级只覆盖同一个商户字符串，
+            // 而真实痛点是同类不同商户——「共享单车」学到交通后，「哈啰单车」也该认。
+            // 分类名从 id 反查（解析器只认名字，与内置词典同构）。
+            await memorizeClassKeywords(
+                merchantText: draft.extraction.merchant ?? "",
+                categoryID: categoryID
+            )
         }
-        return transaction
+
+        // **可报销标记**（"买了显示器要报销，先记下来免得忘"）。
+        // 只有支出、且这句话带**未来语气**（要/需/待/记得报销…）才标；
+        // 「报销到账」是钱回来，走下面的冲抵路径，**不能**被标成"要报销"。
+        var result = transaction
+        if command.type == .expense, ReimbursementContext.isReimbursable(rawInput) {
+            try? await ledger.setReimbursement(transactionID: transaction.id, status: .pending)
+            // 重新读回：状态是**后置更新**的，直接把原对象返回会让调用方看到旧值
+            // （测试实测踩到：`confirm(...)` 返回的交易 reimbursement 还是 notApplicable）
+            if let refreshed = try? await ledger.fetchTransaction(transaction.id) {
+                result = refreshed
+            }
+        }
+
+        // **身份标签**（"这笔钱是给我儿子花的"）。
+        // 加性模型：认不出来就**不打标签**（= 未归属），这是正常状态，不提示、不阻塞。
+        // 只对支出认：收入/转账没有"为谁花的"概念。
+        // 草稿上已经带好的归属优先（重复计划生成时从计划继承；
+        // 用户在确认卡上手动选的也走这里）。**先于**"从话里认"——
+        // 自动生成的账没有可认的原话，但它有明确的计划归属。
+        if command.type == .expense, !skipAutoBeneficiary, let presetTagID = draft.beneficiaryTagID {
+            try? await beneficiaries.setBeneficiary(transactionID: transaction.id, tagID: presetTagID)
+            if let refreshed = try? await ledger.fetchTransaction(transaction.id) {
+                result = refreshed
+            }
+        } else if command.type == .expense, !skipAutoBeneficiary, let tagID = await resolveBeneficiaryTag(rawInput) {
+            try? await beneficiaries.setBeneficiary(transactionID: transaction.id, tagID: tagID)
+            if let refreshed = try? await ledger.fetchTransaction(transaction.id) {
+                result = refreshed
+            }
+        }
+
+        // **报销冲抵**（用户场景："买的东西可报销，报销下来了就应该冲抵"）。
+        // 判据是"这句话在说到账"（`ReimbursementEngine.isReimbursementArrival`），
+        // 而不是"含报销两个字"——「买显示器 2000 要报销」是**垫钱**，不是到账，不能当成冲抵。
+        if command.type == .refund, ReimbursementEngine.isReimbursementArrival(rawInput)
+           || (command.type == .refund && ReimbursementContext.mentions(rawInput)) {
+            await offsetReimbursement(refund: transaction, rawInput: rawInput)
+        }
+
+        // **记录学习观察**（自学习/自进化的进料口）。
+        // 这是"AI 猜了什么 / 用户改成了什么"的对比——整条学习链里最贵的监督信号。
+        // 一律 `try?`：观察是旁路，丢一条最多学得慢，绝不能让记账失败（INV-18）。
+        // 用户改成了哪一类：查一次名字（同时覆盖"AI 猜对了"与"用户改成了别的"两种情况）
+        var confirmedCategoryName = draft.extraction.category
+        if let categoryID = command.categoryID,
+           let all = try? await categories.fetchCategories(),
+           let record = all.first(where: { $0.id == categoryID }) {
+            confirmedCategoryName = record.name
+        }
+        let observation = CorrectionSensor.observe(
+            predicted: draft.extraction,
+            confirmed: CorrectionSensor.ConfirmedValues(
+                amountMinor: transaction.amount.minorUnits,
+                categoryName: confirmedCategoryName,
+                merchantName: draft.extraction.merchant,
+                type: command.type,
+                // 金额：判据是"**最终这个数在你的原话里找得到**吗"。
+                //
+                // 找得到 = 抄你说的事实，没有可学的；找不到 = 有一次值得学的纠正
+                // （可能是模型猜的，也可能是你在确认卡上改掉了打错的数）。
+                //
+                // 注意判据要落在**最终值**而不是"原话里有没有数字"：
+                // 说「瑞幸 15」再改成 51，原话里确实有数字，但改后的 51 不在原话里——
+                // 那是真实发生的纠正，漏掉它会让"金额总被改"这类规律永远挖不出来（实测踩到）。
+                aiProposedAmount: !InputAmountEvidence.admits(
+                    minor: transaction.amount.minorUnits, in: rawInput
+                ),
+                aiProposedCategory: draft.extraction.category != nil,
+                aiProposedMerchant: draft.extraction.merchant != nil,
+                aiProposedType: draft.extraction.type != nil,
+                // 这条分类是不是"学到的词"判的——决定它被推翻时该收窄哪条学习
+                learnedKeyword: draft.matchedLearnedKeyword
+            ),
+            occurredAt: clock.now(),
+            modality: CorrectionSensor.modality(for: source),
+            subject: .transaction(transaction.id.rawValue)
+        )
+        try? await learning.recordLearningEvent(observation)
+        return result
+    }
+
+    /// 从话里解析出身份标签的 ID（已有就用，没有就按名建）。
+    ///
+    /// **为什么"按名建"是安全的**：用户说的是「给儿子买书」——"儿子"是他自己讲出来的词，
+    /// 不是系统猜的。加上标签是可选的（建错了不用、不影响任何总额），代价很低。
+    /// 而如果这里不建，用户就得先去「我的」里手建一个标签，识别才有用——那太绕。
+    private func resolveBeneficiaryTag(_ rawInput: String) async -> BeneficiaryTagID? {
+        let existing = (try? await beneficiaries.fetchBeneficiaryTags()) ?? []
+        let matched = BeneficiaryMatcher.match(text: rawInput, tags: existing)
+        if let tag = matched.tag { return tag.id }
+        guard let candidate = matched.candidateName else { return nil }
+        return try? await beneficiaries.ensureBeneficiaryTag(named: candidate).id
+    }
+
+    /// 把一笔"报销到账"挂到它最可能冲抵的那笔待报销支出上。
+    ///
+    /// 匹配与写入都在存储层一处完成（`linkReimbursement`），这里只负责判断"这句话是不是报销到账"。
+    /// 失败不影响记账：退款本身已经记下了，支出也已经被冲减
+    /// （`CashflowEngine` 里 `expense -= refund`），关联只是**追溯信息**，所以 `try?` 是有意的。
+    private func offsetReimbursement(refund: Transaction, rawInput: String) async {
+        _ = try? await ledger.linkReimbursement(
+            refundTransactionID: refund.id,
+            amountMinor: refund.amount.minorUnits,
+            currency: refund.amount.currency,
+            // 这句话里"说的是什么东西"——找那笔垫款的主要线索
+            subjectKeywords: ReimbursementContext.subjectKeywords(in: rawInput),
+            reason: "报销到账（\(rawInput.prefix(24))）冲抵"
+        )
+    }
+
+    /// 把这次确认的「商户 → 分类」泛化成若干「词 → 分类」条目。
+    ///
+    /// 失败不影响记账（学习是尽力而为的旁路，`try?` 是有意的）——
+    /// 但**不能**吞掉记账本身的错误，那条路径上面已经用 `try` 严格处理。
+    ///
+    /// 分类名靠 `fetchCategories` 反查：解析器只认**名字**（与内置词典同构），
+    /// 所以这里必须把 id 换回 name。全量取（几十行）远比加一个 `findCategory(id:)` 端口面小。
+    private func memorizeClassKeywords(merchantText: String, categoryID: CategoryID) async {
+        guard let all = try? await categories.fetchCategories(),
+              let category = all.first(where: { $0.id == categoryID }) else { return }
+        let candidates = LearnedKeywordExtractor.candidates(from: merchantText)
+        guard !candidates.isEmpty else { return }
+        for keyword in candidates {
+            try? await merchants.memorizeClass(
+                keyword: keyword, categoryName: category.name, sourceMerchant: merchantText
+            )
+        }
     }
 
     /// 该商户/该笔交易是否适合沉淀为「商户 → 分类」默认映射。

@@ -136,6 +136,73 @@ final class ReceiptInterpreterTests: XCTestCase {
         XCTAssertNil(ReceiptNumberFirewall.locate(totalMinor: 12_800, inLines: ["合计 45.00"]))
         XCTAssertEqual(ReceiptNumberFirewall.locate(totalMinor: 3_200, inLines: ["拿铁 32"]), "拿铁 32")
     }
+
+    // MARK: 自由文本（模型 explanation）的防火墙
+    //
+    // 金额字段一直有防火墙，但模型的**解释文字**此前是原样拼进备注、直接显示给用户的。
+    // 幻觉在自由文字里一样是幻觉：句子里的数若票面没有，就是凭空造钱。
+
+    func testFreeTextFlaggedWhenItCitesANumberNotOnTheReceipt() {
+        let receipt = ["宫保鸡丁 38.00", "合计 217.90"]
+        XCTAssertFalse(ReceiptNumberFirewall.freeTextCitesUnstatedNumber("实付就是 217.90 那一行", inLines: receipt),
+                       "票面上写着的数可以引用")
+        XCTAssertTrue(ReceiptNumberFirewall.freeTextCitesUnstatedNumber("票面合计 500 元", inLines: receipt),
+                      "票面没有 500 → 必须判为幻觉")
+        XCTAssertTrue(ReceiptNumberFirewall.freeTextCitesUnstatedNumber("会员价抵了 -15.3", inLines: receipt),
+                      "负数折扣票面没有 → 也是凭空主张")
+    }
+
+    /// 小数口径：金额比较按「分」归一，所以 `300.123` 与票面的 `300.12` 是**同一个金额**
+    /// （300.123 元四舍五入到分就是 300.12 元）——不该据此判幻觉。
+    /// 真正要拦住的是**票面上根本没有**的数。
+    func testFreeTextMatchesAtCentGranularityButStillRejectsAbsentNumbers() {
+        XCTAssertFalse(ReceiptNumberFirewall.freeTextCitesUnstatedNumber("金额是 300.123", inLines: ["合计 300.12"]),
+                       "同一金额的不同小数写法不该被判幻觉")
+        XCTAssertTrue(ReceiptNumberFirewall.freeTextCitesUnstatedNumber("金额是 300.12", inLines: ["合计 217.90"]),
+                      "票面没有 300.12 → 必须判幻觉")
+    }
+
+    /// 端到端：金额本身合规，但模型的**理由**里塞了一个票面没有的数 →
+    /// 金额照常采纳，理由整条丢弃（备注里不出现那个数字）。
+    func testReasonWithHallucinatedNumberIsDroppedFromTheNote() async {
+        let gateway = MockLLMGateway()
+        gateway.register(type: ReceiptUnderstanding.self) { _ in
+            ReceiptUnderstanding(total: 217.9, merchant: nil, date: nil,
+                                 reason: "我另外看到票面还有 500 元的服务费")
+        }
+        let result = await ReceiptInterpreter(gateway: gateway).interpret(
+            lines: lines, deterministicTotalMinor: nil, deterministicEvidenceLine: nil,
+            deterministicIsHighConfidence: false, deterministicKeyword: nil
+        )
+        XCTAssertEqual(result.totalMinor, 21_790, "金额本身过得了防火墙，应照常采纳")
+        XCTAssertFalse(result.note.contains("500"), "理由里的幻觉数字不能出现在用户可见备注里：\(result.note)")
+    }
+
+    /// 反面：理由里的数字票面确有 → 保留（不能把有用的解释一起砍掉）。
+    func testGroundedReasonIsKeptInTheNote() async {
+        let gateway = MockLLMGateway()
+        gateway.register(type: ReceiptUnderstanding.self) { _ in
+            ReceiptUnderstanding(total: 217.9, merchant: nil, date: nil, reason: "取的是 217.9 那一行")
+        }
+        let result = await ReceiptInterpreter(gateway: gateway).interpret(
+            lines: lines, deterministicTotalMinor: nil, deterministicEvidenceLine: nil,
+            deterministicIsHighConfidence: false, deterministicKeyword: nil
+        )
+        XCTAssertTrue(result.note.contains("理由"), "有票面依据的理由应当保留：\(result.note)")
+    }
+
+    /// 天文数字不能让小票判读崩掉（LLM 输出 = 攻击者可控数据）。
+    func testAbsurdLargeNumbersDoNotTrap() async {
+        let gateway = MockLLMGateway()
+        gateway.register(type: ReceiptUnderstanding.self) { _ in
+            ReceiptUnderstanding(total: 1e30, merchant: nil, date: nil, reason: "离谱")
+        }
+        let result = await ReceiptInterpreter(gateway: gateway).interpret(
+            lines: lines, deterministicTotalMinor: 21_790, deterministicEvidenceLine: nil,
+            deterministicIsHighConfidence: false, deterministicKeyword: "应付"
+        )
+        XCTAssertEqual(result.totalMinor, 21_790, "越界数字应被拒绝，而不是崩")
+    }
 }
 
 /// 测试用的小计数器（Swift 6 下的安全可变状态）。

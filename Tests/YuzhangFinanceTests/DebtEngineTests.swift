@@ -122,4 +122,39 @@ extension DebtEngineTests {
     func testNonDebtQuestionReturnsNil() {
         XCTAssertNil(AskEngine.debtAnswer(question: "这个月花了多少"))
     }
+
+    // MARK: 畸形参数不能崩（参数来自模型/注入）
+
+    /// `annualRatePercent >= 0` 对 `+inf` 成立 → 旧实现会推出 NaN，然后 `Int64(NaN)` **trap**。
+    /// 实测崩溃：`Fatal error: Double value cannot be converted to Int64 because it is either
+    /// infinite or NaN`。这些参数可以由模型输出（甚至小票文本注入）带到，所以必须被拒绝。
+    func testAmortizeRejectsNonFiniteRate() {
+        for rate in [Double.infinity, -Double.infinity, Double.nan] {
+            XCTAssertNil(DebtEngine.amortize(principalMinor: 100_000_000, annualRatePercent: rate, months: 360),
+                         "利率 \(rate) 必须被拒绝，而不是算出 NaN 再崩")
+        }
+    }
+
+    /// 天文数字利率同样要拒（会推出 inf 金额）。
+    func testAmortizeRejectsAbsurdRate() {
+        XCTAssertNil(DebtEngine.amortize(principalMinor: 100_000_000, annualRatePercent: 1e12, months: 360))
+        XCTAssertNotNil(DebtEngine.amortize(principalMinor: 100_000_000, annualRatePercent: 4.1, months: 360),
+                        "正常利率不能被误伤")
+    }
+
+    /// 期限上限：挡住 `months = 1_000_000_000` 让逐期循环卡死。
+    func testAmortizeRejectsAbsurdTerm() {
+        XCTAssertNil(DebtEngine.amortize(principalMinor: 100_000_000, annualRatePercent: 4.1, months: 1_000_000_000))
+        XCTAssertNotNil(DebtEngine.amortize(principalMinor: 100_000_000, annualRatePercent: 4.1,
+                                            months: DebtEngine.maxMonths), "上限本身应当允许")
+        XCTAssertNil(DebtEngine.amortize(principalMinor: 100_000_000, annualRatePercent: 4.1,
+                                         months: DebtEngine.maxMonths + 1))
+    }
+
+    /// 零利率是合法的（本金 ÷ 期数），别被 isFinite 校验误伤。
+    func testZeroRateStillWorks() throws {
+        let plan = try XCTUnwrap(DebtEngine.amortize(principalMinor: 120_000, annualRatePercent: 0, months: 12))
+        XCTAssertEqual(plan.monthlyPaymentMinor, 10_000)
+        XCTAssertEqual(plan.totalInterestMinor, 0)
+    }
 }

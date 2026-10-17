@@ -157,6 +157,12 @@ public enum Capability: String, Codable, Sendable, CaseIterable {
     case budgetChange     // 预算调整
     case transaction      // 记账确认
     case transfer         // 转账
+    /// **让学习改变自己的行为**（改路由、改提示、收窄已学映射）。
+    ///
+    /// 为什么单列一项：用户可能愿意让它**自动分类**，但不愿它自己去改路由。
+    /// 默认给 `suggest`（只建议、不自动改）——自进化最该保守的地方就在这里：
+    /// 分类错了改一下就好，而"系统自己改了行为"错了会一路错下去。
+    case learning
 }
 
 public enum AutonomyLevel: String, Codable, Sendable, Comparable {
@@ -176,6 +182,8 @@ public struct AutonomyPolicy: Codable, Sendable {
         .categorization: .auto, .reminder: .auto, .insight: .auto,
         .goalSuggestion: .suggest, .budgetChange: .confirm,
         .transaction: .confirm, .transfer: .confirm,
+        // 冻结默认：只建议、不自动改行为。用户明确采纳才生效（见 SelfEvolutionScreen）。
+        .learning: .suggest,
     ]
     /// 升级条件：最近 N 次观察接受率 ≥ acceptThreshold。
     public var windowSize: Int = 20

@@ -57,6 +57,8 @@ public final class OpenAICompatibleProvider: LLMGateway, @unchecked Sendable {
         struct Choice: Decodable {
             struct Message: Decodable {
                 let content: String?
+                /// OpenAI 兼容协议里的显式拒绝字段（部分服务用它而不是 content）。
+                let refusal: String?
             }
             let message: Message?
         }
@@ -93,10 +95,26 @@ public final class OpenAICompatibleProvider: LLMGateway, @unchecked Sendable {
 
     // MARK: - 可测的解析步骤（generate 的纯函数部分）
 
+    /// 从 OpenAI 兼容响应里取出正文。
+    ///
+    /// **畸形/空响应不是"模型拒绝"**：此前一律抛 `.refusal`，而
+    /// `AgentRuntime.isTransient` 把 `.refusal` 判为**不可重试**——
+    /// 于是一次截断、一次空 content（推理模型 token 被思考吃光就是这种）
+    /// 就被记成"模型拒绝了"，连一次重试都拿不到。
+    /// 这里按语义区分：
+    ///   · 信封解析失败 / content 为空 → `.malformedResponse`（随机传输/截断问题，值得重试一次）
+    ///   · 明确的拒绝文案（`refusal` 字段）→ `.refusal`（重试也不会有用）
     static func contentString(from data: Data) throws -> String {
-        let chat = try? JSONDecoder().decode(ChatResponse.self, from: data)
-        guard let content = chat?.choices?.first?.message?.content, !content.isEmpty else {
+        let decoded = try? JSONDecoder().decode(ChatResponse.self, from: data)
+        guard let chat = decoded else {
+            throw LLMGatewayError.malformedResponse("响应不是合法的 OpenAI 兼容信封")
+        }
+        // 有些服务把拒绝放在 message.refusal 里（而不是 content）
+        if let refusal = chat.choices?.first?.message?.refusal, !refusal.isEmpty {
             throw LLMGatewayError.refusal
+        }
+        guard let content = chat.choices?.first?.message?.content, !content.isEmpty else {
+            throw LLMGatewayError.malformedResponse("content 为空（可能是被 max_tokens 截断或服务端异常）")
         }
         return content
     }

@@ -32,6 +32,13 @@ Goals/Planning/Work Queue/Brief 全部是 Home/Ask 的内部能力。用户只�
 
 ## 4. 确认卡片（Phase 2 核心交互）
 
+> **2026-10-13 更正**：本节原先描述一张独立的"确认卡片"组件（`ConfirmationCardView`）。
+> 它从未被实例化，而 App 实际的确认交互是 `AppModel.pendingDrafts` 队列——
+> 覆盖了这里要求的全部能力**并且更多**：逐笔卡片可点开编辑（金额/分类/账户）、
+> 逐笔左滑丢弃、批量「全部确认」、保留识别原文可展开自查。
+> 那张死卡片已删除，并由源码卫生检查禁止复活（`SourceHygieneTests.testConfirmationCardIsNotResurrected`）。
+> **以下交互语义仍然有效，只是载体是草稿队列而不是那张卡片。**
+
 右滑确认 / 左滑删除 / 点击展开编辑（默认聚焦金额）；多笔堆叠可批量确认；「已记住」标注命中商户映射时显示。Siri：「用语账记一笔咖啡 35」→ 直接 Draft→通知确认；锁屏小组件直达语音输入（本计划裁决：Phase 2 回归，见 docs/00 §6）。
 
 ## 5. Me 页（Trust 的用户面）

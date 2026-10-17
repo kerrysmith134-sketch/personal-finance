@@ -1,4 +1,5 @@
 import Foundation
+import YuzhangShared
 import YuzhangDomain
 
 // 小票理解：确定性抽取的第 4 层，也是唯一允许引入 LLM 的一层。
@@ -94,10 +95,34 @@ public enum ReceiptNumberFirewall {
         return nil
     }
 
-    /// 只有"票面上确实写着这个数"才放行。
-    public static func admits(totalMinor: Int64, inLines lines: [String]) -> Bool {
-        locate(totalMinor: totalMinor, inLines: lines) != nil
+    /// 自由文本（模型的 `reason` 之类）是否引用了一个**票面上不存在的数字**。
+    ///
+    /// 为什么需要它：金额字段有防火墙，但模型的**解释文字**此前是原样拼进备注、
+    /// 直接显示给用户的。幻觉在自由文字里一样是幻觉——"票面显示合计 300 元"
+    /// 这种句子里的 300 若票面没有，就是凭空造钱。
+    /// 判据与金额防火墙同源：出现的每个数字都必须能在票面逐字找到。
+    public static func freeTextCitesUnstatedNumber(_ text: String, inLines lines: [String]) -> Bool {
+        let cleaned = text.replacingOccurrences(of: ",", with: "")
+        for match in numberRegex.matches(in: cleaned, range: NSRange(cleaned.startIndex..., in: cleaned)) {
+            guard let range = Range(match.range, in: cleaned) else { continue }
+            let token = String(cleaned[range])
+            guard let value = Double(token), value > 0 else { continue }   // 0 与负号不是金额主张
+            // **这里曾经直接 `Int64((value * 100).rounded())`**：`numberRegex` 不限位数，
+            // 于是模型自由文本里出现 25 位数字（提示注入可以要求它输出）→ `Int64` trap → 崩溃。
+            // 本项目已在 4 处修过同一个坑，此处是漏修的一处——现在统一走 `YuanConversion`。
+            // 注意 `||` 的短路：只有"数字不在票面"（正是注入/幻觉场景）才会走到这一步。
+            guard let minor = YuanConversion.minorUnits(fromYuan: value) else { continue }
+            let stated = lines.contains { containsStandalone(token, in: $0) }
+                || literalForms(minorUnits: minor)
+                    .contains { form in lines.contains { containsStandalone(form, in: $0) } }
+            if !stated { return true }
+        }
+        return false
     }
+
+    /// 贪心匹配完整数字（含任意位小数）：宁可把 "300.123" 整个吃掉判为不存在，
+    /// 也不能截成 "300.12" 而以假乱真。
+    static let numberRegex = SafeRegex.makeOrNeverMatch("\\d+(?:\\.\\d+)?")
 
     /// 出现位置的前后都不能紧邻数字或其他小数点，避免 "217.9" 命中 "217.90" 之外的
     /// 更长数字串（例如订单号里的片段）。
@@ -202,7 +227,7 @@ public struct ReceiptInterpreter: Sendable {
                 schemaVersion: "receipt-understand-1",
                 systemPrompt: Self.systemPrompt,
                 userContent: Self.userContent(lines: lines),
-                model: ModelDescriptor(provider: "gateway", model: "router", version: nil),
+                model: ModelDescriptor(provider: openAICompatibleProviderName, model: "router", version: nil),
                 maxTokens: LLMDefaults.receiptUnderstandingMaxTokens
             ))
             return Self.merge(understanding, lines: lines, base: base)
@@ -223,14 +248,21 @@ public struct ReceiptInterpreter: Sendable {
         var source = base.source
         var note = base.note
 
-        if let yuan = understanding.total {
-            let minor = Int64((yuan * 100).rounded())
+        // 模型给的理由里若出现票面上没有的数字，整条理由丢弃（备注里只留确定性文案）。
+        // 金额已经有防火墙，自由文字此前没有——那是最容易被忽略的一条缝。
+        let reasonIsGrounded = understanding.reason.map {
+            !ReceiptNumberFirewall.freeTextCitesUnstatedNumber($0, inLines: lines)
+        } ?? false
+
+        if let yuan = understanding.total,
+           let minor = YuanConversion.minorUnits(fromYuan: yuan) {
             if let line = ReceiptNumberFirewall.locate(totalMinor: minor, inLines: lines) {
                 if minor != base.totalMinor {
                     total = minor
                     evidence = line
                     source = .llm
-                    note = "AI 判读为实付金额 \(yuan) 元（票面依据：\(line)）" + (understanding.reason.map { "；理由：\($0)" } ?? "")
+                    note = "AI 判读为实付金额 \(yuan) 元（票面依据：\(line)）"
+                        + (reasonIsGrounded ? (understanding.reason.map { "；理由：\($0)" } ?? "") : "")
                 } else if source == .deterministic {
                     note = base.note
                 }
@@ -244,10 +276,12 @@ public struct ReceiptInterpreter: Sendable {
         let items: [ReceiptLineItem] = (understanding.items ?? []).compactMap { item in
             let name = item.name.trimmingCharacters(in: .whitespacesAndNewlines)
             guard name.count >= 1 else { return nil }
-            guard let yuan = item.amount else {
+            guard let yuan = item.amount, yuan.isFinite, abs(yuan) <= 1e12 else {
                 return ReceiptLineItem(name: name, amountMinor: nil, sourceLine: nil)
             }
-            let minor = Int64((yuan * 100).rounded())
+            guard let minor = YuanConversion.minorUnits(fromYuan: yuan) else {
+                return ReceiptLineItem(name: name, amountMinor: nil, sourceLine: nil)
+            }
             guard let line = ReceiptNumberFirewall.locate(totalMinor: minor, inLines: lines) else {
                 return ReceiptLineItem(name: name, amountMinor: nil, sourceLine: nil)
             }

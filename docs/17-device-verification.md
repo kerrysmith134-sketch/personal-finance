@@ -4,14 +4,24 @@
 > 在这一轮一次性验完，并留下可回传的证据。
 > 装机命令：`./scripts/run-device.sh`（Release 性能用 `YZ_RELEASE=1 ./scripts/run-device.sh`）
 
-## 前置条件（缺一项脚本会明确报出）
+## 前置条件
 
-1. iPhone 开启**开发者模式**：设置 → 隐私与安全性 → 开发者模式 → 打开 → 重启手机
-   （实测本机当前缺的就是这一项：Xcode 报 `Developer Mode disabled`）
-2. 数据线连接并在手机上点**信任此电脑**（实测当前 `pairingState: unpaired`）
-3. Xcode 登录 Apple ID：Xcode → Settings → Accounts（免费 **Personal Team** 即可；
-   本机当前无任何开发证书，说明还没登录）
-   - Personal Team 限制：签名 **7 天过期**（到期重跑脚本）、同时最多 3 个 App
+> **2026-10-13 实测更新：三项全部已就绪，不再是阻塞。**
+> 本节此前记录的是"三项全缺"的状态，已过期。
+
+| 条件 | 实测状态（2026-10-13） |
+| --- | --- |
+| 开发者模式 | ✅ **Enabled**（`devicectl device info details` → `Developer Mode Status: Enabled (1)`） |
+| 配对 | ✅ **paired + booted**（设备：iPhone 15 Pro / UDID `00008130-000C59023E08001C`） |
+| 签名身份 | ✅ 有效证书 `Apple Development: kerry.chu@icloud.com`，团队 `XC9LAN9MW9` |
+| 账号类型 | ✅ **付费 Apple Developer Program**（证书 `O=Kerry Chu, OU=XC9LAN9MW9`；非 Personal Team）→ TestFlight 可用 |
+
+装机命令：`./scripts/run-device.sh`（Release 性能用 `YZ_RELEASE=1 ./scripts/run-device.sh`）
+
+**已知的偶发问题（脚本已自动重试）**：`devicectl device install app` 会偶发
+`IXRemoteErrorDomain error 6 (Connection interrupted)`，原样重试即成功。
+脚本现在会自动重试一次；若两次都失败，按提示检查：**iPhone 是否锁屏**（最常见）、
+数据线接触、设备信任状态。
 
 ## A. 冷启动与性能（模拟器数字不可信）
 
@@ -66,6 +76,12 @@
 
 ## H. 已知在真机上会不同的地方
 
-- **小组件/App Groups**：免费账号不支持，已从工程中移除 entitlement（不是 bug）
-- **TestFlight**：需付费开发者账号（$99/年）
-- **iCloud 同步**：同上；当前用「我的 → 数据与换机 → JSON 备份」迁移设备
+> **2026-10-13 更新**：账号是**付费** Apple Developer Program，下面三条里
+> "免费账号的限制"已不成立——**小组件、iCloud 同步、TestFlight 现在都可以做**。
+
+- **小组件 / App Groups**：entitlement 已从 `App/project.yml` 注释掉（历史原因：当初判断是免费账号）。
+  付费账号下可以启用：取消注释 + 后台创建 `group.app.yuzhang.shared` + 建 Widget Extension。
+  快照层（`WidgetSnapshotStore`）已就绪且被测试覆盖。见 [docs/16](16-widget-plan.md)。
+- **iCloud 同步**：同理可以做了；当前过渡方案仍是「我的 → 数据与换机 → JSON 备份/恢复」。
+- **TestFlight**：可用。一键脚本 `YZ_TEAM_ID=XC9LAN9MW9 ./scripts/release-testflight.sh`
+  （见 [docs/11](11-testflight.md)）。前置：App Store Connect 里需存在 bundle id `com.yuzhang.app`。

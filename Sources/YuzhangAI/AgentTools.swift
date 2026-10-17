@@ -1,4 +1,5 @@
 import Foundation
+import YuzhangShared
 import YuzhangDomain
 import YuzhangFinance
 
@@ -53,6 +54,19 @@ public struct AgentSnapshot: Sendable {
 }
 
 public enum AgentTools {
+    /// 模型给的「元」→ 分，**带边界**。
+    ///
+    /// 为什么必须有：`args` 完全来自模型输出（可被提示注入操纵）。
+    /// `Int64((1e30 * 100).rounded())` 在 Swift 里是 **trap 而不是抛错**，
+    /// 一次注入或一次幻觉就能让 App 闪退。这里把"不合法"变成返回 nil，
+    /// 由调用方走已有的 `{"error":...}` 路径——失败要能被拒绝，不能崩。
+    /// 上限 1e12 元（≈1 万亿元）：远超任何个人财务场景，又离 Int64 溢出很远。
+    static func minorUnits(fromYuan text: String) -> Int64? {
+        // 口径统一到 `YuanConversion`（这里原本自己写了一遍保护——
+        // "每处各写一遍"正是这个坑反复复发的原因）。
+        YuanConversion.minorUnits(fromYuanText: text)
+    }
+
     /// 组装注册表（顺序即给模型看的菜单顺序；每个都只读）。
     public static func registry(for snapshot: AgentSnapshot) -> [AgentTool] {
         let calendar = {
@@ -109,13 +123,16 @@ public enum AgentTools {
                 let previous = DateInterval(
                     start: interval.start.addingTimeInterval(-interval.duration), end: interval.start
                 )
+                // 条数刻意收窄（8→6、5→3）：这些 JSON 会整段进 LLM 上下文，
+                // 而端侧模型在 OS 26 / M1-M2 上只有 4,096 token。用户问"钱花哪了"
+                // 只需要主要去向，不需要第 7、第 8 名——用窗口换答案的稳定性。
                 let trends = LedgerAnalytics.categoryTrends(
                     transactions: snapshot.transactions, categories: snapshot.categories,
-                    current: interval, previous: previous, currency: .cny
+                    current: interval, previous: previous, currency: .cny, limit: 6
                 )
                 let top = LedgerAnalytics.topMerchants(
                     transactions: snapshot.transactions, merchantNames: snapshot.merchantNames,
-                    period: interval, currency: .cny
+                    period: interval, currency: .cny, limit: 3
                 )
                 let trendJSON = trends.map { trend in
                     let change = trend.changePercent.map { String(format: "%.0f", $0) } ?? "null"
@@ -203,7 +220,7 @@ public enum AgentTools {
                         + "\"spent_minor\":\(status.spentMinor),\"remaining_minor\":\(status.remainingMinor),"
                         + "\"pace\":\"\(status.pace.rawValue)\"}"
                 }.joined(separator: ",")
-                return "{\"budgets\":[\\(json)]}"
+                return "{\"budgets\":[\(json)]}"
             },
 
             AgentTool(
@@ -216,17 +233,20 @@ public enum AgentTools {
             ) { args in
                 guard let principalYuan = Double(args["principal_yuan"] ?? ""),
                       let rate = Double(args["annual_rate_percent"] ?? ""),
-                      let months = Int(args["months"] ?? "") else {
+                      let months = Int(args["months"] ?? ""),
+                      let principalMinor = Self.minorUnits(fromYuan: args["principal_yuan"] ?? ""),
+                      principalYuan.isFinite else {
                     return "{\"error\":\"需要 principal_yuan / annual_rate_percent / months\"}"
                 }
-                let principalMinor = Int64((principalYuan * 100).rounded())
                 guard let plan = DebtEngine.amortize(
                     principalMinor: principalMinor, annualRatePercent: rate, months: months
                 ) else {
                     return "{\"error\":\"参数不合法\"}"
                 }
-                if let prepayYuanText = args["prepay_yuan"], let prepayYuan = Double(prepayYuanText) {
-                    let prepayMinor = Int64((prepayYuan * 100).rounded())
+                if let prepayYuanText = args["prepay_yuan"] {
+                    guard let prepayMinor = Self.minorUnits(fromYuan: prepayYuanText) else {
+                        return "{\"error\":\"提前还款参数不合法\"}"
+                    }
                     guard let outcome = DebtEngine.prepayment(
                         principalMinor: principalMinor, annualRatePercent: rate,
                         months: months, prepayMinor: prepayMinor, atMonth: min(12, max(1, months - 1))
@@ -253,11 +273,11 @@ public enum AgentTools {
                 description: "What-if 推演：每月支出变化 amount_yuan 元，30 天后的现金与结余变化（只推演，不改账本）",
                 arguments: ["amount_yuan（正=多花，负=少花）"]
             ) { args in
-                guard let yuan = Double(args["amount_yuan"] ?? ""), yuan != 0 else {
+                guard let deltaMinor = Self.minorUnits(fromYuan: args["amount_yuan"] ?? ""), deltaMinor != 0 else {
                     return "{\"error\":\"需要 amount_yuan 参数\"}"
                 }
                 let question = ScenarioQuestion(
-                    monthlyExpenseDeltaMinor: Int64((yuan * 100).rounded()),
+                    monthlyExpenseDeltaMinor: deltaMinor,
                     horizonDays: 30
                 )
                 let result = ScenarioEngine.simulate(

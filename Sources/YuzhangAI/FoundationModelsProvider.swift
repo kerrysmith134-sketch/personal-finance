@@ -16,6 +16,18 @@ public final class FoundationModelsProvider: LLMGateway, @unchecked Sendable {
         self.availabilityProbe = availabilityProbe ?? { Self.systemModelAvailable() }
     }
 
+    /// 端侧模型的上下文窗口（token）。**设备相关**：OS 26 与 M1/M2 级机器是 4,096，
+    /// OS 27 + M3 以后 + 12GB 才 8,192。读不到就返回 nil，由 `AgentContextBudget`
+    /// 按最保守的窗口兜底——绝不用一个乐观的常数把窗口撑爆。
+    public static func contextTokens() -> Int? {
+        #if canImport(FoundationModels)
+        if #available(iOS 26, macOS 26, *) {
+            return SystemLanguageModel.default.contextSize
+        }
+        #endif
+        return nil
+    }
+
     #if canImport(FoundationModels)
     private static func systemModelAvailable() -> Bool {
         if #available(iOS 26, macOS 26, *) {

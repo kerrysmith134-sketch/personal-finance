@@ -28,14 +28,26 @@ public struct PrepaymentOutcome: Hashable, Sendable {
 }
 
 public enum DebtEngine {
+    /// 期限上限（月）= 100 年。远超任何真实贷款，但足以挡住
+    /// "模型给 months=1e9，逐期循环跑到天荒地老"这类输入（那不是崩溃，是卡死）。
+    public static let maxMonths = 1_200
+
     /// 等额本息摊销。利率按年化百分比传入（如 4.1 表示 4.1%）。
     /// 金额用 minor units（分）；内部用 Double 做数学，结果四舍五入回 minor。
+    ///
+    /// **为什么必须校验 `isFinite`**：`annualRatePercent >= 0` 对 `+inf` 是**成立**的，
+    /// 于是 `inf` 会一路推出 `factor = pow(inf, n) = inf`、`payment = inf/inf = NaN`，
+    /// 最后 `Int64(NaN.rounded())` 在 Swift 里是 **trap 而不是抛错**（本轮已复现：
+    /// `Fatal error: Double value cannot be converted to Int64 because it is either infinite or NaN`）。
+    /// 参数来自模型输出（可被提示注入操纵），所以这里必须把"不合法"变成返回 nil。
     public static func amortize(
         principalMinor: Int64,
         annualRatePercent: Double,
         months: Int
     ) -> AmortizationPlan? {
-        guard principalMinor > 0, months > 0, annualRatePercent >= 0 else { return nil }
+        guard principalMinor > 0, months > 0, months <= maxMonths,
+              annualRatePercent.isFinite, annualRatePercent >= 0,
+              annualRatePercent <= 1_000 else { return nil }   // ≤1000%：挡住"利率打成天文数字"
         let principal = Double(principalMinor)
         let monthlyRate = annualRatePercent / 100.0 / 12.0
 
@@ -46,6 +58,7 @@ public enum DebtEngine {
             let factor = pow(1 + monthlyRate, Double(months))
             payment = principal * monthlyRate * factor / (factor - 1)
         }
+        guard payment.isFinite, payment > 0 else { return nil }
 
         // 逐期摊销求总利息（同时校验：最后一期归零）
         var balance = principal
@@ -55,6 +68,7 @@ public enum DebtEngine {
             totalInterest += interest
             balance = balance + interest - payment
         }
+        guard totalInterest.isFinite else { return nil }
         let paymentMinor = Int64(payment.rounded())
         let interestMinor = Int64(totalInterest.rounded())
         return AmortizationPlan(

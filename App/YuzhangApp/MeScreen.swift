@@ -26,7 +26,7 @@ enum AppVersion {
 /// 设置页的下一层。用 value-based 导航（而不是内联 destination）：
 /// ① 目标页只写一次；② QA 能直接推入任一层（`yuzhang.debugMeRoute`），否则藏在层级里的页面截不到。
 enum MeRoute: String, Hashable, CaseIterable {
-    case profile, categories, learned, firewall, autonomy, cloudAI, cloudOCR, airRuns, about
+    case profile, categories, learned, beneficiary, selfEvolution, firewall, autonomy, cloudAI, cloudOCR, airRuns, about
 
     /// QA/截图：`yuzhang.debugMeRoute = autonomy` 启动即推入该设置子页。
     static var debugInitial: MeRoute? {
@@ -61,6 +61,8 @@ struct MeScreen: View {
                 profileSection
                 categorySection
                 learnedSection
+                beneficiarySection
+                selfEvolutionSection
                 firewallSection
                 autonomySection
 
@@ -86,6 +88,8 @@ struct MeScreen: View {
                 case .profile: ProfileScreen()
                 case .categories: CategoryManagerScreen()
                 case .learned: LearnedMappingsScreen()
+                case .beneficiary: BeneficiaryScreen()
+                case .selfEvolution: SelfEvolutionScreen()
                 case .firewall: LearningFirewallScreen()
                 case .autonomy: AutonomySettingsScreen()
                 case .cloudAI: CloudAISettingsScreen()
@@ -307,6 +311,52 @@ struct MeScreen: View {
             Label("分类", systemImage: "tag")
         } footer: {
             Text("可新增、重命名、删除。删除后该分类的账目会归入「其他」，账本不丢数据。")
+        }
+    }
+
+    /// 「为谁花的」——身份标签报表的入口。
+    ///
+    /// 放在「语账如何理解我」前面：它是**回顾**（钱花给谁了），
+    /// 而 learned 是**机制**（AI 学到了什么）。回顾比机制更常被点。
+    private var beneficiarySection: some View {
+        Section {
+            NavigationLink(value: MeRoute.beneficiary) {
+                HStack {
+                    Self.itemRow("为谁花的", icon: "person.2", tint: .indigo)
+                    Spacer()
+                    Text(model.beneficiaryTags.isEmpty ? "还没用过" : "\(model.beneficiaryTags.count) 个标签")
+                        .foregroundStyle(.secondary)
+                }
+                .frame(minHeight: 44)
+            }
+        } header: {
+            Label("为谁花的", systemImage: "person.2")
+        } footer: {
+            Text("说「给儿子买书 68」就会自动记上归属。共享开销（超市、水电）不归属也没关系——"
+                 + "它们会算进「未归属」，不会被硬分给某个人。")
+        }
+    }
+
+    /// 「语账怎么学会的」——自学习/自进化的自述入口。
+    ///
+    /// 放在设置靠前的位置：用户把这个系统当"会自我改进的东西"，
+    /// 那它就必须能随时回答"你学到了什么、改了有没有用"。
+    private var selfEvolutionSection: some View {
+        Section {
+            NavigationLink(value: MeRoute.selfEvolution) {
+                HStack {
+                    Self.itemRow("语账怎么学会的", icon: "brain", tint: .purple)
+                    Spacer()
+                    Text(model.appliedInsightIDs.isEmpty ? "还在观察" : "已改 \(model.appliedInsightIDs.count) 处")
+                        .foregroundStyle(.secondary)
+                }
+                .frame(minHeight: 44)
+            }
+        } header: {
+            Label("自学习", systemImage: "brain")
+        } footer: {
+            Text("我把你的每次修改当作观察，从中找出规律，再改动自己的行为——"
+                 + "而且会**回头验证改动有没有用**。没效果或反而变差的，我会说出来并撤回。")
         }
     }
 
@@ -721,16 +771,10 @@ struct AutonomySettingsScreen: View {
         )
     }
 
+    /// 能力名**只此一处**（`Capability.displayName`）。这里保留一层薄转发是为了
+    /// 不改调用点；**不要**在这再写一份 switch——两份名字迟早会漂移。
     private func displayName(_ capability: Capability) -> String {
-        switch capability {
-        case .categorization: return "自动分类"
-        case .reminder: return "提醒"
-        case .insight: return "洞察"
-        case .goalSuggestion: return "目标建议"
-        case .budgetChange: return "预算调整"
-        case .transaction: return "记账确认"
-        case .transfer: return "转账"
-        }
+        capability.displayName
     }
 }
 
@@ -912,16 +956,26 @@ struct CloudAISettingsScreen: View {
     var body: some View {
         List {
             Section {
-                // 门控 3/3：云端 AI 要调用第三方模型（有真实成本）→ Pro
+                // 门控 3/3：AI 问答与解释属 Pro（深度功能；算力由 Apple/PCC 或用户自带 Key 承担）
                 if !model.allows(.cloudAI) {
                     ProLockedCard(feature: .cloudAI)
+                }
+                // **现在到底走哪条路**必须写在最上面：用户最想知道的是"我还需要自己申请 Key 吗"。
+                // 可用 PCC 时答案是"不需要"，这正是 Apple 免费云端模型带来的体验差别。
+                HStack {
+                    Text("当前使用")
+                    Spacer()
+                    Text(model.cloudAIRouteSummary)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.trailing)
                 }
                 Toggle("开启云端 AI", isOn: Binding(
                     get: { model.cloudAIEnabled },
                     set: { model.cloudAIEnabled = $0 }
                 ))
             } footer: {
-                Text("默认：本地规则 + 端侧 AI（免费/离线/私有）。云端仅在低置信度时补充。")
+                Text("默认：本地规则 + 端侧 AI（免费/离线/私有）。云端仅在低置信度时补充。"
+                     + "若系统提供 Apple 免费云端模型，则无需任何 API Key。")
             }
 
             if model.cloudAIEnabled {
@@ -960,6 +1014,24 @@ struct CloudAISettingsScreen: View {
                     ))
                     Button("保存并生效") { Task { await model.saveCloudSettings() } }
                         .frame(minHeight: 44)
+                    // **联通测试**：保存只写配置，不代表连得上。这里真的发一次最小请求，
+                    // 并把失败原因分辨清楚（401=Key 错 / 404=地址错 / 429=限流…）。
+                    Button {
+                        Task { await model.testCloudConnection() }
+                    } label: {
+                        HStack {
+                            if model.connectionTestInFlight { ProgressView().controlSize(.small) }
+                            Text(model.connectionTestInFlight ? "正在测试…" : "测试连接")
+                        }
+                        .frame(minHeight: 44)
+                    }
+                    .disabled(model.connectionTestInFlight
+                              || model.cloudAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    if let verdict = model.connectionTestVerdict {
+                        Label(verdict, systemImage: model.connectionTestPassed ? "checkmark.circle.fill" : "xmark.octagon.fill")
+                            .font(YZTypography.meta)
+                            .foregroundStyle(model.connectionTestPassed ? Color.green : Color.orange)
+                    }
                 } header: {
                     Text("接口")
                 } footer: {
@@ -973,6 +1045,16 @@ struct CloudAISettingsScreen: View {
                     Label(status.headline, systemImage: status.isDegraded ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
                         .font(YZTypography.meta)
                         .foregroundStyle(status.isDegraded ? Color.orange : Color.secondary)
+                    // 密钥的**存放位置**也要如实说：Keychain 写失败时，为了不让密钥"丢了"，
+                    // 旧值会保留在 UserDefaults（明文 plist）。这是有意的取舍，但不能悄悄发生——
+                    // 用户有权知道"我的 Key 现在不是加密存的"，并知道怎么纠正。
+                    if model.cloudKeyStoredInPlaintext {
+                        Label("这把 Key 目前存在**明文的偏好设置**里（系统钥匙串不可用，为避免丢失只能先留着）。"
+                              + "在钥匙串恢复后重新保存一次即可移入安全存储。",
+                              systemImage: "exclamationmark.shield.fill")
+                            .font(YZTypography.meta)
+                            .foregroundStyle(Color.orange)
+                    }
                 }
             }
         }

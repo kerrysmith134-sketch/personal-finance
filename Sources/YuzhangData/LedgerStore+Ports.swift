@@ -148,7 +148,7 @@ extension LedgerStore: BudgetSettingPort, MemoryWritingPort {
     }
 }
 
-extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory {
+extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory, BeneficiaryDirectory, LearningObserver {
     // MARK: - MerchantDirectory
 
     public func findMerchant(normalizedName: String) async throws -> MerchantRecord? {
@@ -220,6 +220,51 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory {
         }
         try db.run("UPDATE categories SET name = ? WHERE id = ?",
                    [.text(newName), .text(id.rawValue.uuidString)])
+    }
+
+    // MARK: - 关键词级学习（用户纠正 → 跨商户泛化）
+
+    /// 全量读取学到的「词 → 分类」，按**关键词长度降序**（长的更具体，解析器同轮取最长）。
+    ///
+    /// 为什么全量读而不是按输入查库：词的数量级是几十~几百，冷启动一次读进内存即可；
+    /// 而解析器需要"在候选里取最长命中"，逐条查库既慢又拿不到全局比较。
+    public func fetchLearnedClassKeywords() async throws -> [(category: String, keyword: String)] {
+        let rows = try db.rows("""
+            SELECT k.keyword, c.name AS category_name
+            FROM learned_category_keywords k
+            JOIN categories c ON c.id = k.category_id
+            ORDER BY LENGTH(k.keyword) DESC
+            """)
+        return rows.compactMap { row in
+            guard let keyword = row["keyword"]?.text, let name = row["category_name"]?.text else { return nil }
+            return (category: name, keyword: keyword)
+        }
+    }
+
+    public func memorizeClass(
+        keyword: String, categoryName: String, sourceMerchant: String?
+    ) async throws {
+        let normalized = MerchantNormalizer.normalize(keyword)
+        guard !normalized.isEmpty else { return }
+        // 分类不存在就建（与 ensureCategory 同口径：用户选了一个还没有的分类名）
+        let category = try await ensureCategory(named: categoryName)
+        try db.run("""
+            INSERT INTO learned_category_keywords (keyword, category_id, source_merchant, learned_at, hit_count)
+            VALUES (?,?,?,?,0)
+            ON CONFLICT(keyword) DO UPDATE SET
+                category_id = excluded.category_id,
+                source_merchant = excluded.source_merchant,
+                learned_at = excluded.learned_at
+            """, [
+                .text(normalized), .text(category.id.rawValue.uuidString),
+                sourceMerchant.map { .text($0) } ?? .null,
+                .text(ISO8601DateFormatter().string(from: Date())),
+            ])
+    }
+
+    public func deleteLearnedClassKeyword(keyword: String) async throws {
+        try db.run("DELETE FROM learned_category_keywords WHERE keyword = ?",
+                   [.text(MerchantNormalizer.normalize(keyword))])
     }
 
     /// 删除分类的清理报告（界面据此如实告诉用户"顺带清掉了它的预算"）。
@@ -306,6 +351,505 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory {
             try? db.execute("ROLLBACK")
             throw error
         }
+    }
+
+    /// 改写一笔交易的**报销状态**（`.pending` → `.received` / `.writtenOff`）。
+    ///
+    /// 刻意**不**改金额、不产生事件：报销状态是这笔支出的属性，不是新的事实。
+    public func setReimbursement(transactionID: TransactionID, status: ReimbursementStatus) async throws {
+        try db.execute("BEGIN IMMEDIATE")
+        do {
+            try db.run(
+                "UPDATE transactions SET reimbursement = ?, updated_at = ? WHERE id = ?",
+                [
+                    .text(status.rawValue),
+                    .text(ISO8601.string(from: Date())),
+                    .text(transactionID.rawValue.uuidString),
+                ]
+            )
+            try db.execute("COMMIT")
+        } catch {
+            try? db.execute("ROLLBACK")
+            throw error
+        }
+    }
+
+    /// **报销冲抵一条龙**：找出这笔报销最可能冲抵的待报销支出 → 把它标成已报销 → 记下关系链。
+    ///
+    /// 为什么合成一个入口：这三步是**一个语义动作**（"这笔钱回来了，是还我那笔垫款"）。
+    /// 拆成三个端口方法会让调用方各自实现一遍匹配逻辑——那正是"同一件事多份实现"的老毛病。
+    /// 匹配放在存储层是因为这里本来就要读全部交易，不必再多开一条端口。
+    ///
+    /// 返回被冲抵那笔的 ID；没有可冲抵的支出时返回 nil（那就只是一笔普通退款，不硬连）。
+    @discardableResult
+    public func linkReimbursement(
+        refundTransactionID: TransactionID,
+        amountMinor: Int64,
+        currency: CurrencyCode,
+        subjectKeywords: [String],
+        reason: String?
+    ) async throws -> TransactionID? {
+        let all = try await fetchTransactions()
+        guard let target = ReimbursementMatcher.bestMatch(
+            forReimbursementMinor: amountMinor, keywords: subjectKeywords, candidates: all
+        ) else { return nil }
+
+        try db.execute("BEGIN IMMEDIATE")
+        do {
+            try db.run(
+                "UPDATE transactions SET reimbursement = ?, updated_at = ? WHERE id = ?",
+                [.text(ReimbursementStatus.received.rawValue), .text(ISO8601.string(from: Date())),
+                 .text(target.id.rawValue.uuidString)]
+            )
+            let relation = TransactionRelation(
+                fromTransactionID: refundTransactionID,
+                toTransactionID: target.id,
+                type: .reimbursementLink,
+                reason: reason,
+                createdAt: Date()
+            )
+            try db.run(
+                "INSERT INTO transaction_relations (id,from_transaction_id,to_transaction_id,relation_type,reason,created_at) VALUES (?,?,?,?,?,?)",
+                [
+                    .text(relation.id.uuidString),
+                    .text(refundTransactionID.rawValue.uuidString),
+                    .text(target.id.rawValue.uuidString),
+                    .text(TransactionRelationType.reimbursementLink.rawValue),
+                    reason.map { .text($0) } ?? .null,
+                    .text(ISO8601.string(from: relation.createdAt)),
+                ]
+            )
+            try db.execute("COMMIT")
+        } catch {
+            try? db.execute("ROLLBACK")
+            throw error
+        }
+        return target.id
+    }
+
+    /// 存一笔交易的**分类拆分**（购物小票：一笔支付 × 多个分类）。
+    ///
+    /// **强制合计约束**（这是本方法存在的全部意义）：splits 合计必须等于交易金额（容差 1 分），
+    /// 否则抛 `LedgerError.splitTotalMismatch` 并且**不写**。
+    ///
+    /// 为什么宁可不写：明细合计与交易金额不等，分类报表与账本总额就成了两套对不上的数字。
+    /// 用户终会发现对不上，然后不再信任何一边——那比"没拆分"严重得多。
+    /// 调用方应把这种失败当成"退回单一分类"，而不是把错误抛给用户。
+    public func saveCategorySplits(
+        transactionID: TransactionID, splits: [CategorySplit]
+    ) async throws {
+        guard !splits.isEmpty else {
+            // 空拆分 = 清空（例如用户改成单一分类）
+            try db.run("DELETE FROM transaction_category_splits WHERE transaction_id = ?",
+                       [.text(transactionID.rawValue.uuidString)])
+            return
+        }
+        guard let transaction = try await fetchTransaction(transactionID) else {
+            throw LedgerError.unknownTransaction(transactionID.rawValue)
+        }
+        // 尾差先吸收到最大的一份，再看是否满足硬规则
+        let balanced = CategorySplitRule.balancingResidual(
+            splits: splits, transactionTotalMinor: transaction.amount.minorUnits
+        )
+        guard CategorySplitRule.isConsistent(
+            splits: balanced, transactionTotalMinor: transaction.amount.minorUnits
+        ) else {
+            let sum = balanced.reduce(0) { $0 + $1.amountMinor }
+            throw LedgerError.splitTotalMismatch(expected: transaction.amount.minorUnits, actual: sum)
+        }
+
+        try db.execute("BEGIN IMMEDIATE")
+        do {
+            try db.run("DELETE FROM transaction_category_splits WHERE transaction_id = ?",
+                       [.text(transactionID.rawValue.uuidString)])
+            for split in balanced {
+                try db.run(
+                    """
+                    INSERT INTO transaction_category_splits
+                      (transaction_id, category_id, amount_minor, item_names, created_at)
+                    VALUES (?,?,?,?,?)
+                    """,
+                    [
+                        .text(transactionID.rawValue.uuidString),
+                        .text(split.categoryID.rawValue.uuidString),
+                        .int(split.amountMinor),
+                        split.itemNames.isEmpty ? .null : .text(split.itemNames.joined(separator: "|")),
+                        .text(ISO8601.string(from: Date())),
+                    ]
+                )
+            }
+            try db.execute("COMMIT")
+        } catch {
+            try? db.execute("ROLLBACK")
+            throw error
+        }
+    }
+
+    /// 读一笔交易的分类拆分（空 = 没拆，走 `category_id`）。
+    public func fetchCategorySplits(transactionID: TransactionID) async throws -> [CategorySplit] {
+        try db.rows(
+            """
+            SELECT category_id, amount_minor, item_names FROM transaction_category_splits
+            WHERE transaction_id = ? ORDER BY amount_minor DESC
+            """,
+            [.text(transactionID.rawValue.uuidString)]
+        ).compactMap { row in
+            guard let raw = row["category_id"]?.text, let uuid = UUID(uuidString: raw) else { return nil }
+            return CategorySplit(
+                categoryID: CategoryID(uuid),
+                amountMinor: row["amount_minor"]?.int ?? 0,
+                itemNames: (row["item_names"]?.text ?? "").split(separator: "|").map(String.init)
+            )
+        }
+    }
+
+    // MARK: 学习观察（自学习/自进化的进料口）
+
+    /// 记一条学习观察。
+    ///
+    /// **失败绝不能影响记账**：观察是旁路。所以调用方一律 `try?`，
+    /// 而这里只负责"尽力写进去"。丢一条观察最多是学得慢一点，不会让任何账目出错。
+    public func recordLearningEvent(_ event: LearningEvent) async throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let changesJSON = String(data: (try? encoder.encode(event.changes)) ?? Data("[]".utf8), encoding: .utf8) ?? "[]"
+        let (kind, value) = Self.subjectColumns(event.subject)
+        try db.run(
+            """
+            INSERT OR REPLACE INTO learning_events
+              (id, occurred_at, subject_kind, subject_value, changes_json, provenance, modality)
+            VALUES (?,?,?,?,?,?,?)
+            """,
+            [
+                .text(event.id.uuidString),
+                .text(ISO8601.string(from: event.occurredAt)),
+                .text(kind),
+                value.map { .text($0) } ?? .null,
+                .text(changesJSON),
+                .text(event.provenance.rawValue),
+                .text(event.modality.rawValue),
+            ]
+        )
+    }
+
+    private static func subjectColumns(_ subject: LearningEvent.Subject) -> (String, String?) {
+        switch subject {
+        case .transaction(let id): return ("transaction", id.uuidString)
+        case .merchant(let name): return ("merchant", name)
+        case .category(let name): return ("category", name)
+        case .utterance: return ("utterance", nil)
+        }
+    }
+
+    public func fetchLearningEvents(since: Date?, limit: Int = 5_000) async throws -> [LearningEvent] {
+        let rows: [[String: SQLiteValue]]
+        if let since {
+            rows = try db.rows(
+                """
+                SELECT * FROM learning_events WHERE occurred_at >= ? ORDER BY occurred_at DESC LIMIT ?
+                """,
+                [.text(ISO8601.string(from: since)), .int(Int64(limit))]
+            )
+        } else {
+            rows = try db.rows(
+                "SELECT * FROM learning_events ORDER BY occurred_at DESC LIMIT ?", [.int(Int64(limit))]
+            )
+        }
+        let decoder = JSONDecoder()
+        return rows.compactMap { row in
+            guard let idText = row["id"]?.text, let id = UUID(uuidString: idText),
+                  let atText = row["occurred_at"]?.text, let at = ISO8601.date(from: atText),
+                  let kind = row["subject_kind"]?.text,
+                  let changesText = row["changes_json"]?.text,
+                  let provenance = row["provenance"]?.text.flatMap(LearningEvent.Provenance.init(rawValue:)),
+                  let modality = row["modality"]?.text.flatMap(LearningEvent.Modality.init(rawValue:))
+            else { return nil }
+            let subject: LearningEvent.Subject
+            switch kind {
+            case "transaction":
+                guard let value = row["subject_value"]?.text, let uuid = UUID(uuidString: value) else { return nil }
+                subject = .transaction(uuid)
+            case "merchant": subject = .merchant(row["subject_value"]?.text ?? "")
+            case "category": subject = .category(row["subject_value"]?.text ?? "")
+            default: subject = .utterance
+            }
+            let changes = (try? decoder.decode([FieldChange].self, from: Data(changesText.utf8))) ?? []
+            return LearningEvent(
+                id: id, occurredAt: at, subject: subject, changes: changes,
+                provenance: provenance, modality: modality
+            )
+        }
+    }
+
+    public func recordLearningApplication(_ application: LearningApplication) async throws {
+        try db.run(
+            """
+            INSERT OR REPLACE INTO learning_applications
+              (insight_id, applied_at, action_json, target, measured_field, measured_modality, reverted_at)
+            VALUES (?,?,?,?,?,?,?)
+            """,
+            [
+                .text(application.insightID),
+                .text(ISO8601.string(from: application.appliedAt)),
+                .text(application.actionJSON),
+                .real(application.target),
+                application.measuredField.map { .text($0) } ?? .null,
+                application.measuredModality.map { .text($0.rawValue) } ?? .null,
+                application.revertedAt.map { .text(ISO8601.string(from: $0)) } ?? .null,
+            ]
+        )
+    }
+
+    public func fetchLearningApplications() async throws -> [LearningApplication] {
+        try db.rows("SELECT * FROM learning_applications ORDER BY applied_at DESC").compactMap { row -> LearningApplication? in
+            guard let insightID = row["insight_id"]?.text,
+                  let atText = row["applied_at"]?.text, let at = ISO8601.date(from: atText),
+                  let actionJSON = row["action_json"]?.text else { return nil }
+            let reverted = row["reverted_at"]?.text.flatMap(ISO8601.date(from:))
+            return LearningApplication(
+                insightID: insightID, appliedAt: at, actionJSON: actionJSON,
+                target: row["target"]?.real ?? 0,
+                measuredField: row["measured_field"]?.text,
+                measuredModality: row["measured_modality"]?.text
+                    .flatMap(LearningEvent.Modality.init(rawValue:)),
+                revertedAt: reverted
+            )
+        }
+    }
+
+    /// 清空学习数据（观察 + 应用记录）。**不动账本任何一笔**——
+    /// "让系统忘掉学到的"与"删掉记账"是两件事，必须分开。
+    public func clearLearningData() async throws {
+        try db.execute("BEGIN IMMEDIATE")
+        do {
+            try db.execute("DELETE FROM learning_events")
+            try db.execute("DELETE FROM learning_applications")
+            try db.execute("COMMIT")
+        } catch {
+            try? db.execute("ROLLBACK")
+            throw error
+        }
+    }
+
+    public func markLearningApplicationReverted(insightID: String, at date: Date) async throws {
+        try db.run(
+            "UPDATE learning_applications SET reverted_at = ? WHERE insight_id = ?",
+            [.text(ISO8601.string(from: date)), .text(insightID)]
+        )
+    }
+
+    /// 身份标签：全量（按 sort_order）。
+    public func fetchBeneficiaryTags() async throws -> [BeneficiaryTag] {
+        try db.rows("SELECT id, name, sort_order FROM beneficiary_tags ORDER BY sort_order, name").compactMap { row in
+            guard let raw = row["id"]?.text, let id = BeneficiaryTagID(string: raw),
+                  let name = row["name"]?.text else { return nil }
+            return BeneficiaryTag(id: id, name: name, sortOrder: Int(row["sort_order"]?.int ?? 0))
+        }
+    }
+
+    /// 按名取，没有就建。同名靠 UNIQUE 约束兜底（并发下重复插入会失败，这里吞掉并重查）。
+    @discardableResult
+    public func ensureBeneficiaryTag(named: String) async throws -> BeneficiaryTag {
+        let trimmed = named.trimmingCharacters(in: .whitespacesAndNewlines)
+        // 空名必须在**入口**拒绝：它会在界面上显示成一个空白行，用户既看不懂也选不中。
+        guard !trimmed.isEmpty else { throw BeneficiaryTagError.emptyName }
+        if let existing = try await fetchBeneficiaryTags().first(where: { $0.name == trimmed }) {
+            return existing
+        }
+        let nextOrder = Int64((try? await fetchBeneficiaryTags().count) ?? 0)
+        let tag = BeneficiaryTag(name: trimmed, sortOrder: Int(nextOrder))
+        do {
+            try db.run(
+                "INSERT INTO beneficiary_tags (id, name, sort_order) VALUES (?,?,?)",
+                [.text(tag.id.rawValue.uuidString), .text(trimmed), .int(nextOrder)]
+            )
+        } catch {
+            // 并发下另一个路径刚建过 → 重查即可，不算失败
+            if let existing = try await fetchBeneficiaryTags().first(where: { $0.name == trimmed }) {
+                return existing
+            }
+            throw error
+        }
+        return tag
+    }
+
+    /// 改名（同一个 ID，引用不变）。
+    ///
+    /// 拒绝改成**已存在**的名字：否则报表里会出现两行同名标签，用户无法分辨。
+    /// 账目引用的是 ID，所以改名后历史账目自动跟着新名字——不需要回填。
+    public func renameBeneficiaryTag(id: BeneficiaryTagID, to newName: String) async throws {
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw BeneficiaryTagError.emptyName }
+        let all = try await fetchBeneficiaryTags()
+        guard all.contains(where: { $0.id == id }) else { throw BeneficiaryTagError.notFound }
+        if all.contains(where: { $0.id != id && $0.name == trimmed }) {
+            throw BeneficiaryTagError.nameTaken(trimmed)
+        }
+        try db.run(
+            "UPDATE beneficiary_tags SET name = ? WHERE id = ?",
+            [.text(trimmed), .text(id.rawValue.uuidString)]
+        )
+    }
+
+    /// 删除标签。**账目一笔都不能丢**——只是回到「未归属」。
+    ///
+    /// 这是"删标签"与"删账目"的分界线：标签只是归属，删它不该让任何支出消失。
+    /// 返回是否真的删到了（不存在时返回 false，而不是静默成功）。
+    @discardableResult
+    public func deleteBeneficiaryTag(id: BeneficiaryTagID) async throws -> Bool {
+        let before = try await fetchBeneficiaryTags().count
+        try db.execute("BEGIN IMMEDIATE")
+        do {
+            // 先把引用清掉：SQLite 的外键在这里是 REFERENCES 而非级联，
+            // 留着悬空 ID 会让报表把支出算进一个已经不存在的标签。
+            try db.run("UPDATE transactions SET beneficiary_tag_id = NULL WHERE beneficiary_tag_id = ?",
+                       [.text(id.rawValue.uuidString)])
+            try db.run("DELETE FROM beneficiary_tags WHERE id = ?", [.text(id.rawValue.uuidString)])
+            try db.execute("COMMIT")
+        } catch {
+            try? db.execute("ROLLBACK")
+            throw error
+        }
+        return before != (try? await fetchBeneficiaryTags().count)
+    }
+
+    /// 标签按**用量**排序（次数降序；没用过的排最后）。
+    ///
+    /// 为什么按用量：选择器里常用的排前面才顺手；而没用过的标签排在最后，
+    /// 也不会被删掉（用户可能刚建好准备用）。
+    public func beneficiaryTagsByUsage() async throws -> [BeneficiaryTag] {
+        let counts = try db.rows("""
+            SELECT beneficiary_tag_id, COUNT(*) AS n FROM transactions
+            WHERE beneficiary_tag_id IS NOT NULL AND financial_status = 'active'
+            GROUP BY beneficiary_tag_id
+            """).reduce(into: [String: Int]()) { result, row in
+            guard let id = row["beneficiary_tag_id"]?.text else { return }
+            result[id] = Int(row["n"]?.int ?? 0)
+        }
+        return try await fetchBeneficiaryTags().sorted { lhs, rhs in
+            let left = counts[lhs.id.rawValue.uuidString] ?? 0
+            let right = counts[rhs.id.rawValue.uuidString] ?? 0
+            // 次数相同回到 sort_order，保证顺序稳定（不稳定排序会让界面每次刷新都跳）
+            return left == right ? lhs.sortOrder < rhs.sortOrder : left > right
+        }
+    }
+
+    /// 改写一笔交易的归属。**不动金额、不产生事件**：归属是这笔的属性，不是新的事实。
+    public func setBeneficiary(transactionID: TransactionID, tagID: BeneficiaryTagID?) async throws {
+        try db.execute("BEGIN IMMEDIATE")
+        do {
+            try db.run(
+                "UPDATE transactions SET beneficiary_tag_id = ?, updated_at = ? WHERE id = ?",
+                [
+                    tagID.map { .text($0.rawValue.uuidString) } ?? .null,
+                    .text(ISO8601.string(from: Date())),
+                    .text(transactionID.rawValue.uuidString),
+                ]
+            )
+            try db.execute("COMMIT")
+        } catch {
+            try? db.execute("ROLLBACK")
+            throw error
+        }
+    }
+
+    /// 恢复个人化数据（事务内调用）。返回成功恢复的项数。
+    ///
+    /// 三类都按**名字**重连：备份里的分类/标签 ID 是旧设备的随机 UUID，本机不可能相同。
+    /// 单条失败**不中断整体**（记进报告由调用方呈现），因为"恢复 2 个标签失败"
+    /// 不该阻止"另外 20 条学到的词"回来。
+    private func restorePersonalization(_ payload: BackupPersonalization) async throws -> Int {
+        var restored = 0
+        // 1) 标签在**调用方**已提前建好（必须早于交易插入，见 `restoreBackup`），这里只计数。
+        restored += payload.beneficiaryTags.count
+        // 2) 学到的词（分类按名字找或建，再落映射）
+        for keyword in payload.learnedKeywords {
+            guard let category = try? await ensureCategory(named: keyword.categoryName) else { continue }
+            try db.run(
+                """
+                INSERT INTO learned_category_keywords (keyword, category_id, source_merchant, learned_at, hit_count)
+                VALUES (?,?,?,?,0)
+                ON CONFLICT(keyword) DO UPDATE SET category_id = excluded.category_id
+                """,
+                [
+                    .text(keyword.keyword), .text(category.id.rawValue.uuidString),
+                    keyword.sourceMerchant.map { .text($0) } ?? .null,
+                    .text(ISO8601.string(from: Date())),
+                ]
+            )
+            restored += 1
+        }
+        // 3) 小票拆分（用**幂等键**找交易：换机后交易 ID 变了，幂等键是内容派生的、稳定）
+        for split in payload.categorySplits {
+            // 拆分带的是**源设备的交易 UUID**。新库里那笔交易的 ID 就是它自己
+            // （恢复时沿用备份里的 ID，见 restoreBackup 的交易插入），所以直接查即可。
+            let transactionID = TransactionID(split.transactionID)
+            guard !(try db.rows("SELECT 1 FROM transactions WHERE id = ?",
+                                 [.text(transactionID.rawValue.uuidString)])).isEmpty,
+                  let categoryRecord = try? await ensureCategory(named: split.categoryName)
+            else { continue }
+            let categoryID = categoryRecord.id
+            try db.run(
+                """
+                INSERT INTO transaction_category_splits
+                  (transaction_id, category_id, amount_minor, item_names, created_at)
+                VALUES (?,?,?,?,?)
+                ON CONFLICT(transaction_id, category_id) DO UPDATE SET amount_minor = excluded.amount_minor
+                """,
+                [
+                    .text(transactionID.rawValue.uuidString), .text(categoryID.rawValue.uuidString),
+                    .int(split.amountMinor),
+                    split.itemNames.isEmpty ? .null : .text(split.itemNames.joined(separator: "|")),
+                    .text(ISO8601.string(from: Date())),
+                ]
+            )
+            restored += 1
+        }
+        return restored
+    }
+
+    /// 组装**备份用的个人化数据**（标签 / 学到的词 / 小票拆分）。
+    ///
+    /// 全部按**名字**导出：分类、标签、交易都是随机 UUID，换机后新库不可能有同样的 ID。
+    /// 拆分用**幂等键**关联交易——它是内容派生的、跨设备稳定（恢复时正是靠它去重）。
+    public func personalizationPayload() async throws -> BackupPersonalization {
+        let tags = try await fetchBeneficiaryTags().map {
+            BackupBeneficiaryTag(id: $0.id.rawValue, name: $0.name, sortOrder: $0.sortOrder)
+        }
+        let keywords = try db.rows("""
+            SELECT k.keyword, k.source_merchant, c.name AS category_name
+            FROM learned_category_keywords k JOIN categories c ON k.category_id = c.id
+            """).compactMap { row -> BackupLearnedKeyword? in
+            guard let keyword = row["keyword"]?.text,
+                  let categoryName = row["category_name"]?.text else { return nil }
+            return BackupLearnedKeyword(
+                keyword: keyword, categoryName: categoryName,
+                sourceMerchant: row["source_merchant"]?.text
+            )
+        }
+        let splits = try db.rows("""
+            SELECT t.id AS transaction_id, c.name AS category_name, s.amount_minor, s.item_names
+            FROM transaction_category_splits s
+            JOIN transactions t ON t.id = s.transaction_id
+            JOIN categories c ON c.id = s.category_id
+            """).compactMap { row -> BackupCategorySplit? in
+            guard let transactionID = row["transaction_id"]?.text.flatMap(UUID.init(uuidString:)),
+                  let categoryName = row["category_name"]?.text else { return nil }
+            return BackupCategorySplit(
+                transactionID: transactionID, categoryName: categoryName,
+                amountMinor: row["amount_minor"]?.int ?? 0,
+                itemNames: (row["item_names"]?.text ?? "").split(separator: "|").map(String.init)
+            )
+        }
+        return BackupPersonalization(
+            beneficiaryTags: tags, learnedKeywords: keywords, categorySplits: splits
+        )
+    }
+
+    /// 待报销支出。口径收敛到 `ReimbursementQuery`（**唯一实现**）——
+    /// 此前 App 与 Data 各写了一份 filter，是漂移的温床。
+    public func fetchOutstandingReimbursements() async throws -> [Transaction] {
+        ReimbursementQuery.outstanding(in: try await fetchTransactions())
     }
 
     /// 「语账如何理解我」：已学习的商户→分类映射（可解释、可撤销）。
@@ -724,6 +1268,11 @@ public struct RestoreReport: Hashable, Sendable {
     public var eventsExisting = 0
     /// 账本一致性问题（恢复后重放校验发现的不一致，按 ID 记录）。
     public var inconsistencies: [String] = []
+    /// 恢复了多少项**个人化数据**（标签 / 学到的词 / 小票拆分）。
+    ///
+    /// 必须**报出来**：这些丢了不会影响任何金额，所以没有任何别的机制会提醒用户。
+    /// "学到的东西回来了多少"是他有权知道的。
+    public var personalizationRestored = 0
     /// 恢复了多少笔账，但它们的分类在本机不存在（v1 备份没带分类名，无法重连）。
     /// 必须**报出来**：否则用户看到的是"分类突然全变成未分类"，却不知道是迁移不完整。
     public var danglingCategoryReferences = 0
@@ -750,11 +1299,22 @@ extension LedgerStore {
         transactions: [Transaction],
         events: [EconomicEvent],
         categoryNames: [String: String] = [:],
-        merchantNames: [String: String] = [:]
+        merchantNames: [String: String] = [:],
+        personalization: BackupPersonalization? = nil
     ) async throws -> RestoreReport {
         var report = RestoreReport()
         try db.execute("BEGIN IMMEDIATE")
         do {
+            // **标签必须在交易之前建**：备份里的交易带着源设备的 `beneficiary_tag_id`，
+            // 本机没有那个 ID 时插入会**外键失败**，整次恢复回滚（连账目都恢复不了）。
+            var beneficiaryRemap: [String: String] = [:]
+            if let personalization {
+                for tag in personalization.beneficiaryTags {
+                    if let created = try? await ensureBeneficiaryTag(named: tag.name) {
+                        beneficiaryRemap[tag.id.uuidString] = created.id.rawValue.uuidString
+                    }
+                }
+            }
             for account in accounts {
                 let before = try db.rows("SELECT 1 FROM accounts WHERE id = ?", [.text(account.id.rawValue.uuidString)])
                 if before.isEmpty {
@@ -841,7 +1401,14 @@ extension LedgerStore {
                 }
                 let before = try db.rows("SELECT 1 FROM transactions WHERE id = ?", [.text(t.id.rawValue.uuidString)])
                 if before.isEmpty {
-                    try Self.insertTransactionRow(db, t, category: categoryResolution, merchant: merchantResolution)
+                    // 归属重连：源设备的标签 ID → 本机重建的同名标签 ID。
+                    // 映射不到就**清空**（不是静默留一个悬空值——那会被外键拒绝并拖垮整次恢复）。
+                    var restored = t
+                    if let oldTag = t.beneficiaryTagID?.rawValue.uuidString {
+                        restored.beneficiaryTagID = beneficiaryRemap[oldTag]
+                            .flatMap(UUID.init(uuidString:)).map(BeneficiaryTagID.init)
+                    }
+                    try Self.insertTransactionRow(db, restored, category: categoryResolution, merchant: merchantResolution)
                     report.transactionsInserted += 1
                 } else {
                     report.transactionsExisting += 1
@@ -864,6 +1431,12 @@ extension LedgerStore {
                 } else {
                     report.eventsExisting += 1
                 }
+            }
+            // **个人化数据**（标签 / 学到的词 / 小票拆分）：必须在同一事务里恢复。
+            // 它们是"账本之外的个人化内容"，丢了不会有任何金额报警——
+            // 所以要么一起成功，要么一起回滚，不能半途而废。
+            if let personalization {
+                report.personalizationRestored += try await restorePersonalization(personalization)
             }
             try db.execute("COMMIT")
         } catch {
@@ -924,8 +1497,8 @@ extension LedgerStore {
             INSERT INTO transactions
             (id,account_id,destination_account_id,type,amount_minor,currency_code,occurred_at,
              merchant_id,category_id,note,raw_input,receipt_path,
-             source,financial_status,workflow_status,created_at,updated_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+             source,financial_status,workflow_status,reimbursement,beneficiary_tag_id,created_at,updated_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """,
             [
                 .text(t.id.rawValue.uuidString), .text(t.accountID.rawValue.uuidString),
@@ -938,6 +1511,8 @@ extension LedgerStore {
                 t.rawInput.map { .text($0) } ?? .null,
                 t.receiptPath.map { .text($0) } ?? .null,
                 .text(t.source.rawValue), .text(t.financialStatus.rawValue), .text(t.workflowStatus.rawValue),
+                .text(t.reimbursement.rawValue),
+                t.beneficiaryTagID.map { .text($0.rawValue.uuidString) } ?? .null,
                 .text(ISO8601.string(from: t.createdAt)), .text(ISO8601.string(from: t.updatedAt)),
             ]
         )
@@ -1050,6 +1625,13 @@ extension LedgerStore {
             // 作废经济事件：派生状态排除，但行保留（历史不重写）
             try db.run(
                 "UPDATE economic_events SET voided = 1 WHERE transaction_id = ?",
+                [.text(transactionID.rawValue.uuidString)]
+            )
+            // **清掉分类拆分**：它是按交易 ID 直查的，没有 `countsTowardTotals` 那层保护。
+            // 留着它，分类报表会把已经删掉/冲销的钱继续算进去——
+            // 而账目总额又是对的，于是出现"分项加起来不等于总额"这种最难查的不一致。
+            try db.run(
+                "DELETE FROM transaction_category_splits WHERE transaction_id = ?",
                 [.text(transactionID.rawValue.uuidString)]
             )
             // 审计链（谁在什么时候因为什么改了哪笔）
@@ -1170,6 +1752,8 @@ extension LedgerStore {
             throw LedgerError.correctionNotAllowed(status: original.financialStatus.rawValue)
         }
         let now = clock.now()
+        // 提交之后要拿它去做学习记录；块内局部变量在块外不可见，所以在这里先声明。
+        var replacementForLearning: Transaction?
 
         try db.execute("BEGIN IMMEDIATE")
         do {
@@ -1189,6 +1773,11 @@ extension LedgerStore {
 
             // 新交易（新 ID；金额按账户币种同币种处理，差额由用户重新录入承担）
             let newID = TransactionID()
+            // **商户不传就保留原值**：`TransactionAmendment.merchantID` 默认 nil，
+            // 于是"只想改金额"的调用方会**静默清掉商户**。
+            // 这与"编辑丢归属"是同一类错误：不属于本次修改意图的属性不该被顺手抹掉。
+            // （当前没有"清空商户"这个用户意图，所以保留是安全的一侧。）
+            let resolvedMerchantID = amendment.merchantID ?? original.merchantID
             let command = LedgerRecordCommand(
                 id: newID,
                 idempotencyKey: IdempotencyKey("amend-\(transactionID.rawValue.uuidString)-\(Int(now.timeIntervalSince1970))"),
@@ -1197,18 +1786,27 @@ extension LedgerStore {
                 accountID: amendment.accountID,
                 destinationAccountID: amendment.destinationAccountID,
                 occurredAt: amendment.occurredAt,
-                merchantID: amendment.merchantID,
+                merchantID: resolvedMerchantID,
                 categoryID: amendment.categoryID,
                 note: amendment.note,
                 source: .manual
             )
             let event = try EconomicEventFactory.makeEvent(for: command, account: account, destination: destination)
+            // **继承那些"不属于金额"的属性**：编辑是"冲销 + 重记一笔"，
+            // 而归属与报销状态不是用户这次要改的东西——丢了就是**静默**丢失
+            // （金额变了，这些"看起来"当然该保留，所以用户根本不会去检查）。
             let replacement = Transaction(
                 id: newID, accountID: amendment.accountID,
                 destinationAccountID: amendment.destinationAccountID, type: amendment.type,
                 amount: command.amount, occurredAt: amendment.occurredAt,
-                merchantID: amendment.merchantID, categoryID: amendment.categoryID,
-                note: amendment.note, source: .manual, createdAt: now, updatedAt: now
+                merchantID: resolvedMerchantID, categoryID: amendment.categoryID,
+                note: amendment.note, source: .manual,
+                // **只在仍是支出时继承报销状态**：把一笔"待报销的支出"改成退款/收入后，
+                // 它还挂着 `.pending` 就会出现在「待报销」里——而那是"钱要回来"的记录，
+                // 不是"等着报的垫款"。用户会以为还有钱没报。
+                reimbursement: amendment.type == .expense ? original.reimbursement : .notApplicable,
+                beneficiaryTagID: original.beneficiaryTagID,
+                createdAt: now, updatedAt: now
             )
 
             // 原记录 → 冲销 + 作废事件（历史保留）
@@ -1218,6 +1816,12 @@ extension LedgerStore {
                  .text(transactionID.rawValue.uuidString)]
             )
             try db.run("UPDATE economic_events SET voided = 1 WHERE transaction_id = ?",
+                       [.text(transactionID.rawValue.uuidString)])
+            // 原记录的**分类拆分**要清掉：它是按交易 ID 直查的，没有 `countsTowardTotals`
+            // 那层保护。留着就会把已作废的金额重复算进分类报表。
+            // （新记录**不继承**拆分：金额可能已经改了，而拆分合计必须等于金额——
+            //   继承一份对不上的拆分会被写入路径的硬规则拒绝。用户若需要，重新拆一次。）
+            try db.run("DELETE FROM transaction_category_splits WHERE transaction_id = ?",
                        [.text(transactionID.rawValue.uuidString)])
 
             // 新记录 + 事件 + 关系链 + 版本 + 审计
@@ -1237,12 +1841,80 @@ extension LedgerStore {
                 targetType: "transaction", targetID: newID.rawValue.uuidString,
                 result: reason ?? "编辑更正", createdAt: now
             ))
+            replacementForLearning = replacement
             try db.execute("COMMIT")
-            return replacement
         } catch {
             try? db.execute("ROLLBACK")
             throw error
         }
+        // **事后纠正也要学**（事务提交之后做，失败不影响账目）。
+        //
+        // 用户的原话是"手动调整之后，AI 就应该学习并记住"——他说的"手动调整"
+        // **既包括确认卡上改，也包括事后在详情里改**。此前只有前者会学习，
+        // 于是"我先随便记、回头再改"这条最自然的用法**完全白费**
+        // （改了分类，系统装作没看见）。
+        if let replacementForLearning {
+            await learnFromAmendment(original: original, replacement: replacementForLearning)
+            return replacementForLearning
+        }
+        throw LedgerError.unknownTransaction(transactionID.rawValue)
+    }
+
+    /// 把一次事后纠正变成学习信号。
+    ///
+    /// 三件事与 `RecordPipeline.confirm` 对齐（同一套口径，不另立一套）：
+    ///   1. 记一条**观察**（AI 猜的 vs 用户改成的），供挖矿与回测；
+    ///   2. 学到新的**关键词 → 分类**映射；
+    ///   3. 商户级映射交给已有的 `upsertMerchant` 路径（此处只做关键词级，避免两套学习逻辑）。
+    ///
+    /// 全部 `try?`：学习是旁路，绝不能因为学习失败让一次成功的编辑变成失败。
+    private func learnFromAmendment(original: Transaction, replacement: Transaction) async {
+        let oldAmount = original.amount.minorUnits
+        let newAmount = replacement.amount.minorUnits
+        let oldCategory = original.categoryID.flatMap { try? categoryName(for: $0) } ?? nil
+        let newCategory = replacement.categoryID.flatMap { try? categoryName(for: $0) } ?? nil
+        let merchantText = replacement.merchantID.flatMap { merchantName(for: $0) } ?? ""
+
+        var changes: [FieldChange] = []
+        // `origin` 用 `.aiPrediction`：**与确认路径同口径**。
+        // 这里记录的是"系统原先给的值被用户改掉了"，与"AI 猜错"在**学习上等价**——
+        // 两者都表示"这个字段的当前判读不对"。若改成 `.user`，`correctedFields`
+        // 与挖矿层就看不见它，等于这条观察白记（实测踩到）。
+        if oldAmount != newAmount {
+            changes.append(FieldChange(
+                field: "amount", before: String(oldAmount), after: String(newAmount), origin: .aiPrediction
+            ))
+        }
+        if oldCategory != newCategory {
+            changes.append(FieldChange(
+                field: "category", before: oldCategory, after: newCategory, origin: .aiPrediction
+            ))
+        }
+        guard !changes.isEmpty else { return }
+        try? await recordLearningEvent(LearningEvent(
+            occurredAt: Date(), subject: .transaction(replacement.id.rawValue),
+            changes: changes, provenance: .observation, modality: .manual
+        ))
+
+        // 学到的词：只有确实改了分类、且商户文本够长时才沉淀（与确认路径同源）。
+        guard oldCategory != newCategory, let newCategory, merchantText.count >= 2 else { return }
+        for keyword in LearnedKeywordExtractor.candidates(from: merchantText) {
+            try? await memorizeClass(
+                keyword: keyword, categoryName: newCategory, sourceMerchant: merchantText
+            )
+        }
+    }
+
+    /// 分类名（事后纠正要记"从哪一类改到哪一类"）。
+    private func categoryName(for id: CategoryID) throws -> String? {
+        try db.rows("SELECT name FROM categories WHERE id = ?", [.text(id.rawValue.uuidString)])
+            .first?["name"]?.text
+    }
+
+    /// 商户名（学到的词的来源文本）。
+    private func merchantName(for id: MerchantID) -> String? {
+        (try? db.rows("SELECT name FROM merchants WHERE id = ?", [.text(id.rawValue.uuidString)]))
+            .flatMap { $0.first?["name"]?.text }
     }
 
     /// 某笔交易被编辑后的替代者（UI 展示"已改为 …"）。
@@ -1298,8 +1970,9 @@ extension LedgerStore: RecurringPlanPort {
             """
             INSERT OR REPLACE INTO recurring_plans
             (id,name,amount_minor,currency_code,category_id,account_id,cadence_kind,cadence_day,
-             cadence_month,cadence_weekday,cadence_every,next_due_at,is_paused,note,created_at,generated_count)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+             cadence_month,cadence_weekday,cadence_every,next_due_at,is_paused,note,created_at,generated_count,
+             beneficiary_tag_id)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """,
             [
                 .text(plan.id.rawValue), .text(plan.name), .int(plan.amountMinor),
@@ -1316,6 +1989,7 @@ extension LedgerStore: RecurringPlanPort {
                 plan.note.map { .text($0) } ?? .null,
                 .text(ISO8601.string(from: plan.createdAt)),
                 .int(Int64(plan.generatedCount)),
+                plan.beneficiaryTagID.map { .text($0.rawValue.uuidString) } ?? .null,
             ]
         )
     }
@@ -1398,7 +2072,9 @@ extension LedgerStore: RecurringPlanPort {
             isPaused: (row["is_paused"]?.int ?? 0) != 0,
             note: row["note"]?.text,
             createdAt: createdAt,
-            generatedCount: Int(row["generated_count"]?.int ?? 0)
+            generatedCount: Int(row["generated_count"]?.int ?? 0),
+            beneficiaryTagID: row["beneficiary_tag_id"]?.text
+                .flatMap(UUID.init(uuidString:)).map(BeneficiaryTagID.init)
         )
     }
 }

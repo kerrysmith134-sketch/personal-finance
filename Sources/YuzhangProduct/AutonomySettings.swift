@@ -22,6 +22,12 @@ public struct AutonomySettings {
         case .categorization, .reminder, .insight, .goalSuggestion, .budgetChange:
             // 不直接动钱、且可回退：允许交到"自动"。`delegate`（可委托）留给未来的显式授权流程。
             return .auto
+        case .learning:
+            // **自主改进的上限是"自动"，但默认只到"建议"。**
+            // 允许用户主动放开自动应用（他可能确实想让它自己调），
+            // 但不作为默认——自进化最该保守的地方就在这里：分类错了改一下就好，
+            // 而"系统自己改了行为"错了会一路错下去。
+            return .auto
         }
     }
 
@@ -38,6 +44,9 @@ public struct AutonomySettings {
             return "涉及真实资金变动，必须由你确认（可调更保守，不可调到自动）"
         case .categorization, .reminder, .insight, .goalSuggestion, .budgetChange:
             return nil
+        case .learning:
+            return "默认只到「建议」：我发现规律会告诉你，但不会自己改行为——"
+                + "你可以调高，让它自己调整；调高后每次改动仍会被回测，变差会自动提示撤回"
         }
     }
 
@@ -92,10 +101,9 @@ public struct AutonomySettings {
         }
     }
 
-    /// 每个档位的选择是否被安全上限挡住（界面用来把不可选项标灰并给理由）。
-    public func isBlockedBySafetyCap(_ level: AutonomyLevel, for capability: Capability) -> Bool {
-        !Self.selectableLevels(for: capability).contains(level)
-    }
+    // 注：曾有一个 `isBlockedBySafetyCap(_:for:)` 声称"界面用来把不可选项标灰"，
+    // 但界面实际用的是 `selectableLevels(for:)`（`MeScreen`）——它零引用，已删除。
+    // 判断"某档能不能选"只有一处：`selectableLevels`。
 
     /// 这一档**当前版本是否真的会改变行为**（界面据此如实标注）。
     ///
@@ -106,6 +114,8 @@ public struct AutonomySettings {
         switch capability {
         case .categorization:
             return true          // 决定记一笔时语账会不会替你选分类
+        case .learning:
+            return true          // 决定"自动应用洞见"这条路径是否真的生效
         case .reminder, .insight, .goalSuggestion, .budgetChange, .transaction, .transfer:
             return false
         }
@@ -120,6 +130,9 @@ public struct AutonomySettings {
             return "生效中：记账始终需要你确认（当前版本没有自动入账通道）"
         case .transfer:
             return "生效中：转账始终需要你确认（当前版本不会自动发起）"
+        case .learning:
+            return "生效中：设为「建议」时我只报告发现、不自己改行为；调高后我会自动应用改动，"
+                + "并逐条回测——没效果会说没效果，变差会提示撤回"
         case .reminder, .insight, .goalSuggestion, .budgetChange:
             return "仅记录偏好：当前版本这些能力本来就只「给建议/生成待确认」，调档暂不改变行为"
         }

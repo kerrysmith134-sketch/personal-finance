@@ -8,6 +8,29 @@ public protocol YuzhangClock: Sendable {
     func now() -> Date
 }
 
+/// **性能预算的唯一来源**（docs/05 §2 冻结的体验指标）。
+///
+/// 为什么放在 Shared 而不是 Product：这些数字要**同时**被产品层和性能测试引用。
+/// 此前它定义在 `YuzhangProduct.PerformanceBudget` 里却零引用，测试各自硬编码
+/// （`0.5`、`300`、`10`），于是规格与门禁两头都可能悄悄漂移；
+/// 而且那份里的 `coldStartSeconds = 60 - 53 = 7` 与它自己的注释
+/// 「Time to Financial Value < 60s」**直接矛盾**——一个没人读的常量就这么错了。
+/// 现在：测试直接引用这里的值，改预算必须改一处、且立刻影响门禁。
+public enum PerformanceBudget {
+    /// 记账全流程（说→解析→确认→入账）。
+    public static let recordFlowSeconds: TimeInterval = 10
+    /// 语音到确认卡片。
+    public static let voiceToCardSeconds: TimeInterval = 1.5
+    /// 本地解析（单条）。
+    public static let localParseSeconds: TimeInterval = 0.5
+    /// Cold Start：Time to Financial Value < 60 秒。
+    public static let coldStartSeconds: TimeInterval = 60
+    /// 1 万笔入账（数量级守卫，正常 20–30s）。
+    public static let bulkInsert10kSeconds: TimeInterval = 300
+    /// 1 万笔重放。
+    public static let replay10kSeconds: TimeInterval = 10
+}
+
 public struct SystemClock: YuzhangClock {
     public init() {}
     public func now() -> Date { Date() }
@@ -95,8 +118,13 @@ public enum MoneyText {
             let magnitude = log10(yuan).rounded(.down)
             let step = pow(10, magnitude - 1)
             let roundedYuan = (yuan / step).rounded() * step
-            // 交回精确档渲染：有分给分、无分不带小数，避免浮点尾巴（¥49.0000001）
-            return format(minor: Int64((roundedYuan * 100).rounded()))
+            // 交回精确档渲染：有分给分、无分不带小数，避免浮点尾巴（¥49.0000001）。
+            // 走 `YuanConversion`：近似档算出的 roundedYuan 理论上安全，
+            // 但"理论上安全"正是这个坑每次复发的理由；统一走唯一实现。
+            guard let roundedMinor = YuanConversion.minorUnits(fromYuan: roundedYuan) else {
+                return format(minor: 0)
+            }
+            return format(minor: roundedMinor)
         }
         if minor % 100 != 0 {
             let yuan = minor / 100
@@ -106,8 +134,15 @@ public enum MoneyText {
         return "¥" + groupDigits(minor / 100)
     }
 
+    /// 按「元」（浮点）渲染金额。
+    ///
+    /// **非法输入不许崩**：`yuan` 是调用方给的 Double，可能来自 OCR/导入/模型输出。
+    /// 此前这里直接 `Int64((yuan * 100).rounded())`——`NaN`、`inf` 或 1e26
+    /// 都会让进程 trap。无法表示时返回「¥—」（如实说"这个数显示不了"，
+    /// 而不是编一个 0 或崩掉）。
     public static func format(yuan: Double, approximate: Bool = false) -> String {
-        format(minor: Int64((yuan * 100).rounded()), approximate: approximate)
+        guard let minor = YuanConversion.minorUnits(fromYuan: yuan) else { return "¥—" }
+        return format(minor: minor, approximate: approximate)
     }
 
     /// 带币种的金额：本位币（CNY）用 ¥（与全 App 一致），其他币种用三位 ISO 代码前缀

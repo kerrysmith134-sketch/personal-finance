@@ -99,6 +99,15 @@ public struct TransactionExtraction: Hashable, Codable, Sendable {
     public var note: String?
     public var confidence: FieldConfidence
 
+    /// **为什么要这么分类**（来自 AI 语义判断，一句话、**不含金额**）。
+    ///
+    /// 存在的理由：分类由模型判定后，「为什么是教育而不是购物」必须答得出来。
+    /// 用户会质疑分类，一句依据比一个分类名有用得多，也让 AI 的判断可被审阅。
+    public var categoryReason: String?
+    /// 该分类是**新建议的**（原清单里没有）→ 界面用不同措辞标注，
+    /// 确认后成为正式分类（即"没有的分类，模型自动建"）。
+    public var categoryIsNew: Bool
+
     public init(
         amount: MoneyCandidate? = nil,
         dateExpression: String? = nil,
@@ -108,7 +117,9 @@ public struct TransactionExtraction: Hashable, Codable, Sendable {
         destinationHint: String? = nil,
         type: TransactionType? = nil,
         note: String? = nil,
-        confidence: FieldConfidence = FieldConfidence(0)
+        confidence: FieldConfidence = FieldConfidence(0),
+        categoryReason: String? = nil,
+        categoryIsNew: Bool = false
     ) {
         self.amount = amount
         self.dateExpression = dateExpression
@@ -119,6 +130,8 @@ public struct TransactionExtraction: Hashable, Codable, Sendable {
         self.type = type
         self.note = note
         self.confidence = confidence
+        self.categoryReason = categoryReason
+        self.categoryIsNew = categoryIsNew
     }
 }
 
@@ -136,6 +149,16 @@ public struct TransactionDraft: Hashable, Codable, Sendable {
     /// 存在的理由：自主授权把某项调低之后，行为会变，**必须能解释为什么**——
     /// 否则用户看到"这次没自动填"只会以为坏了。
     public var notes: [String]
+    /// 分类若是**用户学到的词**判出来的，记下是哪个词。
+    ///
+    /// 存在理由：用户推翻这个分类时，要能回答"**是哪条学习错了**"，
+    /// 才能把它收窄。只记"分类被改了"答不出这个问题。
+    public var matchedLearnedKeyword: String?
+    /// 草稿上先带好的归属（重复计划生成时从计划继承；用户也可在确认卡上改）。
+    ///
+    /// 与 `TransactionExtraction` 里那条"从话里认出来"的路径**不冲突**：
+    /// 话里认出来的填这里，计划继承的也填这里，最终由 `confirm` 落到交易上。
+    public var beneficiaryTagID: BeneficiaryTagID?
 
     public init(
         extraction: TransactionExtraction = TransactionExtraction(),
@@ -146,7 +169,9 @@ public struct TransactionDraft: Hashable, Codable, Sendable {
         resolvedCategoryID: CategoryID? = nil,
         resolvedMerchantID: MerchantID? = nil,
         type: TransactionType = .expense,
-        notes: [String] = []
+        notes: [String] = [],
+        matchedLearnedKeyword: String? = nil,
+        beneficiaryTagID: BeneficiaryTagID? = nil
     ) {
         self.extraction = extraction
         self.resolvedAmount = resolvedAmount
@@ -157,5 +182,7 @@ public struct TransactionDraft: Hashable, Codable, Sendable {
         self.resolvedMerchantID = resolvedMerchantID
         self.type = type
         self.notes = notes
+        self.matchedLearnedKeyword = matchedLearnedKeyword
+        self.beneficiaryTagID = beneficiaryTagID
     }
 }

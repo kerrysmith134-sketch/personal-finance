@@ -102,3 +102,40 @@ final class AutonomySettingsTests: XCTestCase {
         }
     }
 }
+
+// MARK: - 自主改进（自进化）的授权
+
+extension AutonomySettingsTests {
+    /// **默认只到「建议」**：系统发现规律会告诉你，但不自己改行为。
+    ///
+    /// 这条是"可靠"的核心默认值：分类错了改一下就好，
+    /// 而"系统自己改了行为"错了会一路错下去。
+    func testLearningDefaultsToSuggestNotAuto() {
+        let policy = AutonomyPolicy()
+        XCTAssertEqual(policy.level(for: .learning), .suggest, "自主改进默认只建议")
+        XCTAssertFalse(
+            AutonomyGate(levels: FrozenAutonomyLevels(policy: policy)).mayActWithoutAsking(.learning),
+            "默认不该自动改行为"
+        )
+    }
+
+    /// 上限允许到「自动」（用户可能确实想放开），但不超过它。
+    func testLearningCanBeRaisedToAutoButNotBeyond() {
+        XCTAssertEqual(AutonomySettings.maximumLevel(for: .learning), .auto)
+        XCTAssertFalse(AutonomySettings.selectableLevels(for: .learning).contains(.delegate),
+                       "可委托留给未来的显式授权流程，现在不该出现")
+    }
+
+    /// 它是**真的生效**的能力（不是"仅记录偏好"），否则又是一个假设置。
+    func testLearningIsADeclaredEffectiveCapability() {
+        XCTAssertTrue(AutonomySettings.takesEffect(.learning))
+        XCTAssertNotNil(AutonomySettings.capReason(for: .learning), "要能解释为什么默认保守")
+    }
+
+    /// 每一项能力都必须有中文名（漏一项界面就会出现空白行）。
+    func testEveryCapabilityHasADisplayName() {
+        for capability in Capability.allCases {
+            XCTAssertFalse(capability.displayName.isEmpty, "\(capability) 缺少中文名")
+        }
+    }
+}

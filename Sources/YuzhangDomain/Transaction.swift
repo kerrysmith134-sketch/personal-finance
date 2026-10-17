@@ -58,6 +58,21 @@ public struct Transaction: Hashable, Codable, Sendable {
     public var source: TransactionSource
     public var financialStatus: FinancialStatus
     public var workflowStatus: WorkflowStatus
+
+    /// **报销状态**（用户场景：买显示器要报销，先记下来免得忘，报销下来再冲抵）。
+    ///
+    /// 为什么必须是一等字段而不是写在备注里：备注是自由文本、用户随时会改，
+    /// 而"这笔还等着报销"是**结构性事实**——它要支撑"待报销合计"这种数字与提醒。
+    /// 写在备注里等于把状态藏在字符串里，迟早漂移。
+    ///
+    /// 只对 **支出** 有意义（`.expense` / `.refund`）；收入/转账恒为 `.notApplicable`。
+    public var reimbursement: ReimbursementStatus
+
+    /// **为谁花的**（身份标签）。`nil` = 「未归属」，**完全正常**，不是缺失。
+    ///
+    /// 加性模型：不打标签不影响任何总额；报表把「未归属」作为常驻一行显示。
+    /// 详见 `Beneficiary.swift` 的模块注释（为什么不做成"划分"）。
+    public var beneficiaryTagID: BeneficiaryTagID?
     public var createdAt: Date
     public var updatedAt: Date
 
@@ -76,6 +91,8 @@ public struct Transaction: Hashable, Codable, Sendable {
         source: TransactionSource,
         financialStatus: FinancialStatus = .active,
         workflowStatus: WorkflowStatus = .confirmed,
+        reimbursement: ReimbursementStatus = .notApplicable,
+        beneficiaryTagID: BeneficiaryTagID? = nil,
         createdAt: Date = Date(),
         updatedAt: Date = Date()
     ) {
@@ -93,6 +110,8 @@ public struct Transaction: Hashable, Codable, Sendable {
         self.source = source
         self.financialStatus = financialStatus
         self.workflowStatus = workflowStatus
+        self.reimbursement = reimbursement
+        self.beneficiaryTagID = beneficiaryTagID
         self.createdAt = createdAt
         self.updatedAt = updatedAt
     }
@@ -191,10 +210,132 @@ public enum CorrectionMode: String, Codable, Sendable, CaseIterable {
     }
 }
 
-/// 交易关系（冲销链、转账关联）。审计与解释的载体。
+/// 交易关系（冲销链、转账关联、报销冲抵）。审计与解释的载体。
 public enum TransactionRelationType: String, Codable, Sendable {
     case reversal
     case transferLink
+    /// **报销冲抵**：`from` = 收到的报销（refund），`to` = 当初那笔可报销支出。
+    /// 存下来的价值是"这笔钱是给哪笔花的"可追溯——用户会问"我那台显示器最后自己掏了多少"。
+    case reimbursementLink
+}
+
+/// 报销状态（只对支出有意义）。
+public enum ReimbursementStatus: String, Codable, Sendable, CaseIterable {
+    /// 与报销无关（绝大多数账目，以及所有收入/转账）。
+    case notApplicable = "notApplicable"
+    /// **可报销、还没报下来**。这笔钱确实花出去了，但预期会回来。
+    ///
+    /// 刻意**不在记账时就冲减支出**：钱是真的先垫了，能不能报下来还不确定。
+    /// 只有等报销真到账，才用一笔 refund 去冲抵（那才是事实）。
+    case pending
+    /// 已经报销到账（有对应的 refund 交易）。
+    case received
+    /// 报不下来 / 不报了 / 自认倒霉 —— 退出"待报销"，但**不收尾也不冲减**（它确实是你花的）。
+    case writtenOff = "writtenOff"
+
+    /// 还等着报销的（用于"待报销"合计与提醒）。
+    public var isOutstanding: Bool { self == .pending }
+}
+
+/// 报销语境的判读：**「报销」出现在两种相反的语境里**，必须分开。
+///
+///   · 「买显示器 2000 **要报销**」→ 是**垫钱**：钱出去了，标 `.pending` 等报销；
+///   · 「报销**到账** 2000」       → 是**冲抵**：钱回来了，记 `refund` 去减支出。
+///
+/// 只靠"含报销两个字"分不出来。放在 Domain：`NL`（Finance）与存储（Data）都要用，
+/// 而 Data 不能依赖 Finance。纯函数、零依赖。
+public enum ReimbursementContext {
+    /// 明确表示**款项已回**的词。
+    static let arrivalMarkers = ["到账", "到帐", "下来", "收到", "已报", "报了", "打款", "打过来", "返给我", "给我了"]
+    /// 明确表示**未来语气**（还没报，只是打算报）的词。
+    static let futureMarkers = ["要报销", "需报销", "待报销", "准备报销", "记得报销",
+                                "申请报销", "可以报销", "可报销", "能报销", "要报账"]
+
+    /// 这句话是"报销到账"（钱回来了）吗？
+    ///
+    /// 判据：有到账词 **且** 没有未来语气词。
+    /// 反例保护：像「报销到账」自己同时含"到账"（无未来词）→ 判为到账，正确；
+    /// 而「去报销」没有到账词 → 不判为到账，正确。
+    public static func isArrival(_ text: String) -> Bool {
+        guard arrivalMarkers.contains(where: { text.contains($0) }) else { return false }
+        return !futureMarkers.contains { text.contains($0) }
+    }
+
+    /// 这句话是"这笔**要**报销"（垫钱，先记下来免得忘）吗？
+    ///
+    /// 只有带**未来语气**才算。刻意不把光秃秃的「报销」算进来——
+    /// 「报销 300」更可能是"报下来 300"，误判成"要报销"会让一笔已到账的钱被标成待报销。
+    public static func isReimbursable(_ text: String) -> Bool {
+        futureMarkers.contains { text.contains($0) }
+    }
+
+    /// 提到"报销"了吗（两种语境都算）。
+    public static func mentions(_ text: String) -> Bool {
+        mentionMarkers.contains { text.contains($0) }
+    }
+
+    /// 这句话是**到账**还是**垫钱**？
+    ///
+    /// 三种情形，覆盖真实说法：
+    ///   1. 有到账词且无未来语气 → **到账**（「报销到账 2000」「报销下来 640」）；
+    ///   2. 有未来语气 → **垫钱**（「买显示器 2000 要报销」）；
+    ///   3. 光秃秃的「报销 300」（既无到账词也无未来词）→ 按**到账**处理。
+    ///
+    /// 情形 3 的取舍写清楚：只提报销不提购买语境时，"报下来一笔钱"是绝大多数情况；
+    /// 而把它当垫钱会**凭空多出一笔支出**（用户没买东西却记了消费），
+    /// 当成到账最多只是冲减一笔不存在的支出（净额可能为 0）——后者危害小得多。
+    /// 真要说垫钱，用户几乎一定会带上"买/花/付"这类词（那时走的是支出关键词，不受影响）。
+    public static func arrivalOrIntent(_ text: String) -> ReimbursementIntent {
+        if isReimbursable(text) { return .intent }
+        if isArrival(text) { return .arrival }
+        return .arrival   // 情形 3
+    }
+
+    public enum ReimbursementIntent: Sendable, Equatable {
+        /// 钱回来了 → 记 `refund` 冲减支出。
+        case arrival
+        /// 这笔要报销 → 支出照记，标 `.pending`。
+        case intent
+    }
+
+    static let mentionMarkers = ["报销", "报账"]
+
+    /// 从"报销到账"的话里抽出**指的是什么东西**（用于找那笔被冲抵的支出）。
+    ///
+    /// 用户原话：*"之前**买显示器**的 1498 报销下来了"* —— 关键线索是「显示器」：
+    /// 金额可能记不准，但"是什么东西"很少说错。
+    ///
+    /// 做法刻意朴素：剔除报销/到账/时间/数量这些**噪声词**，剩下的中文片段即候选。
+    /// 不做花哨的语义切分——匹配是"命中与否"，朴素反而更可预期、更好排查。
+    public static func subjectKeywords(in text: String) -> [String] {
+        var cleaned = text
+        for noise in noiseWords {
+            cleaned = cleaned.replacingOccurrences(of: noise, with: " ")
+        }
+        // 数字（金额/日期）单独处理，不作为"是什么东西"的线索
+        cleaned = cleaned.replacingOccurrences(
+            of: "[0-9０-９]+(?:\\.[0-9]+)?", with: " ", options: .regularExpression
+        )
+        var keywords: [String] = []
+        var current = ""
+        func flush() {
+            if current.count >= 2 { keywords.append(current) }
+            current = ""
+        }
+        for character in cleaned {
+            let isHan = character.unicodeScalars.first.map { (0x4E00...0x9FFF).contains($0.value) } ?? false
+            if isHan { current.append(character) } else { flush() }
+        }
+        flush()
+        return keywords
+    }
+
+    /// 噪声词：它们在"报销"句子里几乎不携带"是哪笔"的信息。
+    static let noiseWords = [
+        "报销", "报账", "到账", "到帐", "下来", "收到", "已报", "报了", "打款", "打过来",
+        "之前", "上次", "以前", "刚才", "那个", "这个", "那笔", "这笔", "已经", "现在",
+        "今天", "昨天", "前天", "给我", "块钱", "元钱", "元", "块", "的", "了", "是",
+    ]
 }
 
 public struct TransactionRelation: Hashable, Codable, Sendable {

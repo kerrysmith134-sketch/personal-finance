@@ -10,6 +10,40 @@ public actor LedgerStore {
     // internal：同模块的 LedgerStore+Ports.swift 扩展需要访问。
     let db: SQLiteDatabase
 
+    /// 打开数据库 + 跑迁移是**同步阻塞**工作（实测首次安装 2.5s 量级）。
+    /// 直接 `LedgerStore(path:)` 从 `@MainActor` 调用会卡在主线程上，
+    /// 而冷启动的第一印象正是这条路径（docs/13 §15：store-open 301ms~2543ms）。
+    ///
+    /// **界面必须用这个 async 工厂**：它从 `@MainActor` 调用时会切到后台执行
+    /// （Swift 6 的 nonisolated async 函数不继承调用方 actor），主线程可以继续出首帧。
+    /// 打开（含建表与迁移）——**界面与扩展必须用它，不要用同步 `init`**。
+    ///
+    /// ## 为什么它是 `async` 就够（实测，不是推测）
+    ///
+    /// 它是 `actor` 的 **static** 成员 → `nonisolated`；而 `nonisolated async` 函数
+    /// **不继承调用方的 actor**（本包语言模式 v6；改变该默认的 SE-0461 只在更后的模式默认开启）。
+    /// 于是从 `@MainActor` 的 `bootstrap` 调用它时，函数体在**后台线程**执行，主线程可以继续出首帧。
+    ///
+    /// 这一点曾被我**误判**为"注释撒谎、其实阻塞主线程"（docs/18 D61），
+    /// 后来用一个同形状的探针实测：
+    /// `private actor Probe { static func whereDoIRun() async -> Bool { pthread_main_np() != 0 } }`
+    /// 从 `@MainActor` 调用 → `ranOnMainThread = false`。**原注释是对的，误判已更正。**
+    ///
+    /// 真正的坑在**别处**：同名的同步 `init(path:)` 会**当场阻塞调用方线程**
+    /// （实测首次安装 2.5s 量级）。Siri/快捷指令那条路径此前用的正是同步 init
+    /// （`AppServices.pipeline` 的 lazy 属性），已改为走本工厂。
+    ///
+    /// 界面必须用这个 async 工厂：`docs/13 §15` 记录 store-open 301ms~2543ms。
+    public static func open(path: String) async throws -> LedgerStore {
+        do {
+            return try LedgerStore(path: path)
+        } catch {
+            // 归类后抛出**公开**类型：App 层才能给用户一句能行动的话
+            // （此前它只拿到一个 internal 错误的字符串描述，而且从未被显示）。
+            throw LedgerOpenFailure.classify(String(describing: error))
+        }
+    }
+
     public init(path: String) throws {
         db = try SQLiteDatabase(path: path)
         try Migrations.apply(to: db)
@@ -315,6 +349,10 @@ public actor LedgerStore {
             source: TransactionSource(rawValue: row["source"]?.text ?? "") ?? .manual,
             financialStatus: FinancialStatus(rawValue: row["financial_status"]?.text ?? "") ?? .active,
             workflowStatus: WorkflowStatus(rawValue: row["workflow_status"]?.text ?? "") ?? .confirmed,
+            // 旧库/旧行没有这一列时按 notApplicable（迁移 013 已给 DEFAULT，这里是双保险）
+            reimbursement: ReimbursementStatus(rawValue: row["reimbursement"]?.text ?? "") ?? .notApplicable,
+            beneficiaryTagID: (row["beneficiary_tag_id"]?.text)
+                .flatMap(UUID.init(uuidString:)).map(BeneficiaryTagID.init),
             createdAt: ISO8601.date(from: row["created_at"]?.text ?? "") ?? Date(),
             updatedAt: ISO8601.date(from: row["updated_at"]?.text ?? "") ?? Date()
         )

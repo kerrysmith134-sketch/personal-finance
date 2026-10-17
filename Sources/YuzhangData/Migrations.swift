@@ -4,7 +4,7 @@ import Foundation
 // 001 基线对应 Migrations/001_initial.sql；两处必须同步维护（测试校验一致性）。
 
 enum Migrations {
-    static let latestVersion: Int64 = 11
+    static let latestVersion: Int64 = 18
 
     static let migration001 = """
     -- 语账 Ledger 基线（Truth 表族 + 版本表）
@@ -150,6 +150,65 @@ enum Migrations {
             // 011 要**重建 transactions 表**，必须走专用流程（见 applyTableRebuild）
             try applyTableRebuild(db, migration011TransactionOrigin, toVersion: 11)
         }
+        if current < 12 {
+            try applyStep(db, migration012LearnedCategoryKeywords, toVersion: 12)
+        }
+        if current < 13 {
+            // 013 重建 transaction_relations（改 CHECK），与 011 同类：需要专用流程。
+            try applyTableRebuild(db, migration013Reimbursement, toVersion: 13)
+        }
+        if current < 14 {
+            try applyStep(db, migration014CategorySplits, toVersion: 14)
+        }
+        if current < 15 {
+            // 015 含 `ALTER TABLE ADD COLUMN`——重开库时必须能安全重跑。
+            try applyAddColumn(db, migration015BeneficiaryTags, toVersion: 15, guardedColumns: [
+                (table: "transactions", column: "beneficiary_tag_id"),
+            ])
+        }
+        if current < 16 {
+            try applyStep(db, migration016LearningEvents, toVersion: 16)
+        }
+        if current < 17 {
+            // 017：回测要按**输入方式**收窄口径（否则无关模态的好成绩会稀释结论）
+            try applyAddColumn(db, migration017ApplicationModality, toVersion: 17, guardedColumns: [
+                (table: "learning_applications", column: "measured_modality"),
+            ])
+        }
+        if current < 18 {
+            try applyAddColumn(db, migration018RecurringBeneficiary, toVersion: 18, guardedColumns: [
+                (table: "recurring_plans", column: "beneficiary_tag_id"),
+            ])
+        }
+    }
+
+    /// 含 `ALTER TABLE ADD COLUMN` 的迁移：**列已存在时视为已应用**。
+    ///
+    /// 为什么需要它：`ALTER TABLE ADD COLUMN` **不幂等**（再跑一次报 "duplicate column name"）。
+    /// 而迁移并非只在"往前跑一次"时执行——`testMigration*` 会把 `user_version` 压回旧值
+    /// 以复现"老库升级"路径，重开库于是会**重跑**这些步骤。
+    /// 让纯加列迁移可安全重跑，比断言"它只会跑一次"更稳。
+    ///
+    /// 只对**预先登记的列**做这个例外：真正的危险是**静默跳过**一条迁移，
+    /// 所以必须先确认列确实在，才允许跳过；否则照原样把错误抛出去。
+    private static func applyAddColumn(
+        _ db: SQLiteDatabase, _ sql: String, toVersion v: Int64,
+        guardedColumns: [(table: String, column: String)]
+    ) throws {
+        do {
+            try applyStep(db, sql, toVersion: v)
+        } catch {
+            let allPresent = guardedColumns.allSatisfy { hasColumn(db, table: $0.table, column: $0.column) }
+            guard allPresent else { throw error }
+            // 列都在 = 这条迁移其实已经生效过，只是版本号被外部改回去了 → 补版本戳
+            try applyStep(db, "SELECT 1;", toVersion: v)
+        }
+    }
+
+    /// 该表是否已有这一列（SQLite 的 pragma 表值函数）。
+    private static func hasColumn(_ db: SQLiteDatabase, table: String, column: String) -> Bool {
+        (try? db.rows("SELECT 1 FROM pragma_table_info(?) WHERE name = ?", [.text(table), .text(column)]))?
+            .isEmpty == false
     }
 
     /// 单步迁移：独立事务 + 版本戳；失败整体回滚（docs/03 §4）。
@@ -475,5 +534,173 @@ enum Migrations {
         started_at TEXT,
         completed_at TEXT
     );
+    """
+
+    // MARK: - 012 学到的分类关键词（用户纠正 → 跨商户泛化）
+
+    /// 012：**用户纠正分类后，学到"词 → 分类"**，而不是只学"这个商户 → 分类"。
+    ///
+    /// 为什么必须有这张表：商户级学习（`merchants.default_category_id`）只能覆盖**同一个商户字符串**。
+    /// 真实痛点是跨商户的同类消费：
+    ///   · 「共享单车 3 元」不知道是交通 → 下次说「哈啰单车」又是另一个商户，照样不知道
+    ///   · 「打印机墨盒」不知道是数码 → 下次只买「墨盒」，商户字符串根本不同
+    /// 用户已经在界面上纠正过一次，系统却只能记住那一次的那个商户名——这是本产品
+    /// 最刺眼的"不学习"表现。
+    ///
+    /// 表结构刻意极简：`keyword` 存归一化后的词，`category_id` 是用户选的那个分类。
+    /// **不存置信度、不存证据链**：这是"用户明确说过的话"，不是模型推断，不需要打分。
+    /// 未命中任何词典时才使用（见 `ChineseRuleParser`），因此**不会**与内置词典抢判定。
+    ///
+    /// 用 `IF NOT EXISTS`（项目里唯一的例外，见下方注释）：
+    /// `testMigration011RebuildsTransactionsWithChildRows` 会把 `user_version` 压回 10
+    /// 以触发 011 的"带子行建表重建"路径——那是该测试的**核心目的**，不能删。
+    /// 于是 012 会在同一库上跑第二次。迁移本应"各跑一次"，但真正的加固点是让 DDL **幂等**：
+    /// 版本号在外部操作（备份恢复、CloudKit 冲突、手工干预）下并非单调，
+    /// 让一条纯建表迁移能安全重跑，比强行假设它只跑一次更稳。
+    static let migration012LearnedCategoryKeywords = """
+    CREATE TABLE IF NOT EXISTS learned_category_keywords (
+        keyword TEXT PRIMARY KEY,
+        category_id TEXT NOT NULL REFERENCES categories(id),
+        source_merchant TEXT,
+        learned_at TEXT NOT NULL,
+        hit_count INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS idx_learned_keyword ON learned_category_keywords(keyword);
+    """
+
+    // MARK: - 013 报销（可报销标记 + 冲抵关系）
+
+    /// 013：**报销**。
+    ///
+    /// 用户场景：*"有时候买的一些东西是可报销的，比如我最近买了显示器，我也是要记下来的不然会忘，
+    /// 如果报销下来了就应该冲抵。"*
+    ///
+    /// 两点设计：
+    ///   1. `transactions.reimbursement` —— 一笔支出标"可报销、还没报下来"，
+    ///      用来回答"我还有多少钱等着报"（免得忘）。
+    ///      **刻意不在标记时就冲减支出**：钱是真先垫了，能不能报下来还不确定。
+    ///      等报销真到账，再用一笔 `refund` 去冲抵（那才是事实）。
+    ///   2. `transaction_relations` 放开 `reimbursementLink` —— 记下"这笔报销是冲哪笔支出的"。
+    ///      为什么必须重建表：`relation_type` 上有 CHECK 约束，SQLite **无法修改 CHECK**，
+    ///      只能重建（这是 SQLite 的既有语义，不是我们的选择）。
+    ///
+    /// 顺序要紧：先加列（ALTER 不能改 CHECK），再重建 relations 表。
+    static let migration013Reimbursement = """
+    ALTER TABLE transactions ADD COLUMN reimbursement TEXT NOT NULL DEFAULT 'notApplicable'
+        CHECK (reimbursement IN ('notApplicable','pending','received','writtenOff'));
+
+    CREATE TABLE transaction_relations_new (
+        id TEXT PRIMARY KEY,
+        from_transaction_id TEXT NOT NULL,
+        to_transaction_id TEXT NOT NULL,
+        relation_type TEXT NOT NULL CHECK (relation_type IN ('reversal','transferLink','reimbursementLink')),
+        reason TEXT,
+        created_at TEXT NOT NULL
+    );
+    INSERT INTO transaction_relations_new
+        SELECT id, from_transaction_id, to_transaction_id, relation_type, reason, created_at
+        FROM transaction_relations;
+    DROP TABLE transaction_relations;
+    ALTER TABLE transaction_relations_new RENAME TO transaction_relations;
+    CREATE INDEX IF NOT EXISTS idx_relations_from ON transaction_relations(from_transaction_id);
+    """
+
+    // MARK: - 014 分类拆分（一笔支付 × 多个分类）
+
+    /// 014：**购物小票的分类拆分**。
+    ///
+    /// 用户场景：一张超市小票 = 零食 + 饮料 + 锅碗瓢盆 + 油盐酱醋 + 买菜，
+    /// 而 `transactions.category_id` 只能落一个分类。所以把"各分类占多少"单独存一张表。
+    ///
+    /// 关键约束（在写入路径与测试里都强制）：**同一笔的 splits 合计必须等于交易金额**。
+    /// 不成立就**不写**（保留单一分类）——否则分类报表与账本总额会变成两套对不上的数字。
+    static let migration014CategorySplits = """
+    CREATE TABLE IF NOT EXISTS transaction_category_splits (
+        transaction_id TEXT NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
+        category_id TEXT NOT NULL REFERENCES categories(id),
+        amount_minor INTEGER NOT NULL CHECK (amount_minor > 0),
+        item_names TEXT,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (transaction_id, category_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_splits_transaction ON transaction_category_splits(transaction_id);
+    CREATE INDEX IF NOT EXISTS idx_splits_category ON transaction_category_splits(category_id);
+    """
+
+    // MARK: - 015 身份标签（"这笔钱是给我儿子花的"）
+
+    /// 015：**身份标签**。
+    ///
+    /// 用户需求与纠结：*"要不要加一个身份标签，比如这笔钱是给我儿子花的……
+    /// 但是有些钱比如超市购物是没办法分清楚的是共享的，所以我对加标签有点纠结。"*
+    ///
+    /// 设计结论（已与用户确认）：标签是**加性**的，不是**划分**的。
+    ///   · `beneficiary_tag_id` **可空** —— NULL 就是「未归属」，不是错误；
+    ///   · 不为"分完总支出"做任何约束（那正是用户纠结的根源）；
+    ///   · 报表必须**常驻显示「未归属」一行**，绝不拿"各人合计"冒充总支出。
+    ///
+    /// 独立一张表而不是复用 `categories`：它是另一条语义轴，
+    /// 混进去会让分类选择器里出现「儿子」这种选项。
+    static let migration015BeneficiaryTags = """
+    CREATE TABLE IF NOT EXISTS beneficiary_tags (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
+        sort_order INTEGER NOT NULL DEFAULT 0
+    );
+    ALTER TABLE transactions ADD COLUMN beneficiary_tag_id TEXT REFERENCES beneficiary_tags(id);
+    CREATE INDEX IF NOT EXISTS idx_transactions_beneficiary ON transactions(beneficiary_tag_id);
+    """
+
+    // MARK: - 016 学习事件（自学习/自进化的进料口）
+
+    /// 016：**学习观察事件**。
+    ///
+    /// 用户把这个系统的核心特征定为"自学习、自进化"：
+    /// *"LLM 就像一个传感器，拿到数据，进行推理获得洞见，然后不断进化"*。
+    ///
+    /// 这张表就是**传感器的输出**：每次"AI 猜了什么 / 用户改成了什么"都记一条。
+    /// 此前这个信号**完全丢失**——分类学得到（写了映射），
+    /// 但"改了多少次、哪种输入方式更容易错、改动有没有让错误变少"全都答不出来。
+    ///
+    /// 字段级变化存成 JSON：变化是**一条事件里的多个字段**，
+    /// 拆成多行会让"这一次观察"的语义被拆散（分母就不好数了）。
+    static let migration016LearningEvents = """
+    CREATE TABLE IF NOT EXISTS learning_events (
+        id TEXT PRIMARY KEY,
+        occurred_at TEXT NOT NULL,
+        subject_kind TEXT NOT NULL,
+        subject_value TEXT,
+        changes_json TEXT NOT NULL,
+        provenance TEXT NOT NULL CHECK (provenance IN ('ledger','observation')),
+        modality TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_learning_events_time ON learning_events(occurred_at);
+    CREATE INDEX IF NOT EXISTS idx_learning_events_modality ON learning_events(modality);
+
+    CREATE TABLE IF NOT EXISTS learning_applications (
+        insight_id TEXT PRIMARY KEY,
+        applied_at TEXT NOT NULL,
+        action_json TEXT NOT NULL,
+        target REAL NOT NULL,
+        measured_field TEXT,
+        reverted_at TEXT
+    );
+    """
+
+    /// 017：给回测记录加上"作用的输入方式"。
+    ///
+    /// 用户明确要求"了解用户的习惯，比如语音、打字、还是拍照"——
+    /// 那么"改动有效吗"就必须**在同一个输入方式内**比较。
+    /// 不加这一列，一条"语音金额"的改动会被同期的拍照好成绩稀释成"已达标"（实测踩到）。
+    static let migration017ApplicationModality = """
+    ALTER TABLE learning_applications ADD COLUMN measured_modality TEXT;
+    """
+
+    /// 018：重复计划也要能记住"这笔是给谁的"。
+    ///
+    /// 生成路径不走 `draft()`（金额/分类/账户都来自计划），所以没有这个字段
+    /// 就没有地方记住归属 → 生成的新一期**静默丢掉标签**。
+    static let migration018RecurringBeneficiary = """
+    ALTER TABLE recurring_plans ADD COLUMN beneficiary_tag_id TEXT REFERENCES beneficiary_tags(id);
     """
 }

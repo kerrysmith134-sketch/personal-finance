@@ -20,6 +20,17 @@
 | [05-product](docs/05-product.md) | 4 Tab IA、三条 Golden Path、Safe-to-Spend 唯一公式 |
 | [06-testing](docs/06-testing.md) | Golden Case 体系、Property Tests、Release Gates |
 | [07-compliance](docs/07-compliance.md) | 中国区 + 全球合规清单、商标 M0、定价待办 |
+| [27-development-invariants](docs/27-development-invariants.md) | **四条开发铁律**（写入路径清单 / 门禁信退出码 / 备份覆盖个人化数据 / 迁移幂等），每条都有静态检查兜底 |
+
+## 提交前必跑
+
+```bash
+./scripts/gate.sh          # 构建 → 全部测试（信退出码）→ App 模拟器构建
+```
+
+**不要**用 `swift test | grep -c 'error: -['` 判断是否全绿——
+编译失败时那个计数是 0，会把"构建挂了"误报成"全绿"（真发生过两轮）。
+详见 [四条开发铁律](docs/27-development-invariants.md)。
 
 ## 工程结构（冻结）
 
@@ -65,10 +76,16 @@ swift build && swift test   # 内核与数据层（macOS 可跑）
 - [x] **v1.1 升级 1** Apple Foundation Models 端侧 Provider（三层路由：规则→端侧→云端，免费/离线/私有）
 - [x] **v1.1 升级 2** 支付宝/微信账单导入适配器（GBK 解码 + 交易号幂等 + 状态过滤，Me 页入口）
 - [x] **v1.1 收尾** Me 页管理接线（分类删除归「其他」/账户设默认滑操作）+ AI 审计链查看 + StoreKit 2 订阅骨架（FeatureGate：核心记账永久免费）
-- [ ] **Phase 4c** TestFlight（需 Apple 开发者账号）
-- [ ] **Phase 5** Decision/Action/Chief-of-Staff v0 → 双区提审
+- [x] **Phase 5** Decision/Action/Chief-of-Staff v0（Episode/优先级仲裁/注意力预算）+ 端侧适配器预研 + App Intents
+- [x] **v1.2** 小票 OCR（Vision + 可选百度云交叉验证）/ 债务决策 / 分类预算 / Spotlight / 报表增强 / 无障碍合规
+- [x] **v1.3 评审收口** ModelRouter 接线 / Agentic 上下文预算 / 云端金额证据门槛 / 隐私材料与代码对齐 / P2 细节全清（见 [评审报告](docs/reviews/REVIEW-2026-10-13.md)）
+- [ ] **Phase 4c** TestFlight（需 Apple 开发者账号——这是 TestFlight/真机/iCloud/小组件/StoreKit 的总闸门）
+- [ ] **发布前收尾** 见 [docs/reviews/REVIEW-2026-10-13.md](docs/reviews/REVIEW-2026-10-13.md) §5
 
 ```bash
-swift build && swift test   # 150 个测试全绿（14 轮 TDD：含模糊测试/并发/溢出/CRLF 字素簇等边界）
+swift build && swift test   # 839 个 XCTest 用例全绿（1033 个测试函数；3 项墙钟基准默认跳过，YZ_PERF=1 开启）
 cd App && xcodegen generate  # 生成 iOS 工程（需要 brew install xcodegen）
 ```
+
+> 进度与缺口的**唯一权威口径**是 [docs/reviews/REVIEW-2026-10-13.md](docs/reviews/REVIEW-2026-10-13.md)：
+> 它逐条回到代码验证（本项目的主要失败模式是"文档写 ✅、代码其实没接线"）。

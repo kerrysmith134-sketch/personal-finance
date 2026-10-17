@@ -55,8 +55,9 @@ final class ExporterTests: XCTestCase {
         let backup = try LedgerExporter.decodeBackup(data)
         // v2：备份额外携带"分类/商户 ID→名字"（换机后重连引用）；
         // v3：再加"导出时的账本版本"（事后能回答"这份备份是哪一版"，撕裂也能自查）。
+        // v4：再加"个人化数据"（标签/学到的词/小票拆分）——不带它们换机即**静默丢失**。
         // 老文件仍可解码：新增字段全部是可选，由 OldBackupWithoutNewFieldsStillDecodes 守着。
-        XCTAssertEqual(backup.schemaVersion, 3)
+        XCTAssertEqual(backup.schemaVersion, 4)
         XCTAssertEqual(backup.accounts.count, 1)
         XCTAssertEqual(backup.transactions.first?.id, tx.id)
         XCTAssertEqual(backup.transactions.first?.amount.minorUnits, 2_500)

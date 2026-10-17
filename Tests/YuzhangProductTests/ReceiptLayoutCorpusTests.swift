@@ -200,6 +200,19 @@ final class ReceiptLayoutCorpusTests: XCTestCase {
         XCTAssertTrue(total?.mismatch == true, "必须标为需要核对")
     }
 
+    /// 券抵扣票在**带字高**（设备端真实情况）时也必须如实提示核对。
+    /// 曾经的错法：`实付： 0.00` 那一行去"最大字号金额"那里借了 300，
+    /// 界面显示成「识别依据：实付 ¥300」且高置信——与票面写的 0 直接矛盾。
+    func testVoucherReceiptWithHeightsStaysHonest() {
+        let lines = ["小馆·家常菜", "品项费： 300.00", "应收： 300.00", "团购券： 300.00", "实付： 0.00"]
+        // 让「品项费 300.00」成为票面最大字号金额（复刻设备端的强调信号）
+        let heights: [Double] = [0.02, 0.06, 0.02, 0.02, 0.02]
+        let total = ReceiptOCR.extractTotal(in: lines, heights: heights, amountHeights: heights)
+        XCTAssertNotEqual(total?.keyword, "实付", "票面写着实付 0，不该报成「实付 300」")
+        XCTAssertEqual(total?.confidence, .low, "实际：\(String(describing: total))")
+        XCTAssertTrue(total?.mismatch == true, "必须请用户核对")
+    }
+
     /// 反面：刷卡小票上的「收款： -609.00」（负数）**不该**被当成"全额抵扣"去请求核对。
     func testCardPaymentNegativeCollectionIsNotFlaggedAsVoucher() {
         let total = ReceiptOCR.extractTotal(in: ["小馆", "应收： 697.00", "优惠： 88.00",

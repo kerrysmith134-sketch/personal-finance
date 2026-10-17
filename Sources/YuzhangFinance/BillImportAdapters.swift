@@ -1,4 +1,5 @@
 import Foundation
+import YuzhangShared
 import CryptoKit
 import YuzhangDomain
 
@@ -59,7 +60,9 @@ public enum BillImporter {
             .replacingOccurrences(of: ",", with: "")
             .trimmingCharacters(in: .whitespaces)
         guard let amount = Double(cleaned), amount > 0 else { return nil }
-        return Int64((amount * 100).rounded())
+        // 账单文件是**外部输入**：金额字段出现 1e26 会让 Int64 trap → 崩溃。
+        // 统一走 `YuanConversion`（非法即 nil，由调用方报"这一行金额读不出来"）。
+        return YuanConversion.minorUnits(fromYuan: amount)
     }
 
     /// 切分一行 CSV。**必须处理引号**：账单里的商品名/备注常含逗号
@@ -212,7 +215,10 @@ extension BillFormatAdapter {
                 // 账单文件里没有账户信息 → 走默认账户（这是合理的默认，不是丢失字段）
                 accountName: nil,
                 destinationAccountName: nil,
-                idempotencyKey: IdempotencyKey("bill:\(platform):\(billNumber)")
+                idempotencyKey: IdempotencyKey("bill:\(platform):\(billNumber)"),
+                // 账单适配器逐条产出（不是逐行文本），用条目序号当行号：
+                // 用户看到的是"第 N 条"，与文件里的位置一一对应。
+                sourceLine: rows.count + 1
             ))
         }
         return (rows, errors)

@@ -93,183 +93,6 @@ public final class RecordSession {
     }
 }
 
-// MARK: - 确认卡片
-
-public struct ConfirmationCardView: View {
-    @Binding var session: RecordSession
-    @GestureState private var dragX: CGFloat = 0
-    @State private var showSuccess = false
-    let formatter: (Money) -> String
-    /// 编辑面板的可选候选（PRD §9.2：金额与分类是最高频修改项）。
-    var categories: [CategoryRecord] = []
-    var accounts: [Account] = []
-    let onConfirm: () -> Void
-    let onDiscard: () -> Void
-
-    public init(
-        session: Binding<RecordSession>,
-        formatter: @escaping (Money) -> String,
-        categories: [CategoryRecord] = [],
-        accounts: [Account] = [],
-        onConfirm: @escaping () -> Void,
-        onDiscard: @escaping () -> Void
-    ) {
-        _session = session
-        self.formatter = formatter
-        self.categories = categories
-        self.accounts = accounts
-        self.onConfirm = onConfirm
-        self.onDiscard = onDiscard
-    }
-
-    public var body: some View {
-        ZStack {
-            if let draft = session.draft, session.phase == .pendingConfirmation {
-                card(for: draft)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
-            if showSuccess {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 56))
-                    .foregroundStyle(.green)
-                    .symbolEffect(.bounce)
-                    .transition(.scale.combined(with: .opacity))
-            }
-        }
-        .animation(.spring(duration: 0.35), value: session.phase)
-        .onChange(of: session.phase) { _, newPhase in
-            if newPhase == .recorded {
-                Haptics.success()
-                withAnimation { showSuccess = true }
-                Task {
-                    try? await Task.sleep(for: .seconds(0.8))
-                    withAnimation { showSuccess = false }
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func card(for draft: TransactionDraft) -> some View {
-        VStack(alignment: .leading, spacing: YZSpacing.medium) {
-            HStack {
-                typeBadge(draft.type)
-                Spacer()
-                if draft.extraction.confidence.value >= 0.85 {
-                    Text("已记住")
-                        .font(YZTypography.meta)
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            if let merchant = draft.extraction.merchant {
-                Text(merchant).font(YZTypography.title)
-            }
-
-            // 引擎的说明（例如"按你的自主授权设置，这次没替你分类"）。
-            // 调低自主授权后行为会变，**必须能解释为什么**——否则用户只会以为坏了。
-            ForEach(draft.notes, id: \.self) { note in
-                Label(note, systemImage: "info.circle")
-                    .font(YZTypography.meta)
-                    .foregroundStyle(.secondary)
-            }
-
-            TextField("金额", text: $session.editedAmountText)
-                .font(YZTypography.amount)
-                .monospacedDigit()
-                .modifier(AmountKeyboard())
-
-            HStack(spacing: YZSpacing.medium) {
-                if !categories.isEmpty {
-                    Picker(selection: Binding(
-                        get: { draft.resolvedCategoryID },
-                        set: { newValue in session.updateDraft { $0.resolvedCategoryID = newValue } }
-                    )) {
-                        Text("未分类").tag(CategoryID?.none)
-                        ForEach(categories, id: \.id) { category in
-                            Text(category.name).tag(CategoryID?.some(category.id))
-                        }
-                    } label: { Label("分类", systemImage: "tag") }
-                    .pickerStyle(.menu)
-                } else if let category = draft.extraction.category {
-                    Label(category, systemImage: "tag")
-                }
-                if !accounts.isEmpty {
-                    Picker(selection: Binding(
-                        get: { draft.resolvedAccountID },
-                        set: { newValue in session.updateDraft { $0.resolvedAccountID = newValue } }
-                    )) {
-                        ForEach(accounts, id: \.id) { account in
-                            Text(account.name).tag(AccountID?.some(account.id))
-                        }
-                    } label: { Label("账户", systemImage: "creditcard") }
-                    .pickerStyle(.menu)
-                } else if let account = draft.extraction.accountHint {
-                    Label(account, systemImage: "creditcard")
-                }
-                if let note = draft.extraction.note {
-                    Text(note).foregroundStyle(.secondary)
-                }
-            }
-            .font(YZTypography.meta)
-
-            HStack {
-                Button("丢弃", role: .destructive, action: onDiscard)
-                    .keyboardShortcut(.cancelAction)
-                Spacer()
-                Button("确认入账", action: onConfirm)
-                    .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.defaultAction)
-            }
-        }
-        .padding(YZSpacing.large)
-        .background(
-            (dragX > 20 ? Color.green.opacity(0.12) : dragX < -20 ? Color.red.opacity(0.10) : Color.clear),
-            in: RoundedRectangle(cornerRadius: YZRadius.card)
-        )
-        .background(.background.secondary, in: RoundedRectangle(cornerRadius: YZRadius.card))
-        .overlay(alignment: dragX > 40 ? .leading : dragX < -40 ? .trailing : .center) {
-            if abs(dragX) > 40 {
-                Image(systemName: dragX > 0 ? "checkmark.circle.fill" : "trash.circle.fill")
-                    .font(.system(size: 32))
-                    .foregroundStyle(dragX > 0 ? .green : .red)
-                    .padding(.horizontal, YZSpacing.large)
-                    .transition(.opacity)
-            }
-        }
-        .offset(x: dragX)
-        .gesture(
-            DragGesture(minimumDistance: 12)
-                .updating($dragX) { value, state, _ in
-                    state = value.translation.width // 跟手
-                }
-                .onEnded { value in
-                    // 右滑确认 / 左滑丢弃（PRD §9.2 冻结交互）
-                    if value.translation.width > 60 {
-                        Haptics.light()
-                        onConfirm()
-                    } else if value.translation.width < -60 {
-                        Haptics.warning()
-                        onDiscard()
-                    } else {
-                        Haptics.selection()
-                    }
-                }
-        )
-    }
-
-    @ViewBuilder
-    private func typeBadge(_ type: TransactionType) -> some View {
-        let (text, symbol): (String, String) = switch type {
-        case .expense: ("支出", "arrow.up.circle")
-        case .income: ("收入", "arrow.down.circle")
-        case .transfer: ("转账", "arrow.left.arrow.right.circle")
-        case .refund: ("退款", "arrow.uturn.left.circle")
-        }
-        Label(text, systemImage: symbol).font(YZTypography.meta)
-    }
-}
-
 // MARK: - 记账输入区（Tell）
 
 public struct RecordInputView<Accessory: View>: View {
@@ -599,11 +422,6 @@ public struct SafeToSpendCard: View {
         .padding(.horizontal, YZSpacing.large)
         .animation(.snappy, value: state.ledgerVersion)
     }
-
-    private func fmt(_ v: Int64) -> String {
-        // 同一处决定金额长什么样（此前这里固定两位小数，与其他页面不一致）
-        YZMoney.format(minor: v)
-    }
 }
 
 // MARK: - 设计 tokens（Sprint 84：语义 token，不定义页面色；金融数字 monospacedDigit）
@@ -613,8 +431,10 @@ public enum YZSpacing {
     public static let medium: CGFloat = 12
     public static let large: CGFloat = 16
     /// 输入条内控件的边长（语音 / 附件 / 发送三者同尺寸）。
-    /// 42pt 同时满足 44pt 触控目标的容差与胶囊内不显臃肿——三者一样大才像一个输入器。
-    public static let barControlSide: CGFloat = 42
+    /// **44pt**：Apple HIG 的触控目标下限，也是无障碍验收的硬指标
+    /// （此前是 42pt，虽然只差 2pt，但在"最小可点尺寸"这种硬要求上不该打折扣；
+    /// 三个控件一样大，44pt 在胶囊里依然不显臃肿）。
+    public static let barControlSide: CGFloat = 44
 }
 
 public enum YZRadius {
@@ -687,13 +507,3 @@ public enum SystemSettings {
     }
 }
 
-/// iOS 小数键盘；macOS 无此修饰符（跨平台编译）。
-struct AmountKeyboard: ViewModifier {
-    func body(content: Content) -> some View {
-        #if os(iOS)
-        content.keyboardType(.decimalPad)
-        #else
-        content
-        #endif
-    }
-}

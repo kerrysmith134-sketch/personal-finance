@@ -19,6 +19,12 @@ public struct ImportRow: Sendable {
     let accountName: String?
     let destinationAccountName: String?
     let idempotencyKey: IdempotencyKey
+    /// 这一行在**源文件里的行号**（1 基，含表头）。
+    ///
+    /// 为什么必须带：`confirm` 阶段的失败（缺对方账户、账户币种不符、外键拒绝…）
+    /// 此前一律报 `line: 0`，用户面对"有 3 行导入失败"**无从下手**，
+    /// 只能把整个文件重新看一遍。诊断能力直接决定这个功能能不能用。
+    let sourceLine: Int
 }
 
 public struct ImportError: Hashable, Sendable {
@@ -156,7 +162,8 @@ public enum CSVImporter {
                 note: value(fields, "note"),
                 accountName: value(fields, "account"),
                 destinationAccountName: value(fields, "destination_account"),
-                idempotencyKey: IdempotencyKey("import:" + txID.uuidString)
+                idempotencyKey: IdempotencyKey("import:" + txID.uuidString),
+                sourceLine: lineNo
             ))
         }
         return ImportPreview(valid: valid, errors: errors, skippedInactive: skippedInactive)
@@ -208,12 +215,12 @@ public enum CSVImporter {
                 var destinationID: AccountID?
                 if row.type == .transfer {
                     guard let name = row.destinationAccountName, !name.isEmpty else {
-                        failed.append(ImportError(line: 0, reason: "转账行缺少 destination_account（不知道转给谁）")); continue
+                        failed.append(ImportError(line: row.sourceLine, reason: "转账行缺少 destination_account（不知道转给谁）")); continue
                     }
                     let destination = try await resolveAccount(named: name, currency: row.currency, in: accounts, ledger: ledger)
                     if !accounts.contains(where: { $0.id == destination.id }) { accountsCreated += 1 }
                     guard destination.id != account.id else {
-                        failed.append(ImportError(line: 0, reason: "转出与转入是同一个账户")); continue
+                        failed.append(ImportError(line: row.sourceLine, reason: "转出与转入是同一个账户")); continue
                     }
                     destinationID = destination.id
                 }
@@ -249,7 +256,7 @@ public enum CSVImporter {
                 ))
                 if outcome.isNew { imported += 1 }
             } catch {
-                failed.append(ImportError(line: 0, reason: String(describing: error)))
+                failed.append(ImportError(line: row.sourceLine, reason: String(describing: error)))
             }
         }
         // 幂等命中走 existingTransaction 分支返回首次结果，不算冲突——用导入前后的差值校正重复数

@@ -29,12 +29,15 @@
 
 | 项 | 状态 | 说明 |
 |---|---|---|
-| 端侧 LLM Provider | ❌ → **升级项 1** | LLMGateway 抽象已就位，只差 iOS 26 Provider 实现 |
-| 支付宝/微信账单适配器 | ❌ → **升级项 2** | 导入链路已就位，缺格式适配器（含 GBK 编码、列映射、去重键） |
-| 交互式锁屏小组件 | ❌ | iOS 17+ WidgetKit + App Intents 按钮直达语音记账（需签名） |
-| Model Router 正式化 | 🟡 | 冻结架构的 Need→Complexity→Risk→Privacy→Latency→Cost 路由目前是硬编码顺序 |
-| 10 万笔 CI 长跑基准 | ❌ | 1 万笔阈内已验，全量放 CI 定时任务 |
-| Evidence 追溯 UI | ❌ | 数据在（Answer.evidence），缺下钻界面 |
+| 端侧 LLM Provider | ✅ 已完成 | `FoundationModelsProvider`（iOS 26 可用性检查 + 老系统回落） |
+| 支付宝/微信账单适配器 | ✅ 已完成 | `BillImportAdapters` + GB18030 解码 + 交易号幂等 |
+| 交互式锁屏小组件 | 🔒 阻塞 | iOS 17+ WidgetKit + App Intents；需付费账号（快照层已就绪） |
+| **Model Router 正式化** | ✅ **2026-10-13 完成** | **已接线**：`TransactionAgent.extract` 按 `ModelRouter.route` 决策。同时发现并修正"短输入被 `inputLength > 12` 静默挡在云端之外"（阈值属不冻结项） |
+| Agentic 上下文预算 | ✅ **2026-10-13 补充** | 端侧窗口只有 4,096 token（OS 26 / M1-M2）→ `AgentContextBudget` 按窗口裁剪工具输出并显式告知模型 |
+| 10 万笔 CI 长跑基准 | 🟡 | `LongBenchmark` 已存在（`YZ_LONG_BENCHMARK=1` 开启）；接入 CI 定时任务未做 |
+| Evidence 追溯 UI | ✅ 已完成 | `AskEvidenceLink` + 证据链下钻（此前评审已确认） |
+
+> 执行明细与新增门禁见 [reviews/REVIEW-2026-10-13.md](reviews/REVIEW-2026-10-13.md) §7。
 
 ## 三、升级路线
 

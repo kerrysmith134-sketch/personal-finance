@@ -105,7 +105,7 @@ private var perfModeEnabled: Bool { ProcessInfo.processInfo.environment["YZ_PERF
             for input in inputs { _ = ChineseRuleParser.parse(input) }
             best = min(best, Date().timeIntervalSince(start))
         }
-        XCTAssertLessThan(best, 0.5, "100 条解析最好成绩 \(best)s（3 轮）")
+        XCTAssertLessThan(best, PerformanceBudget.localParseSeconds, "100 条解析最好成绩 \(best)s（3 轮）")
     }
 
     /// 万笔入账 + 全量重放：验证索引与重放路径（10 万笔的全量基线属 CI 长跑，此处 1 万笔阈内验证）。
@@ -129,7 +129,7 @@ private var perfModeEnabled: Bool { ProcessInfo.processInfo.environment["YZ_PERF
         // **数量级守卫**：1 万笔入账正常约 20–30s，本机在当前负载（用户另一个项目在跑 UI 测试、
         // load 常驻 100+）下实测 140–260s。这条预算的存在意义是拦住 10 倍级劣化，
         // 不是判断 2 倍差异（那取决于机器忙不忙，单次墙钟无法区分）。
-        XCTAssertLessThan(insertElapsed, 300, "1 万笔入账耗 \(insertElapsed)s（数量级守卫，正常 20–30s）")
+        XCTAssertLessThan(insertElapsed, PerformanceBudget.bulkInsert10kSeconds, "1 万笔入账耗 \(insertElapsed)s（数量级守卫，正常 20–30s）")
 
         // 读一次数据，重放 3 次取**最好成绩**：重放是纯计算，重复成本可忽略，
         // 而单次墙钟在并行/后台负载下会翻倍（本轮实测多次假红）。
@@ -147,7 +147,7 @@ private var perfModeEnabled: Bool { ProcessInfo.processInfo.environment["YZ_PERF
             )
             replayElapsed = min(replayElapsed, Date().timeIntervalSince(replayStart))
         }
-        XCTAssertLessThan(replayElapsed, 10, "1 万笔重放最好成绩 \(replayElapsed)s（3 轮）")
+        XCTAssertLessThan(replayElapsed, PerformanceBudget.replay10kSeconds, "1 万笔重放最好成绩 \(replayElapsed)s（3 轮）")
         let txCount = try await store.fetchTransactions().count
         XCTAssertEqual(txCount, 10_000)
         let finalBalance = state.balance(of: account.id)?.minorUnits ?? 0

@@ -112,10 +112,20 @@ public enum AgentRuntime {
         }
     }
 
+    /// 只有"再试一次有意义"的错误才重试。
+    ///
+    /// · `providerUnavailable`（网络/5xx/超时）→ 值得重试。
+    /// · `malformedResponse`（信封坏掉、content 为空/被截断）→ **也值得重试一次**：
+    ///   这是随机的传输/截断问题，重试常常就好了。此前它被并进 `.refusal`
+    ///   （"模型拒绝回答"）而**永不重试**，用户只看到"AI 没回答"。
+    /// · `refusal`（模型明确拒绝）→ 重试不会有用的。
+    /// · `schemaViolation`（模型给了内容、但结构不符我们的 schema）→ 同一提示重试
+    ///   通常还是不符；而且如果是**我们的** schema bug，重试只是浪费一次调用。
+    ///   所以按"不可重试"处理，如实降级。
     public static func isTransient(_ error: Error) -> Bool {
         guard let gatewayError = error as? LLMGatewayError else { return false }
         switch gatewayError {
-        case .providerUnavailable: return true
+        case .providerUnavailable, .malformedResponse: return true
         case .refusal, .schemaViolation: return false
         }
     }
@@ -167,7 +177,7 @@ public enum AgentRuntime {
             if deadlineExceeded() {
                 return AgentRunOutcome(
                     turn: AgentTurn(answer: "", toolCalls: executedCalls, usedAI: false,
-                                    fallbackReason: "运行时限 \\(Int(config.maxTotalSeconds))s 已到，降级为确定性回答"),
+                                    fallbackReason: "运行时限 \(Int(config.maxTotalSeconds))s 已到，降级为确定性回答"),
                     trace: AgentRuntimeTrace(resumed: resumed, planningRetries: retries,
                                              elapsedSeconds: clock.now().timeIntervalSince(startedAt),
                                              degradedReason: "deadline")
@@ -187,7 +197,7 @@ public enum AgentRuntime {
                 await checkpointStore?.clear(forKey: checkpointKey)
                 return AgentRunOutcome(
                     turn: AgentTurn(answer: "", toolCalls: executedCalls, usedAI: false,
-                                    fallbackReason: "规划失败：\\(error)"),
+                                    fallbackReason: "规划失败：\(error)"),
                     trace: AgentRuntimeTrace(resumed: resumed, planningRetries: retries,
                                              elapsedSeconds: clock.now().timeIntervalSince(startedAt),
                                              degradedReason: "planning failed")
@@ -243,7 +253,7 @@ public enum AgentRuntime {
             await checkpointStore?.clear(forKey: checkpointKey)
             return AgentRunOutcome(
                 turn: AgentTurn(answer: "", toolCalls: executedCalls, usedAI: false,
-                                fallbackReason: "作答失败：\\(error)"),
+                                fallbackReason: "作答失败：\(error)"),
                 trace: AgentRuntimeTrace(resumed: resumed, planningRetries: retries,
                                          elapsedSeconds: clock.now().timeIntervalSince(startedAt),
                                          degradedReason: "composing failed")

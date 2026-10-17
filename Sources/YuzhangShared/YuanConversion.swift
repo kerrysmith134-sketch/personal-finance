@@ -1,0 +1,44 @@
+import Foundation
+
+/// **元 → 分**的唯一实现，**绝不 trap**。
+///
+/// ## 为什么必须集中在一处
+///
+/// `Int64(someDouble)` 在数值超出可表示范围时**直接 trap**（进程崩溃），
+/// 而"看起来无害"的写法 `Int64((value * 100).rounded())` 到处都在用。
+///
+/// 这个坑在本项目里**反复出现过 4 次以上**：
+///   · `AgentKernel` 里 `String(Int(d))`（已修，引入 `SafeNumber`）；
+///   · `ReceiptInterpreter` 的金额与逐项校验（已修，加了 `isFinite && abs(...) <= 1e12`）；
+///   · `AgentTools` 的金额（已修）；
+///   · **`ReceiptInterpreter.freeTextCitesUnstatedNumber` 漏修**（模型自由文本生成器
+///     ——提示注入可让它输出 25 位数字 → 崩溃）；
+///   · **`ReceiptOCR` 的两处金额解析漏修**（OCR 把长编号读成带小数的数）。
+///
+/// "每处各自写一遍保护"就是会漏。所以这里只留一份，并由静态检查
+/// （`testNoRawInt64ConversionFromDouble`）禁止再写裸转换。
+public enum YuanConversion {
+    /// 允许的最大金额（元）：1 万亿。超过它的一律视为**解析噪声**，不是金额。
+    ///
+    /// 选这个上限的理由：它远大于任何真实记账金额（含房价、车价），
+    /// 又远小于 `Double` 精度失效区，避免"看似成功、实则被浮点吃掉精度"。
+    public static let maxYuan: Double = 1e12
+
+    /// Double 的精确整数上界（`2^53`）。超过它 `Double` 已无法精确表示整数。
+    static let exactIntegerBound: Double = 9_007_199_254_740_992
+
+    /// 「元」→「分」。非法（非有限 / 超量级 / 溢出）返回 **nil**，绝不 trap。
+    public static func minorUnits(fromYuan yuan: Double) -> Int64? {
+        guard yuan.isFinite, abs(yuan) <= maxYuan else { return nil }
+        let scaled = (yuan * 100).rounded()
+        guard scaled.isFinite, abs(scaled) <= exactIntegerBound else { return nil }
+        return Int64(scaled)
+    }
+
+    /// 「元」文本 →「分」。解析失败或非法同样返回 nil。
+    public static func minorUnits(fromYuanText text: String) -> Int64? {
+        let cleaned = text.replacingOccurrences(of: ",", with: "")
+        guard let yuan = Double(cleaned) else { return nil }
+        return minorUnits(fromYuan: yuan)
+    }
+}

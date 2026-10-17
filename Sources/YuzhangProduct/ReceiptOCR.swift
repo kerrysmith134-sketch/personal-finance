@@ -1,4 +1,5 @@
 import Foundation
+import YuzhangShared
 import os
 import ImageIO
 import Vision
@@ -320,6 +321,22 @@ public enum ReceiptOCR {
         // 汇总区的"标签列 ↔ 金额列"按顺序配对（应对金额列整体偏移的小票）
         let orderedPairs = orderedSummaryPairs(in: lines)
 
+        // 仅在"有抵扣行"时才把"实付 0"当成全额抵扣——否则会误伤刷卡小票：
+        // 那张真实小票上「收款： -609.00」（刷卡时显示成负数）也满足"非正数"，但它并不需要复核。
+        let hasCoverageLine = lines.contains { line in
+            ["券", "抵扣", "兑换", "积分", "卡扣", "已兑"].contains { line.contains($0) }
+        }
+        let paidLineIsZero = hasCoverageLine && lines.contains { line in
+            paidKeywords.contains { line.lowercased().contains($0.lowercased()) }
+                && !parseAmountTokens(line).isEmpty
+                && parseAmountTokens(line).allSatisfy { $0 <= 0 }
+        }
+        func reviewed(_ total: ReceiptTotal) -> ReceiptTotal {
+            guard paidLineIsZero else { return total }
+            return ReceiptTotal(amountMinor: total.amountMinor, line: total.line, keyword: total.keyword,
+                                confidence: .low, mismatch: true)
+        }
+
         var paid: (amount: Int64, line: String, keyword: String, priority: Int)?
         var sum: (amount: Int64, line: String, keyword: String, priority: Int)?
         var subtotal: (amount: Int64, line: String, keyword: String, priority: Int)?
@@ -362,30 +379,14 @@ public enum ReceiptOCR {
             let sumDisagrees = sum.map { $0.amount != paid.amount } ?? false
             let emphasisDisagrees = emphasis.map { $0.amount != paid.amount } ?? false
             let mismatch = sumDisagrees || emphasisDisagrees
-            return ReceiptTotal(amountMinor: paid.amount, line: paid.line, keyword: paid.keyword,
-                                confidence: mismatch ? .medium : .high, mismatch: mismatch)
+            return reviewed(ReceiptTotal(amountMinor: paid.amount, line: paid.line, keyword: paid.keyword,
+                                         confidence: mismatch ? .medium : .high, mismatch: mismatch))
         }
         // 汇总区的标签被 OCR 丢掉时（实测芙蓉堂小票：标签一个都没读出来，只剩 5 个裸数字），
         // 关键词层全线失效。这时用**区块内部的算术**认实收：应收 − 优惠 = 实收。
         // 排在关键词层之后、明细求和之前——有关键词时关键词更明确，没关键词时它比"猜哪行像商品行"可靠得多。
         // 票面明确写着"实付 0.00"（券/卡/积分全额抵扣）时，我们却给出别的数 → 必须让用户看一眼。
         // 这类票的真实支出是 0（或早先买券的那笔），静默记成 300 会与那笔重复。
-        // 仅在"有抵扣行"时才把"实付 0"当成全额抵扣——否则会误伤刷卡小票：
-        // 那张真实小票上「收款： -609.00」（刷卡时显示成负数）也满足"非正数"，但它并不需要复核。
-        let hasCoverageLine = lines.contains { line in
-            ["券", "抵扣", "兑换", "积分", "卡扣", "已兑"].contains { line.contains($0) }
-        }
-        let paidLineIsZero = hasCoverageLine && lines.contains { line in
-            paidKeywords.contains { line.lowercased().contains($0.lowercased()) }
-                && !parseAmountTokens(line).isEmpty
-                && parseAmountTokens(line).allSatisfy { $0 <= 0 }
-        }
-        func reviewed(_ total: ReceiptTotal) -> ReceiptTotal {
-            guard paidLineIsZero else { return total }
-            return ReceiptTotal(amountMinor: total.amountMinor, line: total.line, keyword: total.keyword,
-                                confidence: .low, mismatch: true)
-        }
-
         // 汇总区算术（不依赖标签文字）：标签读错时它比"应收"更接近事实。
         if let regionNet = summaryRegionNet(in: lines), !implausiblySmall(regionNet.amount) {
             if sum == nil || sum!.amount == regionNet.gross {
@@ -485,6 +486,17 @@ public enum ReceiptOCR {
         // 情形 0（最可靠）：汇总区按顺序配对的结果——金额列整体偏移时，几何邻近必然配错
         if let ordered { return (ordered.amount, ordered.sourceLine) }
 
+        // 行内**明确写了一个 0**（如「实付： 0.00」）→ 票面已经给了答案（全额抵扣/免单），
+        // 不许再去邻行或"最大字号金额"那里借一个更大的数安到这一行上。
+        // 真实踩到：券全额抵扣的票（应收 300 / 团购券 300 / 实付 0.00）在设备端带字高时，
+        // 「实付 0.00」这一行去借了被强调的 300，于是界面上显示成"识别依据：实付 ¥300"且高置信——
+        // 与票面写的 0 直接矛盾，还与"早先买券那笔"重复记账。
+        //
+        // 判据必须收在 **== 0** 而不是 **<= 0**：负数不是"票面给的答案"，而是**折扣列**
+        // （真实烧烤店小票：「应付金额  -15.3」，隔壁列的会员价与标签被并成一行），
+        // 这种行的金额要靠汇总区顺序配对去认，用 <= 0 会把它整行判死、连配对结果一起丢掉。
+        if !parseAmountTokens(line).isEmpty, parseAmountTokens(line).allSatisfy({ $0 == 0 }) { return nil }
+
         // 情形 1：邻近的纯金额行
         let lower = max(0, index - 2)
         let upper = min(lines.count - 1, index + 2)
@@ -522,6 +534,140 @@ public enum ReceiptOCR {
         return (top.amount, top.line)
     }
 
+    /// 小票上的一条**商品明细**（阶段 2：结构化条目）。
+    ///
+    /// 用户需求原话：*"购物小票是对应不同分类的，比如零食、饮料这些食品类，
+    /// 还会买杂物比如锅碗瓢盆、油盐酱醋、买菜，这些是要分类归集的。"*
+    ///
+    /// 所以明细不能只求和——得留下**品名**，否则没法判断它是零食还是锅碗瓢盆。
+    public struct LineItem: Sendable, Equatable {
+        /// 品名（已剥掉数量/单价/小计那些数字）。
+        public let name: String
+        /// 该条目的金额（minor units）。
+        public let amountMinor: Int64
+        /// 原始行（追溯用：识别错时要能看出是从哪行读来的）。
+        public let rawLine: String
+
+        public init(name: String, amountMinor: Int64, rawLine: String) {
+            self.name = name
+            self.amountMinor = amountMinor
+            self.rawLine = rawLine
+        }
+    }
+
+    /// 抽取结构化条目。**与 `itemizedSum` 用同一套判定**（复用 `lineItemCandidates`），
+    /// 所以"条目合计"与"原求和"天然一致，不会出现两套口径各说各话。
+    static func lineItems(in lines: [String]) -> [LineItem] {
+        lineItemCandidates(in: lines).map { candidate in
+            LineItem(
+                name: lineItemName(candidate.text),
+                amountMinor: candidate.amountMinor,
+                rawLine: candidate.text
+            )
+        }
+    }
+
+    /// 从商品行里剥出**品名**。
+    ///
+    /// 中文小票的商品行形如：`可口可乐 500ml 3.50`、`锅铲 1 12.90`、
+    /// `白菜 2.35`、`抽纸*2 19.80`、`可乐 2x3.50 7.00`。
+    /// 数字是数量/规格/单价/小计，不作品名的一部分。
+    static func lineItemName(_ line: String) -> String {
+        var cleaned = line
+        // 先去掉数量×单价整块（`2x3.50` / `2*3.50` / `2 X 3.50`）
+        cleaned = cleaned.replacingOccurrences(
+            of: "[0-9]+\\s*[xX×*]\\s*[0-9]+(?:\\.[0-9]+)?", with: " ", options: .regularExpression
+        )
+        // 去掉数字（含小数点与千分位）
+        cleaned = cleaned.replacingOccurrences(
+            of: "[0-9][0-9,]*\\.[0-9]{2}|[0-9]+", with: " ", options: .regularExpression
+        )
+        // 去掉规格单位。**拉丁单位要按词边界删**——否则「果汁」里的 g 会被误删（中文词被腰斩）。
+        for unit in ["ml", "ML", "kg", "KG", "L", "g", "mg"] {
+            cleaned = cleaned.replacingOccurrences(
+                of: "\\b\(unit)\\b", with: " ", options: [.regularExpression, .caseInsensitive]
+            )
+        }
+        for unit in ["克", "升", "毫升", "包", "袋", "盒", "瓶", "只", "个", "份", "斤"] {
+            cleaned = cleaned.replacingOccurrences(of: unit, with: " ")
+        }
+        cleaned = cleaned.replacingOccurrences(of: "¥", with: " ")
+        cleaned = cleaned.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+        return cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// 规格量：`500ml`、`2x3.50`、`1.5kg`、`500 克`……它们**不是金额**。
+    ///
+    /// 必须在"数一数这行有几个数字"**之前**剥掉，否则：
+    ///   · `可口可乐 500ml 3.50` 有两个数字 → 被"行内恰好一个数字"拒掉（实测踩到）；
+    ///   · `可乐 2x3.50 7.00` 有三个数字 → 同样被拒，整票明细为空、拆分只能退回单一分类。
+    static let specificationPatterns = [
+        "[0-9]+(?:\\.[0-9]+)?\\s*[xX×*]\\s*[0-9]+(?:\\.[0-9]+)?",   // 2x3.50
+        "[0-9]+(?:\\.[0-9]+)?\\s*(?:ml|mL|ML|kg|KG|g|L|mg|克|千克|斤|升|毫升|包|袋|盒|瓶|只|个|份)",
+    ]
+
+    /// 剥掉规格量后剩下的文本（金额就在里面）。
+    static func strippingSpecifications(_ line: String) -> String {
+        var cleaned = line
+        for pattern in specificationPatterns {
+            cleaned = cleaned.replacingOccurrences(of: pattern, with: " ", options: .regularExpression)
+        }
+        return cleaned
+    }
+
+    /// 商品行的金额：取**剥掉规格量之后**的那个金额。
+    ///
+    /// 返回 nil = 这行不像商品行（数字太多太杂，无法确定哪个是金额）。
+    /// `可乐 2x3.50 7.00` → 7.00；`可口可乐 500ml 3.50` → 3.50。
+    static func itemAmountMinor(in line: String) -> Int64? {
+        let tokens = parseAmountTokens(strippingSpecifications(line))
+        guard tokens.count == 1, let amount = tokens.first, amount > 0 else { return nil }
+        return amount
+    }
+
+    /// 「像商品行」的行 + 其金额。`itemizedSum` 与 `lineItems` 共用这一处判定。
+    static func lineItemCandidates(in lines: [String]) -> [(text: String, amountMinor: Int64)] {
+        let exclude = paidKeywords + sumKeywords + subtotalKeywords + referenceKeywords
+            + ["优惠", "折扣", "减免", "抹零", "折后", "找零", "账单", "单号", "订单", "电话", "会员", "桌号", "时间", "日期"]
+        func isExcluded(_ line: String) -> Bool {
+            let lower = line.lowercased()
+            return exclude.contains { lower.contains($0.lowercased()) }
+        }
+        var candidates: [(text: String, amountMinor: Int64)] = []
+        var pendingName: String?
+        for line in lines {
+            if isExcluded(line) { pendingName = nil; continue }
+            let letters = line.rangeOfCharacter(from: .letters) != nil
+            let tokens = parseAmountTokens(line)
+            // 只有名字、没有金额的行 → 待配对
+            if letters, tokens.isEmpty {
+                pendingName = line
+                continue
+            }
+            if letters == false, tokens.count == 1, tokens[0] > 0, hasDecimalAmount(line),
+               let name = pendingName, name.rangeOfCharacter(from: .letters) != nil {
+                candidates.append((name + "  " + line, tokens[0]))
+                pendingName = nil
+                continue
+            }
+            pendingName = nil
+            // 商品行必须带文字说明（纯数字行多半是编号/数量）
+            guard letters else { continue }
+            // 规格量（`500ml` / `2x3.50`）先剥掉再定金额：否则这类行会被"多个数字"整个拒掉，
+            // 于是这类小票的明细一条都读不出来。
+            let amountLine = strippingSpecifications(line)
+            if amountLine != line {
+                guard let amount = itemAmountMinor(in: line) else { continue }
+                candidates.append((line, amount))
+                continue
+            }
+            guard tokens.count == 1, tokens[0] > 0 else { continue }
+            guard hasDecimalAmount(line) else { continue }
+            candidates.append((line, tokens[0]))
+        }
+        return candidates
+    }
+
     /// 明细行金额求和。识别"像商品行"的行，四条判定缺一不可。
     ///
     /// 为什么这么严：真实小票的失败正是"把非商品行当成钱加进去"。
@@ -537,46 +683,8 @@ public enum ReceiptOCR {
     ///   3. 该数字**带小数点**（中文 POS 的价格一律两位小数）——客位号 301、时间残片 3 都不带；
     ///   4. 不是合计/支付/优惠行（parseAmounts 只取正数，优惠行会把钱加反）。
     static func itemizedSum(in lines: [String]) -> (sumMinor: Int64, lineCount: Int, lastLine: String) {
-        let exclude = paidKeywords + sumKeywords + subtotalKeywords + referenceKeywords
-            + ["优惠", "折扣", "减免", "抹零", "折后", "找零", "账单", "单号", "订单", "电话", "会员", "桌号", "时间", "日期"]
-        func isExcluded(_ line: String) -> Bool {
-            let lower = line.lowercased()
-            return exclude.contains { lower.contains($0.lowercased()) }
-        }
-        var sum: Int64 = 0
-        var count = 0
-        var last = ""
-        // 5. 「菜名一行、单价一行」的排版（百度对真实小票就是这样）：单看每一行都数不出商品，
-        //    于是求和退化成"票面最大单项"——实测一张 10 道菜的票被读成 ¥68（最大那道菜）。
-        //    所以要把"只有名字的行 + 紧跟其后的纯金额行"合成一笔（与行重建里对关键字行的兜底拼接同一思路）。
-        var pendingName: String?
-        for line in lines {
-            if isExcluded(line) { pendingName = nil; continue }
-            let letters = line.rangeOfCharacter(from: .letters) != nil
-            let tokens = parseAmountTokens(line)
-            // 只有名字、没有金额的行 → 待配对
-            if letters, tokens.isEmpty {
-                pendingName = line
-                continue
-            }
-            if letters == false, tokens.count == 1, tokens[0] > 0, hasDecimalAmount(line),
-               let name = pendingName, name.rangeOfCharacter(from: .letters) != nil {
-                sum += tokens[0]
-                count += 1
-                last = name + "  " + line
-                pendingName = nil
-                continue
-            }
-            pendingName = nil
-            // 商品行必须带文字说明（纯数字行多半是编号/数量）
-            guard letters else { continue }
-            guard tokens.count == 1, tokens[0] > 0 else { continue }
-            guard hasDecimalAmount(line) else { continue }
-            sum += tokens[0]
-            count += 1
-            last = line
-        }
-        return (sum, count, last)
+        let candidates = lineItemCandidates(in: lines)
+        return (candidates.reduce(0) { $0 + $1.amountMinor }, candidates.count, candidates.last?.text ?? "")
     }
 
     /// 行内是否存在**带小数点**的金额。用于把编号/时间残片挡在商品行之外
@@ -714,7 +822,10 @@ public enum ReceiptOCR {
                 if previous == "-" || previous == "−" || previous == "－" || previous == "﹣" { continue }
             }
             guard let value = Double(raw) else { continue }
-            results.append(Int64((value * 100).rounded()))
+            // 不加保护时，OCR 把长编号读成"带小数的 17 位以上数字" → `Int64` trap → 崩溃。
+            // 统一走 `YuanConversion`（元 → 分的唯一实现，非法值返回 nil）。
+            guard let minor = YuanConversion.minorUnits(fromYuan: value) else { continue }
+            results.append(minor)
         }
         return results
     }
@@ -756,7 +867,7 @@ public enum ReceiptOCR {
                 if previous == "-" || previous == "−" || previous == "－" || previous == "﹣" { continue }
             }
             guard let value = Double(raw) else { continue }
-            let minor = Int64((value * 100).rounded())
+            guard let minor = YuanConversion.minorUnits(fromYuan: value) else { continue }
             if minor > 0 { results.append(minor) }
         }
         return results

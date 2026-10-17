@@ -93,6 +93,18 @@ public enum WidgetSnapshotStore {
         containerURL?.appending(path: WidgetSnapshot.fileName)
     }
 
+    /// **App Group 容器当前是否真的可用**。
+    ///
+    /// ## 为什么要有这个显式信号
+    ///
+    /// 本轮实测发现一件危险的事：**带上 App Groups entitlement 真机构建会成功**，
+    /// 但签名里其实**没有** application-groups（`com.yuzhang.app` 的 profile 未包含该能力，
+    /// Xcode **静默丢弃**了它）。也就是说"构建通过"完全不代表"功能生效"。
+    ///
+    /// 在没有这个信号之前，小组件快照表现为"已实现"——写不进去只有一行日志，
+    /// 而将来做小组件的人会以为通道已经通了。现在可以显式问它。
+    public static var isAvailable: Bool { containerURL != nil }
+
     /// App 侧：刷新/退后台时写快照。
     /// App Group 不可用时（未配置签名、或未在开发者后台创建该 Group）跳过并留日志——
     /// 小组件显示引导态，问题在日志里可见，而不是"悄悄没有数据"。

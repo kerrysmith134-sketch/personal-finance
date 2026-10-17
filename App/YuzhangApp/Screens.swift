@@ -110,6 +110,7 @@ struct LedgerScreen: View {
                 }
 
                 if scope == .overview {
+                    nudgeSection
                     budgetSection
                 }
 
@@ -320,14 +321,57 @@ struct LedgerScreen: View {
         return AnyShapeStyle(Color.teal.opacity(0.45).gradient)
     }
 
+    /// **语账主动提醒**：在用户没问的时候说一句有用的。
+    ///
+    /// 三类：分类环比异常、额度撑不到月底、垫款该报了。
+    /// 刻意**没有"知道了"按钮**——这些都是当前事实，条件自己会消失
+    /// （月底过了、报了销、调了额度）。给它一个确认键反而会变成
+    /// "点了没反应/点了还来"那类问题。
+    @ViewBuilder
+    private var nudgeSection: some View {
+        if !model.proactiveNudges.isEmpty {
+            Section {
+                ForEach(model.proactiveNudges, id: \.id) { nudge in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label(nudge.headline, systemImage: nudgeIcon(nudge.kind))
+                            .font(YZTypography.primary)
+                        Text(nudge.detail)
+                            .font(YZTypography.meta).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text(nudge.actionHint)
+                            .font(YZTypography.micro).foregroundStyle(.tertiary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(minHeight: 44)
+                }
+            } header: {
+                Text("语账提醒你")
+            }
+        }
+    }
+
+    private func nudgeIcon(_ kind: ProactiveNudge.Kind) -> String {
+        switch kind {
+        case .categorySpike: return "chart.line.uptrend.xyaxis"
+        case .budgetRunningOut: return "gauge.with.needle"
+        case .staleReimbursement: return "doc.text.magnifyingglass"
+        }
+    }
+
     /// 分类预算（进度条 + 一句话结论 + 设置入口）。
     /// 判断"超没超"结合月内进度——月中花 60% 不等于超支，避免误报制造焦虑。
     @ViewBuilder
     private var budgetSection: some View {
         Section {
             if model.budgetStatuses.isEmpty {
-                Text("还没有设置预算。给常超的分类设一个月度上限，语账会在花得偏快时提醒你。")
-                    .font(YZTypography.meta).foregroundStyle(.secondary)
+                // 空态不再让用户"自己想个数字"——把入口直接指向语账算好的建议
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("还没有设置额度。语账可以按你最近几个月的实际消费，直接给每个分类一个建议值。")
+                        .font(YZTypography.meta).foregroundStyle(.secondary)
+                    Button("看看建议") { showBudgetEditor = true }
+                        .font(YZTypography.meta)
+                        .frame(minHeight: 44)
+                }
             } else {
                 ForEach(model.budgetStatuses, id: \.categoryID) { status in
                     VStack(alignment: .leading, spacing: 6) {
@@ -824,14 +868,16 @@ struct UserNotificationReminderPort: ReminderSchedulingPort {
     /// 每周摘要：**固定标识符 + 每周重复**。
     /// 之前是"下一次周日 + 只响一次 + 随机 ID"——名不副实（一辈子只响一次），
     /// 且重复开启会叠加多条、关了也取消不掉（没有 ID 可取消）。
-    func scheduleWeekySummary() async throws {
+    /// - Parameter body: 通知正文。传 nil 用中性文案。
+    ///   用**同一个固定标识符**排程 → 再次调用是**覆盖**，不会叠加。
+    func scheduleWeekySummary(body: String? = nil) async throws {
         let center = UNUserNotificationCenter.current()
         let granted = try await center.requestAuthorization(options: [.alert, .sound])
         // 权限被拒时**必须抛**：此前 `try?` 会吞掉它，开关显示"已开启"但通知永远不来
         guard granted else { throw NotificationPermissionError.denied }
         let content = UNMutableNotificationContent()
         content.title = "语账"
-        content.body = "本周财务摘要：打开语账看看这周的钱去了哪"
+        content.body = body ?? WeeklySummaryContent.generic.body
         let trigger = UNCalendarNotificationTrigger(
             dateMatching: WeeklySummarySchedule.triggerComponents(), repeats: true
         )
@@ -922,6 +968,9 @@ struct DraftEditorSheet: View {
     @State private var amountText = ""
     @State private var categoryID: CategoryID?
     @State private var accountID: AccountID?
+    /// 记账日期。**必须能改**：补记昨天/前天忘了的账是刚需，
+    /// 而"说得出昨天"只是其中一半情况（想不起来说、或说的是"上周五"这种没解析出来的说法时，就要靠这里）。
+    @State private var date = Date()
     @State private var loaded = false
 
     private var amountMinor: Int64? {
@@ -948,6 +997,24 @@ struct DraftEditorSheet: View {
                             .multilineTextAlignment(.trailing)
                             .monospacedDigit()
                     }
+                }
+                Section {
+                    DatePicker("日期", selection: $date, displayedComponents: [.date])
+                        .frame(minHeight: 44)
+                    // 「昨天」是补记最高频的一天（今天想起昨天的事），所以给一个一键；
+                    // 再给「今天」是为了点错了能退回来。
+                    HStack(spacing: 12) {
+                        Button("昨天") { date = Calendar.current.date(byAdding: .day, value: -1, to: Date()) ?? date }
+                        Button("前天") { date = Calendar.current.date(byAdding: .day, value: -2, to: Date()) ?? date }
+                        Button("今天") { date = Date() }
+                        Spacer()
+                    }
+                    .buttonStyle(.borderless)
+                    .frame(minHeight: 44)
+                } header: {
+                    Text("日期")
+                } footer: {
+                    Text("忘了记的可以补到这里。日期决定它算进哪个月的统计。")
                 }
                 Section("分类与账户") {
                     Picker("分类", selection: $categoryID) {
@@ -994,7 +1061,10 @@ struct DraftEditorSheet: View {
                 Section {
                     Button {
                         guard let amountMinor else { model.notice("金额要大于 0", isError: true); return }
-                        model.updatePendingDraft(entry.id, amountMinor: amountMinor, categoryID: categoryID, accountID: accountID)
+                        model.updatePendingDraft(
+                            entry.id, amountMinor: amountMinor, categoryID: categoryID,
+                            accountID: accountID, date: date
+                        )
                         model.notice("已修改这一笔")
                         dismiss()
                     } label: {
@@ -1004,7 +1074,10 @@ struct DraftEditorSheet: View {
 
                     Button {
                         guard let amountMinor else { model.notice("金额要大于 0", isError: true); return }
-                        model.updatePendingDraft(entry.id, amountMinor: amountMinor, categoryID: categoryID, accountID: accountID)
+                        model.updatePendingDraft(
+                            entry.id, amountMinor: amountMinor, categoryID: categoryID,
+                            accountID: accountID, date: date
+                        )
                         Task {
                             await model.confirmPendingDraft(entry.id)
                             dismiss()
@@ -1042,6 +1115,9 @@ struct DraftEditorSheet: View {
                 amountText = String(format: "%.2f", Double(entry.draft.resolvedAmount?.minorUnits ?? 0) / 100)
                 categoryID = entry.draft.resolvedCategoryID
                 accountID = entry.draft.resolvedAccountID
+                // **预填解析出的日期**：用户说「昨天停车费」时，这里要显示昨天——
+                // 而不是空白或今天（否则他一打开就以为没识别出来）。
+                date = entry.draft.resolvedDate ?? Date()
             }
         }
     }
@@ -1284,6 +1360,56 @@ struct BudgetEditorSheet: View {
     var body: some View {
         NavigationStack {
             List {
+                // **建议在前**：用户不必知道"合理数是多少"，只需核对与采纳。
+                // 这是把"逐个手填"变成"核对一次"的地方（用户原话：
+                // "点开每一步设置分项设置预算，和整体 app 自动、智能不匹配"）。
+                if let plan = model.budgetSuggestionPlan {
+                    Section {
+                        if plan.suggestions.isEmpty {
+                            Text("还没有足够的历史给出建议——记满两个月消费，语账就会按你的实际情况给额度。")
+                                .font(YZTypography.meta).foregroundStyle(.secondary)
+                        } else {
+                            ForEach(plan.suggestions, id: \.categoryID) { suggestion in
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack(spacing: 10) {
+                                        CategoryBadge(name: suggestion.categoryName)
+                                        Text(suggestion.categoryName)
+                                        Spacer()
+                                        Text("\(MoneyText.format(minor: suggestion.suggestedMinor))/月")
+                                            .font(.subheadline).monospacedDigit()
+                                        Button("采纳") {
+                                            Task { await model.adoptBudgetSuggestion(suggestion) }
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.small)
+                                        .frame(minHeight: 44)
+                                    }
+                                    // 每条建议都要能解释依据（用户要能核对，而不是"AI 说了算"）
+                                    Text(suggestion.explanation + "（把握度 \(Int(suggestion.confidence * 100))%）")
+                                        .font(YZTypography.micro).foregroundStyle(.secondary)
+                                }
+                                .frame(minHeight: 44)
+                            }
+                            Button {
+                                Task { await model.adoptAllBudgetSuggestions() }
+                            } label: {
+                                Label("全部采纳（合计 \(MoneyText.format(minor: plan.totalSuggestedMinor))/月）",
+                                      systemImage: "wand.and.stars")
+                                    .frame(minHeight: 44)
+                            }
+                            .buttonStyle(.borderedProminent)
+                        }
+                    } header: {
+                        Text("语账的建议")
+                    } footer: {
+                        if let note = plan.note {
+                            Text(note).font(YZTypography.meta)
+                        } else {
+                            Text("依据是最近 3 个月里有消费月份的中位水平，并已按「收入 − 目标月供」核对过合计。")
+                                .font(YZTypography.meta)
+                        }
+                    }
+                }
                 Section {
                     ForEach(expenseCategories, id: \.id) { category in
                         HStack(spacing: 12) {
@@ -1300,8 +1426,10 @@ struct BudgetEditorSheet: View {
                         }
                         .frame(minHeight: 44)
                     }
+                } header: {
+                    Text("手动微调")
                 } footer: {
-                    Text("只填你在意的几个分类即可；留空表示不设上限（语账不会替你假设）。")
+                    Text("建议不合意时可以自己改；留空表示不设上限（语账不会替你假设）。")
                 }
             }
             .navigationTitle("每月预算")
@@ -1749,6 +1877,27 @@ struct PaywallScreen: View {
                     if model.effectiveEntitlement.isPro {
                         if let renewal = model.effectiveEntitlement.renewalDescription {
                             Text(renewal).font(YZTypography.meta).foregroundStyle(.secondary)
+                        }
+                    } else if !model.proProductsLoaded {
+                        // 还在拉商品列表：显示进度，而不是把"加载中"说成"没有商品"
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text("正在获取可订阅的方案…").font(YZTypography.meta).foregroundStyle(.secondary)
+                        }
+                    } else if let failure = model.proProductsLoadFailure {
+                        // **失败要能重试**：此前失败与"没有商品"落到同一个分支，
+                        // 一次临时网络失败被说成"没有可订阅的商品"，用户不会想到重试。
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(failure).font(YZTypography.meta).foregroundStyle(.secondary)
+                            Text("免费功能不受影响。").font(YZTypography.meta).foregroundStyle(.secondary)
+                            Button {
+                                Task { await model.loadProProducts() }
+                            } label: {
+                                Label("重新加载", systemImage: "arrow.clockwise").font(YZTypography.meta)
+                                    .frame(minHeight: 44)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
                         }
                     } else if model.proProducts.isEmpty {
                         Text("暂时没有可订阅的商品（可能是还没配置或未登录 App Store）。免费功能不受影响。")
