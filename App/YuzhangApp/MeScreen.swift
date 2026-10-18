@@ -1,4 +1,5 @@
 import SwiftUI
+import YuzhangAI
 import YuzhangDomain
 import YuzhangFinance
 import YuzhangProduct
@@ -952,6 +953,31 @@ struct CloudOCRSettingsScreen: View {
 
 struct CloudAISettingsScreen: View {
     @Environment(AppModel.self) private var model
+    @State private var relayTestMessage: String?
+
+    /// 转发连通性测试：与自带 Key 的「测试连接」同一个探针（一句固定话、不读账本），
+    /// 只是打到转发端点、用转发令牌。探测本身不涉及账目数据。
+    static func testRelay(model: AppModel) async -> String {
+        let result = await ConnectionTester.test(config: OpenAICompatibleConfig(
+            baseURL: CloudAIService.relayBaseURL,
+            apiKey: model.relayToken,
+            model: CloudAIService.relayModel
+        ))
+        switch result {
+        case .ok(_, let latency, _):
+            return "转发可用（\(latency)ms）"
+        case .unauthorized(let status):
+            return "令牌被拒（\(status)）：检查转发令牌是否填对"
+        case .notFound(let status):
+            return "找不到转发端点（\(status)）：服务可能还没上线"
+        case .modelRejected(_, let message):
+            return "模型被拒：\(message)"
+        case .rateLimitedOrUnpaid(let status):
+            return "被限流或额度不足（\(status)）"
+        default:
+            return "暂时连不上转发服务（内测中属正常）"
+        }
+    }
 
     var body: some View {
         List {
@@ -1010,6 +1036,13 @@ struct CloudAISettingsScreen: View {
                         get: { model.relayToken },
                         set: { model.relayToken = $0 }
                     ))
+                    Button("测试转发连通") {
+                        Task { relayTestMessage = await Self.testRelay(model: model) }
+                    }
+                    .frame(minHeight: 44)
+                    if let relayTestMessage {
+                        Text(relayTestMessage).font(YZTypography.meta).foregroundStyle(.secondary)
+                    }
                     Label("转发服务在内测中：服务上线前请求会失败，界面会如实提示，不会有数据发去任何地方。",
                           systemImage: "hourglass")
                         .font(YZTypography.meta).foregroundStyle(.orange)
