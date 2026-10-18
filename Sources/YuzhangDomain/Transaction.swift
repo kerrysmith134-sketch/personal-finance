@@ -6,6 +6,11 @@ public enum TransactionType: String, Codable, Sendable, CaseIterable {
     case expense
     case transfer
     case refund
+    /// **余额校准**（对账）：用户说"支付宝实际余额是 X"，系统算的是 Y——差额用这笔记录。
+    /// 它改**余额**，但**不算消费也不算收入**（统计引擎全部排除），否则校准一次、
+    /// 本月支出就虚增一次。方向（increase/decrease）由 `LedgerRecordCommand.adjustmentDirection` 承载——
+    /// 金额恒正的领域规则不变（INV：金额恒正）。
+    case adjustment
 }
 
 public enum TransactionSource: String, Codable, Sendable, CaseIterable {

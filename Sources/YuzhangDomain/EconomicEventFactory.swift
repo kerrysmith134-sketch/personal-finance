@@ -27,6 +27,12 @@ public enum EconomicEventFactory {
         case .transfer:
             effects.append(.init(accountID: account.id, direction: .decrease, amount: effectAmount))
             effects.append(.init(accountID: command.destinationAccountID!, direction: .increase, amount: effectAmount))
+        case .adjustment:
+            // 方向由调用方给（对账 API 算差额得出），工厂只认账不猜方向
+            guard let direction = command.adjustmentDirection else {
+                throw LedgerError.adjustmentNeedsDirectionWithoutDestination
+            }
+            effects.append(.init(accountID: account.id, direction: direction, amount: effectAmount))
         }
 
         return EconomicEvent(
@@ -52,6 +58,15 @@ public enum EconomicEventFactory {
                 expected: account.currency,
                 actual: effectAmount.currency
             )
+        }
+        if command.type == .adjustment {
+            // 校准只碰一个账户、永不带对方账户；没给方向 = 调用方没算差额，拒绝而不是猜
+            guard command.adjustmentDirection != nil else {
+                throw LedgerError.adjustmentNeedsDirectionWithoutDestination
+            }
+            guard command.destinationAccountID == nil else {
+                throw LedgerError.adjustmentNeedsDirectionWithoutDestination
+            }
         }
         if command.type == .transfer {
             guard let destID = command.destinationAccountID, let dest = destination else {

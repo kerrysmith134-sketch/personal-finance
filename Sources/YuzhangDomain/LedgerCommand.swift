@@ -28,6 +28,8 @@ public enum LedgerError: Error, Equatable, Sendable {
     case transferRequiresDestination
     case transferSourceEqualsDestination
     case idempotencyConflict(existingTransactionID: TransactionID)
+    /// 校准笔缺方向，或多带了对账户——对账写错了方向等于把余额改反。
+    case adjustmentNeedsDirectionWithoutDestination
 
     /// 分类拆分的合计与交易金额不等。
     ///
@@ -79,6 +81,9 @@ public struct LedgerRecordCommand: Sendable {
     public let rawInput: String?
     public let receiptPath: String?
     public let source: TransactionSource
+    /// 仅 `.adjustment` 使用：这笔校准是加钱（increase）还是扣钱（decrease）。
+    /// 其它类型必须为 nil——方向的语义由类型决定（docs/02 §2），不允许多头定义。
+    public let adjustmentDirection: EffectDirection?
 
     public init(
         id: TransactionID = TransactionID(),
@@ -95,7 +100,8 @@ public struct LedgerRecordCommand: Sendable {
         note: String? = nil,
         rawInput: String? = nil,
         receiptPath: String? = nil,
-        source: TransactionSource
+        source: TransactionSource,
+        adjustmentDirection: EffectDirection? = nil
     ) {
         self.id = id
         self.idempotencyKey = idempotencyKey
@@ -112,6 +118,7 @@ public struct LedgerRecordCommand: Sendable {
         self.rawInput = rawInput
         self.receiptPath = receiptPath
         self.source = source
+        self.adjustmentDirection = adjustmentDirection
     }
 
     /// 效应金额（缺省等于原金额）。

@@ -193,6 +193,7 @@ public enum SavingsEngine {
             case .expense: expense += t.amount.minorUnits
             case .refund: expense -= t.amount.minorUnits   // 退款冲减支出（与 CashflowEngine 同口径）
             case .transfer: break                          // 转账中性（INV）
+            case .adjustment: break                        // 余额校准改余额，不改收支（INV-02：校准不是消费）
             }
         }
         // 支出可能被退款压到负数（当月退的比花的多）——储蓄口径不许出现负支出

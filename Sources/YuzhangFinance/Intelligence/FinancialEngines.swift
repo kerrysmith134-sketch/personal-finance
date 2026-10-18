@@ -69,6 +69,7 @@ public enum CashflowEngine {
             case .expense: expense += t.amount.minorUnits
             case .refund: expense -= t.amount.minorUnits // 退款冲减支出
             case .transfer: break
+            case .adjustment: break // 余额校准改余额，不改现金流（对账不是收支）
             }
         }
         return CashflowSummary(incomeMinor: max(0, income), expenseMinor: max(0, expense), currency: currency)

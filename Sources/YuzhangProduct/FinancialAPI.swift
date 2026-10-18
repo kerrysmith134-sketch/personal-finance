@@ -99,6 +99,16 @@ public final class FinancialAPI: Sendable {
         case cleared
     }
 
+    /// 余额校准（对账）：用户声明实际余额，差额用一笔 adjustment 记录。
+    /// 方向由差额符号算出；「改余额不进收支」的口径由统计引擎保证。
+    public func calibrateBalance(
+        accountID: AccountID,
+        expectedMinor: Int64,
+        note: String? = nil
+    ) async throws -> RecordPipeline.CalibrationOutcome {
+        try await pipeline.calibrateBalance(accountID: accountID, expectedMinor: expectedMinor, note: note)
+    }
+
     public func confirm(
         _ draft: TransactionDraft,
         rawInput: String,
@@ -190,6 +200,8 @@ public enum RecordErrorCopy {
                 return "小票明细合计 \(formatMinor(actual)) 与总额 \(formatMinor(expected)) 对不上，已按单一分类记下。你可以手动改分类。"
             case .accountNotFound:
                 return "这个账户不存在了（可能刚被清空）。换一个账户再试，或在「我的」里加一个。"
+            case .adjustmentNeedsDirectionWithoutDestination:
+                return "余额校准缺了方向或多了对方账户，这次没有写入。再试一次，或反馈给我们。"
             case .accountArchived:
                 return "这个账户已停用，换一个账户再记。"
             case .currencyMismatchWithAccount(let expected, let actual):

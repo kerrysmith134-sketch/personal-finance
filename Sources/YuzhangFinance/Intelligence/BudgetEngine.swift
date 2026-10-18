@@ -66,7 +66,7 @@ public enum BudgetEngine {
             switch transaction.type {
             case .expense: spentByCategory[categoryID, default: 0] += transaction.amount.minorUnits
             case .refund: spentByCategory[categoryID, default: 0] -= transaction.amount.minorUnits
-            case .income, .transfer: break
+            case .income, .transfer, .adjustment: break
             }
         }
 

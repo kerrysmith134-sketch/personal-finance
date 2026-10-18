@@ -322,7 +322,10 @@ final class SourceHygieneTests: XCTestCase {
         for file in swiftFiles(under: "Sources") {
             let relative = file.path.replacingOccurrences(of: repositoryRoot.path + "/", with: "")
             let text = try String(contentsOf: file, encoding: String.Encoding.utf8)
-            let occurrences = text.components(separatedBy: "INSERT INTO transactions").count - 1
+            // 只数**正主**（12 步契约里的 `INSERT INTO transactions (`）。
+            // 重建迁移的 `INSERT INTO transactions_new` 是版本化副本（每列逐字保留、由迁移测试
+            // 覆盖），不是第二份实现——按子串数会把 011/019 误伤成违例。
+            let occurrences = text.components(separatedBy: "INSERT INTO transactions (").count - 1
             if occurrences > 1 {
                 offenders.append("\(relative)：\(occurrences) 处（应只有 1 处）")
             }

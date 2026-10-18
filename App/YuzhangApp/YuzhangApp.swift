@@ -2727,13 +2727,46 @@ final class AppModel: RecordOrchestrationHost {
 
     /// 账户余额分布（Ledger 重放派生，刷新时缓存）。
     @MainActor
-    func accountBalances() -> [(name: String, yuan: Double)] {
+    struct AccountBalanceView: Identifiable {
+        let id: AccountID
+        let name: String
+        let yuan: Double
+    }
+
+    func accountBalances() -> [AccountBalanceView] {
         guard let state = try? FinancialStateEngine.replay(accounts: accounts, events: cachedEvents, ledgerVersion: ledgerVersion) else {
             return []
         }
         return accounts.compactMap { account in
             guard let balance = state.balance(of: account.id) else { return nil }
-            return (account.name, Double(balance.minorUnits) / 100)
+            return AccountBalanceView(id: account.id, name: account.name, yuan: Double(balance.minorUnits) / 100)
+        }
+    }
+
+    /// 对账入口：用户只声明"这个账户实际余额是多少"，差额方向由系统算。
+    /// 返回给界面的一句话必须区分「记了」「本来就对」「没记成」三种结局。
+    @MainActor
+    func calibrateBalance(accountID: AccountID, expectedYuanText: String) async -> String {
+        guard let api else { return "存储未就绪，稍后再试" }
+        guard let yuan = Double(expectedYuanText.replacingOccurrences(of: ",", with: "").trimmingCharacters(in: .whitespaces)),
+              yuan > 0 else {
+            return "实际余额要填一个大于 0 的数"
+        }
+        let expectedMinor = Int64((yuan * 100).rounded())
+        do {
+            switch try await api.calibrateBalance(accountID: accountID, expectedMinor: expectedMinor) {
+            case .alreadyAccurate(let balance):
+                await refresh()
+                return "已对平（系统算的就是 \(MoneyText.format(minor: balance))，没有记新账）"
+            case .recorded(let delta, _, _):
+                await refresh()
+                let signed = MoneyText.format(minor: abs(delta))
+                return delta > 0
+                    ? "已按实际余额校准：补记 \(signed)（账本里是一笔「余额校准」，不算支出）"
+                    : "已按实际余额校准：核减 \(signed)（账本里是一笔「余额校准」，不算收入）"
+            }
+        } catch {
+            return "校准没记成：\(error.localizedDescription)"
         }
     }
 
@@ -5214,6 +5247,7 @@ struct RootView: View {
         case .income: return "arrow.down.left"
         case .transfer: return "arrow.left.arrow.right"
         case .refund: return "arrow.uturn.left"
+        case .adjustment: return "scale.3d"
         }
     }
 
@@ -5223,6 +5257,7 @@ struct RootView: View {
         case .income: return .green
         case .transfer: return .blue
         case .refund: return .orange
+        case .adjustment: return .gray
         }
     }
 }

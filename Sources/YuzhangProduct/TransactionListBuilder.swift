@@ -50,6 +50,7 @@ public enum TransactionListBuilder {
         switch transaction.type {
         case .income: return "收入"
         case .transfer: return "转账"
+        case .adjustment: return "余额校准"
         case .expense, .refund: return CategoryFallback.name
         }
     }
@@ -127,7 +128,7 @@ public enum TransactionListBuilder {
                 switch transaction.type {
                 case .expense: return sum + transaction.amount.minorUnits
                 case .refund: return sum - transaction.amount.minorUnits
-                case .income, .transfer: return sum
+                case .income, .transfer, .adjustment: return sum
                 }
             }
         return max(0, gross)

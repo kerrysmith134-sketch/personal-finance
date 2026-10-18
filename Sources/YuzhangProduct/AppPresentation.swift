@@ -118,6 +118,7 @@ public enum AppPresentation {
         case .income: return "收入"
         case .transfer: return "转账"
         case .refund: return "退款"
+        case .adjustment: return "余额校准"
         }
     }
 

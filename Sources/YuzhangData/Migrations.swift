@@ -4,7 +4,7 @@ import Foundation
 // 001 基线对应 Migrations/001_initial.sql；两处必须同步维护（测试校验一致性）。
 
 enum Migrations {
-    static let latestVersion: Int64 = 18
+    static let latestVersion: Int64 = 19
 
     static let migration001 = """
     -- 语账 Ledger 基线（Truth 表族 + 版本表）
@@ -195,6 +195,10 @@ enum Migrations {
                 (table: "recurring_plans", column: "beneficiary_tag_id"),
             ])
         }
+        if current < 19 {
+            // 019 要去掉 transactions.type 的枚举 CHECK，必须重建表（同 011 的专用流程）
+            try applyTableRebuild(db, migration019AdjustmentType, toVersion: 19)
+        }
     }
 
     /// 含 `ALTER TABLE ADD COLUMN` 的迁移：**列已存在时视为已应用**。
@@ -308,6 +312,49 @@ enum Migrations {
          merchant_id,category_id,note,source,financial_status,workflow_status,created_at,updated_at)
     SELECT id,account_id,destination_account_id,type,amount_minor,currency_code,occurred_at,
            merchant_id,category_id,note,source,financial_status,workflow_status,created_at,updated_at
+    FROM transactions;
+    DROP TABLE transactions;
+    ALTER TABLE transactions_new RENAME TO transactions;
+    CREATE INDEX idx_transactions_occurred_at ON transactions(occurred_at);
+    CREATE INDEX idx_transactions_account ON transactions(account_id);
+    CREATE INDEX idx_transactions_category ON transactions(category_id);
+    CREATE INDEX idx_transactions_merchant ON transactions(merchant_id);
+    """
+
+    /// 019：对账（余额校准）引入新的交易类型 `adjustment`，而 `transactions.type` 上的
+    /// 枚举 CHECK 写死了类型清单——每加一种类型都要重建一次表。
+    /// 既然要重建，就**把 type 的 CHECK 去掉**：取值由领域层（`TransactionType`）把关，
+    /// schema 不该成为每次扩展的绊脚石（011 对 `source` 已做过同样的事，教训同源）。
+    /// 其余列与约束**逐字保留**（含 013 的 reimbursement、015 的 beneficiary_tag_id 与全部索引）。
+    static let migration019AdjustmentType = """
+    CREATE TABLE transactions_new (
+        id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL REFERENCES accounts(id),
+        destination_account_id TEXT REFERENCES accounts(id),
+        type TEXT NOT NULL,
+        amount_minor INTEGER NOT NULL CHECK (amount_minor > 0),
+        currency_code TEXT NOT NULL,
+        occurred_at TEXT NOT NULL,
+        merchant_id TEXT REFERENCES merchants(id),
+        category_id TEXT REFERENCES categories(id),
+        note TEXT,
+        raw_input TEXT,
+        receipt_path TEXT,
+        source TEXT NOT NULL,
+        financial_status TEXT NOT NULL DEFAULT 'active' CHECK (financial_status IN ('active','deleted','reversed')),
+        workflow_status TEXT NOT NULL DEFAULT 'confirmed' CHECK (workflow_status IN ('draft','pendingConfirmation','confirmed','rejected')),
+        reimbursement TEXT NOT NULL DEFAULT 'notApplicable' CHECK (reimbursement IN ('notApplicable','pending','received','writtenOff')),
+        beneficiary_tag_id TEXT REFERENCES beneficiary_tags(id),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    INSERT INTO transactions_new
+        (id,account_id,destination_account_id,type,amount_minor,currency_code,occurred_at,
+         merchant_id,category_id,note,raw_input,receipt_path,source,
+         financial_status,workflow_status,reimbursement,beneficiary_tag_id,created_at,updated_at)
+    SELECT id,account_id,destination_account_id,type,amount_minor,currency_code,occurred_at,
+           merchant_id,category_id,note,raw_input,receipt_path,source,
+           financial_status,workflow_status,reimbursement,beneficiary_tag_id,created_at,updated_at
     FROM transactions;
     DROP TABLE transactions;
     ALTER TABLE transactions_new RENAME TO transactions;

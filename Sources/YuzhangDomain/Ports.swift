@@ -91,6 +91,10 @@ public protocol LedgerPort: Sendable {
     /// 批量导入用：区分新建与幂等命中。
     func recordIfNew(_ command: LedgerRecordCommand) async throws -> (transaction: Transaction, isNew: Bool)
     func fetchAccounts() async throws -> [Account]
+    /// 单账户读取：余额校准要由此取账户币种（返回 nil = 不存在或坏行被隔离）。
+    func fetchAccount(_ id: AccountID) async throws -> Account?
+    /// 事件重放输入：余额校准要由此算「系统当前余额」。
+    func fetchEvents() async throws -> [EconomicEvent]
     func currentLedgerVersion() async throws -> Int64
 
     /// 改写一笔交易的**报销状态**（`.pending` → `.received` / `.writtenOff`）。

@@ -541,6 +541,7 @@ public enum ChineseRuleParser {
         case .transfer: return ("转账", residual)
         case .refund: return ("退款", residual)
         case .expense: return ("消费", residual)
+        case .adjustment: return ("余额校准", residual)
         }
     }
 }

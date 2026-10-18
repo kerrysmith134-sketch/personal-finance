@@ -99,6 +99,53 @@ public final class RecordPipeline: Sendable {
     }
 
     /// 接受上游（TransactionAgent 已做云端补全）的 Extraction，解析链从这里接管。
+    // MARK: - 对账（余额校准）
+
+    /// 校准结果：差额为 0 时是 no-op（已对平），调用方要能区分「记了一笔」和「本来就对」。
+    public enum CalibrationOutcome: Equatable, Sendable {
+        case recorded(deltaMinor: Int64, direction: EffectDirection, transaction: Transaction)
+        case alreadyAccurate(balanceMinor: Int64)
+    }
+
+    /// 「支付宝实际余额是 X，系统算的是 Y」——差额用一笔 `adjustment` 记录。
+    ///
+    /// 方向在这里**算出来**而不是让用户选：用户只声明事实（实际余额），
+    /// 加钱还是扣钱是差额的符号，让用户自己挑方向等于把算术推回给人。
+    /// 校准**改余额但不进任何收支口径**（统计引擎全部排除 adjustment）——
+    /// 否则校准一次、本月支出就虚增一次，账越对越歪。
+    public func calibrateBalance(
+        accountID: AccountID,
+        expectedMinor: Int64,
+        note: String? = nil
+    ) async throws -> CalibrationOutcome {
+        guard expectedMinor > 0 else { throw LedgerError.invalidAmount }
+        guard let account = try await ledger.fetchAccount(accountID) else {
+            throw LedgerError.accountNotFound(accountID)
+        }
+        let events = try await ledger.fetchEvents()
+        let state = try FinancialStateEngine.replay(
+            accounts: [account], events: events, ledgerVersion: 0
+        )
+        guard let current = state.balance(of: accountID) else {
+            throw LedgerError.accountNotFound(accountID)
+        }
+        let delta = expectedMinor - current.minorUnits
+        guard delta != 0 else { return .alreadyAccurate(balanceMinor: current.minorUnits) }
+
+        let command = LedgerRecordCommand(
+            idempotencyKey: IdempotencyKey("calibrate-\(accountID.rawValue.uuidString)-\(expectedMinor)-\(Int(clock.now().timeIntervalSince1970))"),
+            type: .adjustment,
+            amount: Money(unchecked: abs(delta), currency: account.currency),
+            accountID: accountID,
+            occurredAt: clock.now(),
+            note: note ?? "余额校准：系统 \(MoneyText.format(minor: current.minorUnits)) → 实际 \(MoneyText.format(minor: expectedMinor))",
+            source: .manual,
+            adjustmentDirection: delta > 0 ? .increase : .decrease
+        )
+        let transaction = try await ledger.record(command)
+        return .recorded(deltaMinor: delta, direction: delta > 0 ? .increase : .decrease, transaction: transaction)
+    }
+
     public func draft(
         fromResolved extraction: TransactionExtraction,
         rawInput: String,

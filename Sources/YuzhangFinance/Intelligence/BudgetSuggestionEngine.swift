@@ -109,7 +109,7 @@ public enum BudgetSuggestionEngine {
             switch transaction.type {
             case .expense: months[windowIndex] += transaction.amount.minorUnits
             case .refund: months[windowIndex] -= transaction.amount.minorUnits
-            case .income, .transfer: break
+            case .income, .transfer, .adjustment: break
             }
             totalsByCategory[categoryID] = months
         }

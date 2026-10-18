@@ -13,8 +13,85 @@ import YuzhangProduct
 
 // MARK: - Ledger Tab
 
+/// 余额校准（对账）：用户只声明「实际余额是多少」，
+/// 加钱/扣钱的差额与方向由系统算——不让人算术，更不让人选方向。
+/// 差额落成一笔「余额校准」记录：改余额，但不进任何收支口径。
+struct BalanceCalibrationSheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    let account: AppModel.AccountBalanceView
+
+    @State private var expectedText = ""
+    @State private var result: String?
+    @State private var isSaving = false
+
+    /// 差额预览：能先看到"会加多少/扣多少"再确认，而不是点完才知道。
+    private var deltaPreview: String? {
+        guard let yuan = Double(expectedText.replacingOccurrences(of: ",", with: "")), yuan > 0 else { return nil }
+        let expectedMinor = Int64((yuan * 100).rounded())
+        let currentMinor = Int64(account.yuan * 100)
+        let delta = expectedMinor - currentMinor
+        guard delta != 0 else { return "差额为 0：已对平，不会记新账" }
+        return (delta > 0 ? "将补记 " : "将核减 ") + MoneyText.format(minor: abs(delta))
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    LabeledContent("系统当前", value: YZMoney.format(yuan: account.yuan))
+                    HStack {
+                        Text("实际余额")
+                        Spacer()
+                        TextField("例如 8500", text: $expectedText)
+                            .keyboardType(.decimalPad)
+                            .multilineTextAlignment(.trailing)
+                            .monospacedDigit()
+                    }
+                    if let deltaPreview {
+                        Label(deltaPreview, systemImage: deltaPreview.hasPrefix("差额为 0") ? "checkmark.circle" : "scalemass")
+                            .font(YZTypography.meta).foregroundStyle(.secondary)
+                    }
+                } header: {
+                    Text(account.name)
+                } footer: {
+                    Text("差额会记为一笔「余额校准」：它修正余额，但不算支出也不算收入。")
+                }
+
+                if let result {
+                    Text(result).font(YZTypography.meta).foregroundStyle(.secondary)
+                }
+
+                Button {
+                    isSaving = true
+                    Task {
+                        result = await model.calibrateBalance(accountID: account.id, expectedYuanText: expectedText)
+                        isSaving = false
+                    }
+                } label: {
+                    if isSaving {
+                        ProgressView().frame(maxWidth: .infinity)
+                    } else {
+                        Text("校准并记录").frame(maxWidth: .infinity)
+                    }
+                }
+                .disabled(expectedText.isEmpty || isSaving)
+            }
+            .navigationTitle("余额校准")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium])
+    }
+}
+
 struct LedgerScreen: View {
     @State private var showBudgetEditor = false
+    /// 对账：正在校准的账户（非 nil 时弹校准 sheet）。
+    @State private var calibratingAccount: AppModel.AccountBalanceView?
     @Environment(AppModel.self) private var model
     @State private var period: ReportPeriod = .month
     /// 同一份账本的三种看法（苹果在 Health/Stocks 里的模式）：
@@ -160,7 +237,7 @@ struct LedgerScreen: View {
 
                 subscriptionSection
                 Section("账户余额") {
-                    ForEach(model.accountBalances(), id: \.name) { account in
+                    ForEach(model.accountBalances()) { account in
                         HStack(spacing: 12) {
                             Image(systemName: "creditcard.fill")
                                 .font(.system(size: 15, weight: .semibold))
@@ -171,6 +248,13 @@ struct LedgerScreen: View {
                             Spacer()
                             Text(YZMoney.format(yuan: account.yuan))
                                 .monospacedDigit().foregroundStyle(.secondary)
+                            Button {
+                                calibratingAccount = account
+                            } label: {
+                                Text("校准")
+                                    .font(YZTypography.meta.weight(.semibold))
+                            }
+                            .buttonStyle(.borderless)
                         }
                     }
                 }
@@ -246,6 +330,9 @@ struct LedgerScreen: View {
             }
             .refreshable { await model.refresh() }
             .task { await model.loadEventsIfNeeded() }
+            .sheet(item: $calibratingAccount) { account in
+                BalanceCalibrationSheet(account: account)
+            }
             .sheet(isPresented: $showBudgetEditor) {
                 BudgetEditorSheet()
             }
@@ -815,6 +902,7 @@ struct LedgerScreen: View {
         case .income: return "arrow.down.left"
         case .transfer: return "arrow.left.arrow.right"
         case .refund: return "arrow.uturn.left"
+        case .adjustment: return "scalemass"
         }
     }
 
@@ -824,6 +912,7 @@ struct LedgerScreen: View {
         case .income: return .green
         case .transfer: return .blue
         case .refund: return .orange
+        case .adjustment: return .gray
         }
     }
 
@@ -833,6 +922,7 @@ struct LedgerScreen: View {
         case .income: return "收入"
         case .transfer: return "转账"
         case .refund: return "退款"
+        case .adjustment: return "余额校准"
         }
     }
 
@@ -1156,6 +1246,7 @@ struct TransactionDetailSheet: View {
         case .income: return "收入"
         case .transfer: return "转账"
         case .refund: return "退款"
+        case .adjustment: return "余额校准"
         }
     }
 

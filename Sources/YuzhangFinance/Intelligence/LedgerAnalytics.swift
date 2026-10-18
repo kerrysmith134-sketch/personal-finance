@@ -61,7 +61,7 @@ public enum LedgerAnalytics {
             case .income: income += t.amount.minorUnits
             case .expense: expense += t.amount.minorUnits
             case .refund: expense -= t.amount.minorUnits
-            case .transfer: break
+            case .transfer, .adjustment: break // 转账中性（INV）；校准改余额不改收支
             }
         }
         return (income, max(0, expense))
@@ -226,7 +226,7 @@ public enum LedgerAnalytics {
             case .income: daily[day, default: 0] += t.amount.minorUnits
             case .expense: daily[day, default: 0] -= t.amount.minorUnits
             case .refund: daily[day, default: 0] += t.amount.minorUnits
-            case .transfer: break
+            case .transfer, .adjustment: break // 转账中性；校准改余额不是储蓄流水
             }
         }
         guard !daily.isEmpty else { return [] }

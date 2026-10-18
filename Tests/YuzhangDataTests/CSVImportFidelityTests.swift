@@ -47,6 +47,7 @@ final class CSVImportFidelityTests: XCTestCase {
                 case .expense: sign = -1
                 case .income, .refund: sign = 1
                 case .transfer: sign = 0
+                case .adjustment: sign = 0 // 测试口径：CSV 对账只看收支，校准单测另测
                 }
                 // 测试数据全是同币种，直接用金额即可（效应层对同币种等价）
                 return total + sign * transaction.amount.minorUnits
