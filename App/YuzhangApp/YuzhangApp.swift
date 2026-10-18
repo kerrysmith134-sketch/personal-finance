@@ -176,6 +176,31 @@ final class AppModel: RecordOrchestrationHost {
     var cloudBaseURL: String = UserDefaults.standard.string(forKey: "yuzhang.cloudAI.baseURL") ?? "https://api.deepseek.com/v1"
     var cloudModel: String = UserDefaults.standard.string(forKey: "yuzhang.cloudAI.model") ?? "deepseek-chat"
 
+    // 三层服务（路线 A）：默认 ownKey 保持老用户行为不变；转发层要过同意门才可能出网。
+    var cloudTier: CloudAIServiceTier = CloudAIServiceTier(
+        rawValue: UserDefaults.standard.string(forKey: "yuzhang.cloudAI.tier") ?? ""
+    ) ?? .ownKey
+    var relayToken: String = AppModel.secrets.read("yuzhang.relay.token") ?? ""
+
+    var relayConsent: RelayConsent? {
+        guard let data = UserDefaults.standard.data(forKey: "yuzhang.relay.consent"),
+              let decoded = try? JSONDecoder().decode(RelayConsent.self, from: data) else { return nil }
+        return decoded
+    }
+    var relayConsentGranted: Bool { CloudAIService.canUseRelay(relayConsent) }
+
+    @MainActor
+    func grantRelayConsent() {
+        let consent = RelayConsent(granted: true, consentVersion: CloudAIService.relayConsentVersion, date: Date())
+        if let data = try? JSONEncoder().encode(consent) {
+            UserDefaults.standard.set(data, forKey: "yuzhang.relay.consent")
+        }
+    }
+    @MainActor
+    func revokeRelayConsent() {
+        UserDefaults.standard.removeObject(forKey: "yuzhang.relay.consent")
+    }
+
     // 云端小票识别（百度 OCR）：**默认关闭**。
     // 它与云端 AI 是两件不同的事：开启后**小票图片本身会离开设备**，
     // 而产品默认承诺是"数据只存本机、图片不上传"，所以必须是用户显式打开的可选项。
@@ -1274,14 +1299,19 @@ final class AppModel: RecordOrchestrationHost {
 
     /// 云端 AI（用户开启后）：RecordingGateway 装饰器把每次调用落 ai_runs 审计链。
     private func buildCloudGateway() -> (any LLMGateway)? {
-        guard cloudAIEnabled, !cloudAPIKey.isEmpty, let url = URL(string: cloudBaseURL), let store else { return nil }
-        let provider = OpenAICompatibleProvider(config: OpenAICompatibleConfig(
-            baseURL: url, apiKey: cloudAPIKey, model: cloudModel
-        ))
+        guard cloudAIEnabled, let store else { return nil }
+        // 三层解析 + 同意门在 CloudAIService（Product 包）里，可被测试证明；
+        // 返回 nil = 这一层当前不可用（没同意/没配 Key/端侧层）。
+        let ownKey: CloudAIService.OwnKeyConfig? = cloudAPIKey.trimmingCharacters(in: .whitespaces).isEmpty
+            ? nil : .init(baseURL: cloudBaseURL, apiKey: cloudAPIKey, model: cloudModel)
+        guard let gateway = CloudAIService.cloudGateway(
+            tier: cloudTier, consent: relayConsent, ownKey: ownKey, relayToken: relayToken
+        ) else { return nil }
         // 把**真实模型名**告诉审计装饰器：否则 ai_runs 里永远只有 "*/router"，
         // 出问题时无法回答"这条回答是哪个模型产出的"（审计链最关键的一问）。
+        let modelName = cloudTier == .relay ? CloudAIService.relayModel : cloudModel
         return RecordingLLMGateway(
-            inner: provider, recorder: store, agent: "AskAgent", modelName: cloudModel
+            inner: gateway, recorder: store, agent: "AskAgent", modelName: modelName
         )
     }
 
@@ -1454,6 +1484,13 @@ final class AppModel: RecordOrchestrationHost {
         }
         UserDefaults.standard.set(cloudBaseURL, forKey: "yuzhang.cloudAI.baseURL")
         UserDefaults.standard.set(cloudModel, forKey: "yuzhang.cloudAI.model")
+        UserDefaults.standard.set(cloudTier.rawValue, forKey: "yuzhang.cloudAI.tier")
+        let relayToken = self.relayToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        if relayToken.isEmpty {
+            Self.secrets.delete("yuzhang.relay.token")
+        } else {
+            _ = Self.secrets.save(relayToken, for: "yuzhang.relay.token")
+        }
         // 保存成功也要有反馈：此前静默成功，用户无从判断"到底存上没存上"。
         // 注意措辞：保存 ≠ 连得上，所以这里只说"已保存"，连通性交给「测试连接」。
         notice(cloudAIEnabled ? "云端 AI 设置已保存（如需确认能否连通，点「测试连接」）" : "已保存（云端 AI 当前关闭）")

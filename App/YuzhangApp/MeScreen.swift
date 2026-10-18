@@ -973,12 +973,52 @@ struct CloudAISettingsScreen: View {
                     get: { model.cloudAIEnabled },
                     set: { model.cloudAIEnabled = $0 }
                 ))
+                if model.cloudAIEnabled {
+                    Picker("云端方式", selection: Binding(
+                        get: { model.cloudTier },
+                        set: { model.cloudTier = $0 }
+                    )) {
+                        ForEach(CloudAIServiceTier.allCases, id: \.self) { tier in
+                            Text(tier.displayName).tag(tier)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .frame(minHeight: 44)
+                }
             } footer: {
                 Text("默认：本地规则 + 端侧 AI（免费/离线/私有）。云端仅在低置信度时补充。"
                      + "若系统提供 Apple 免费云端模型，则无需任何 API Key。")
             }
 
-            if model.cloudAIEnabled {
+            if model.cloudAIEnabled, model.cloudTier == .relay {
+                // 同意页（App Store 5.1.2(i)）：点名供应商、说明用途、首次传输前明确同意。
+                // 同意在网关层生效（CloudAIService.canUseRelay），不是一道 UI 禁用状态。
+                Section {
+                    Text(CloudAIService.relayDisclosure).font(YZTypography.meta)
+                    if model.relayConsentGranted {
+                        Label("已同意（版本 \(CloudAIService.relayConsentVersion)）", systemImage: "checkmark.seal.fill")
+                            .font(YZTypography.meta).foregroundStyle(.secondary)
+                        Button("撤回同意", role: .destructive) { model.revokeRelayConsent() }
+                            .frame(minHeight: 44)
+                    } else {
+                        Button("同意并开启（接收方：relay.yuzhang.app 与上游模型服务商）") {
+                            model.grantRelayConsent()
+                        }
+                        .frame(minHeight: 44)
+                    }
+                    SecureField("转发访问令牌（内测发放）", text: Binding(
+                        get: { model.relayToken },
+                        set: { model.relayToken = $0 }
+                    ))
+                    Label("转发服务在内测中：服务上线前请求会失败，界面会如实提示，不会有数据发去任何地方。",
+                          systemImage: "hourglass")
+                        .font(YZTypography.meta).foregroundStyle(.orange)
+                } header: {
+                    Text("转发同意")
+                }
+            }
+
+            if model.cloudAIEnabled, model.cloudTier == .ownKey {
                 Section {
                     Menu {
                         ForEach(CloudProviderPreset.all) { preset in
