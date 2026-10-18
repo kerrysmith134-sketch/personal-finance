@@ -66,7 +66,12 @@ public enum YuzhangLog {
 
     public static func info(_ message: @autoclosure () -> String) {
         guard isEnabled else { return }
-        print("[yuzhang][info] \(message())")
+        print("[yuzhang][info] \(message())")    }
+
+    /// 需要被看见的异常（数据完整性、降级路径）。独立于 info：检索时按级别过滤。
+    public static func warning(_ message: @autoclosure () -> String) {
+        guard isEnabled else { return }
+        print("[yuzhang][warning] \(message())")
     }
 }
 

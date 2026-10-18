@@ -23,3 +23,29 @@ jobs:
 
       - name: Strict concurrency check
         run: swift build -Xswiftc -strict-concurrency=complete
+
+  ios-app:
+    name: iOS App target compiles (xcodebuild)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: sudo xcode-select -s /Applications/Xcode_16.*.app || true
+
+      # App 壳（App/）不在 SwiftPM 里，`swift build` 覆盖不到它——
+      # 曾经因此把 submitReceipt 整个方法删了而全量测试仍是绿的。
+      # 工程文件由 xcodegen 生成（.xcodeproj 不入库），所以要先装 xcodegen 再生成。
+      - name: Install xcodegen
+        run: brew install xcodegen
+
+      - name: Generate project
+        working-directory: App
+        run: xcodegen generate
+
+      - name: Build (iOS Simulator, no signing)
+        working-directory: App
+        run: >
+          xcodebuild -project yuzhang.xcodeproj -scheme yuzhang
+          -destination 'generic/platform=iOS Simulator'
+          -configuration Debug build CODE_SIGNING_ALLOWED=NO

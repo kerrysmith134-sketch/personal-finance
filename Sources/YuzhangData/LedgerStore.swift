@@ -10,6 +10,47 @@ public actor LedgerStore {
     // internal：同模块的 LedgerStore+Ports.swift 扩展需要访问。
     let db: SQLiteDatabase
 
+    // MARK: - 数据完整性（坏行隔离）
+
+    /// 被识别为坏行而**隔离**（跳过并计数）的行数累计。
+    ///
+    /// 两个都不选的方案：
+    ///   ✗ 直接 throw —— 一条坏行把整个账本读挂，用户只剩"接受损坏"或"清库"两条路；
+    ///   ✗ 静默兜底 —— 旧实现的 `occurredAt ?? Date()` 会把坏时间戳变成"今天"，
+    ///     本月支出随之一变，用户毫无察觉（外部审阅抓到的正是这个）。
+    /// 折中：跳过 + 计数 + 可查询（`integrityReport()`），并打日志。
+    /// Release Gate / 设置页可以断言它为 0；一旦非 0，说明这块库需要被看见。
+    public struct IntegrityReport: Sendable, Equatable {
+        public var skippedAccounts = 0
+        public var skippedTransactions = 0
+        public var skippedEvents = 0
+        public var skippedEffects = 0
+        public var total: Int { skippedAccounts + skippedTransactions + skippedEvents + skippedEffects }
+        public init(skippedAccounts: Int = 0, skippedTransactions: Int = 0,
+                    skippedEvents: Int = 0, skippedEffects: Int = 0) {
+            self.skippedAccounts = skippedAccounts
+            self.skippedTransactions = skippedTransactions
+            self.skippedEvents = skippedEvents
+            self.skippedEffects = skippedEffects
+        }
+    }
+
+    private var integrity = IntegrityReport()
+
+    /// 本 store 生命周内被隔离的坏行累计。非 0 = 这块库里有数据坏了，需要用户/运维知道。
+    public func integrityReport() -> IntegrityReport { integrity }
+
+    private func recordSkips(_ report: IntegrityReport) {
+        guard report.total > 0 else { return }
+        integrity.skippedAccounts += report.skippedAccounts
+        integrity.skippedTransactions += report.skippedTransactions
+        integrity.skippedEvents += report.skippedEvents
+        integrity.skippedEffects += report.skippedEffects
+        YuzhangLog.warning("数据完整性：隔离坏行 \(report.total) 条"
+            + "（账户 \(report.skippedAccounts)/交易 \(report.skippedTransactions)"
+            + "/事件 \(report.skippedEvents)/效应 \(report.skippedEffects)）")
+    }
+
     /// 打开数据库 + 跑迁移是**同步阻塞**工作（实测首次安装 2.5s 量级）。
     /// 直接 `LedgerStore(path:)` 从 `@MainActor` 调用会卡在主线程上，
     /// 而冷启动的第一印象正是这条路径（docs/13 §15：store-open 301ms~2543ms）。
@@ -88,11 +129,21 @@ public actor LedgerStore {
 
     public func fetchAccount(_ id: AccountID) async throws -> Account? {
         let rows = try db.rows("SELECT * FROM accounts WHERE id = ?", [.text(id.rawValue.uuidString)])
-        return rows.first.map(Self.account(from:))
+        guard let row = rows.first else { return nil }
+        guard let account = Self.account(from: row) else {
+            recordSkips(IntegrityReport(skippedAccounts: 1))
+            return nil
+        }
+        return account
     }
 
     public func fetchAccounts() async throws -> [Account] {
-        try db.rows("SELECT * FROM accounts ORDER BY created_at").map(Self.account(from:))
+        let rows = try db.rows("SELECT * FROM accounts ORDER BY created_at")
+        let mapped = rows.compactMap(Self.account(from:))
+        if mapped.count != rows.count {
+            recordSkips(IntegrityReport(skippedAccounts: rows.count - mapped.count))
+        }
+        return mapped
     }
 
     /// LedgerPort：转账对方占位账户（同名单一账户）。
@@ -188,11 +239,21 @@ public actor LedgerStore {
 
     public func fetchTransaction(_ id: TransactionID) async throws -> Transaction? {
         let rows = try db.rows("SELECT * FROM transactions WHERE id = ?", [.text(id.rawValue.uuidString)])
-        return rows.first.map(Self.transaction(from:))
+        guard let row = rows.first else { return nil }
+        guard let transaction = Self.transaction(from: row) else {
+            recordSkips(IntegrityReport(skippedTransactions: 1))
+            return nil
+        }
+        return transaction
     }
 
     public func fetchTransactions() async throws -> [Transaction] {
-        try db.rows("SELECT * FROM transactions ORDER BY occurred_at").map(Self.transaction(from:))
+        let rows = try db.rows("SELECT * FROM transactions ORDER BY occurred_at")
+        let mapped = rows.compactMap(Self.transaction(from:))
+        if mapped.count != rows.count {
+            recordSkips(IntegrityReport(skippedTransactions: rows.count - mapped.count))
+        }
+        return mapped
     }
 
     public func fetchEvents() async throws -> [EconomicEvent] {
@@ -201,6 +262,9 @@ public actor LedgerStore {
         let eventRows = try db.rows("SELECT * FROM economic_events ORDER BY occurred_at, created_at")
         let effectRows = try db.rows("SELECT * FROM economic_effects ORDER BY id")
 
+        var skippedEffects = 0
+        var skippedEvents = 0
+        defer { recordSkips(IntegrityReport(skippedEvents: skippedEvents, skippedEffects: skippedEffects)) }
         var effectsByEvent: [String: [EconomicEffect]] = [:]
         effectsByEvent.reserveCapacity(eventRows.count)
         for effectRow in effectRows {
@@ -212,7 +276,10 @@ public actor LedgerStore {
                   let directionText = effectRow["effect_direction"]?.text,
                   let direction = EffectDirection(rawValue: directionText),
                   let amountMinor = effectRow["amount_minor"]?.int,
-                  let currencyText = effectRow["currency_code"]?.text else { continue }
+                  let currencyText = effectRow["currency_code"]?.text else {
+                skippedEffects += 1
+                continue
+            }
             effectsByEvent[eventIDText, default: []].append(EconomicEffect(
                 id: EconomicEffectID(effectID),
                 accountID: AccountID(accountID),
@@ -230,7 +297,10 @@ public actor LedgerStore {
                   let txID = UUID(uuidString: txText),
                   let typeText = row["event_type"]?.text,
                   let occurredText = row["occurred_at"]?.text,
-                  let occurred = ISO8601.date(from: occurredText) else { continue }
+                  let occurred = ISO8601.date(from: occurredText) else {
+                skippedEvents += 1
+                continue
+            }
             events.append(EconomicEvent(
                 id: EconomicEventID(eventID),
                 transactionID: TransactionID(txID),
@@ -247,7 +317,12 @@ public actor LedgerStore {
 
     private func fetchAccountLocked(_ id: AccountID) throws -> Account? {
         let rows = try db.rows("SELECT * FROM accounts WHERE id = ?", [.text(id.rawValue.uuidString)])
-        return rows.first.map(Self.account(from:))
+        guard let row = rows.first else { return nil }
+        guard let account = Self.account(from: row) else {
+            recordSkips(IntegrityReport(skippedAccounts: 1))
+            return nil
+        }
+        return account
     }
 
     private func existingTransaction(for key: IdempotencyKey) throws -> Transaction? {
@@ -262,7 +337,12 @@ public actor LedgerStore {
 
     private func fetchTransactionLocked(_ id: TransactionID) throws -> Transaction? {
         let rows = try db.rows("SELECT * FROM transactions WHERE id = ?", [.text(id.rawValue.uuidString)])
-        return rows.first.map(Self.transaction(from:))
+        guard let row = rows.first else { return nil }
+        guard let transaction = Self.transaction(from: row) else {
+            recordSkips(IntegrityReport(skippedTransactions: 1))
+            return nil
+        }
+        return transaction
     }
 
     private func insertTransaction(_ t: Transaction, idempotencyKey: IdempotencyKey) throws {
@@ -315,9 +395,12 @@ public actor LedgerStore {
 
     // MARK: - Row mapping
 
-    private static func account(from row: [String: SQLiteValue]) -> Account {
-        Account(
-            id: AccountID(UUID(uuidString: row["id"]?.text ?? "") ?? UUID()),
+    /// 行映射。**身份关键字段解不出来 → 返回 nil（坏行）**，由调用方隔离并计数；
+    /// 其余字段保持宽松默认（枚举值读不出回落既有约定）——那属于可修复的旧数据，不是损坏。
+    private static func account(from row: [String: SQLiteValue]) -> Account? {
+        guard let idText = row["id"]?.text, let id = UUID(uuidString: idText) else { return nil }
+        return Account(
+            id: AccountID(id),
             name: row["name"]?.text ?? "",
             type: AccountType(rawValue: row["type"]?.text ?? "") ?? .cash,
             currency: CurrencyCode(unchecked: row["currency_code"]?.text ?? "CNY"),
@@ -329,10 +412,16 @@ public actor LedgerStore {
         )
     }
 
-    private static func transaction(from row: [String: SQLiteValue]) -> Transaction {
-        Transaction(
-            id: TransactionID(UUID(uuidString: row["id"]?.text ?? "") ?? UUID()),
-            accountID: AccountID(UUID(uuidString: row["account_id"]?.text ?? "") ?? UUID()),
+    /// 同上。`occurredAt` 是身份级字段：解不出来绝不能落成 `Date()`（今天）——
+    /// 那会把一笔历史账悄悄挪进本月（外部审阅抓到的核心问题）。
+    private static func transaction(from row: [String: SQLiteValue]) -> Transaction? {
+        guard let idText = row["id"]?.text, let id = UUID(uuidString: idText),
+              let accountText = row["account_id"]?.text, let accountID = UUID(uuidString: accountText),
+              let occurredText = row["occurred_at"]?.text,
+              let occurredAt = ISO8601.date(from: occurredText) else { return nil }
+        return Transaction(
+            id: TransactionID(id),
+            accountID: AccountID(accountID),
             destinationAccountID: row["destination_account_id"]?.text
                 .flatMap(UUID.init(uuidString:)).map(AccountID.init),
             type: TransactionType(rawValue: row["type"]?.text ?? "") ?? .expense,
@@ -340,7 +429,7 @@ public actor LedgerStore {
                 unchecked: row["amount_minor"]?.int ?? 0,
                 currency: CurrencyCode(unchecked: row["currency_code"]?.text ?? "CNY")
             ),
-            occurredAt: ISO8601.date(from: row["occurred_at"]?.text ?? "") ?? Date(),
+            occurredAt: occurredAt,
             merchantID: row["merchant_id"]?.text.flatMap(UUID.init(uuidString:)).map(MerchantID.init),
             categoryID: row["category_id"]?.text.flatMap(UUID.init(uuidString:)).map(CategoryID.init),
             note: row["note"]?.text,

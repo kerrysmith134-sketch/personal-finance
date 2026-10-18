@@ -107,6 +107,15 @@ enum Migrations {
     );
     """
 
+    /// 升级前快照：`<库文件>.backup-v<旧版本号>`。同版本号重复升级时覆盖旧备份
+    /// （备份是为了"升级出问题能回退"，不是审计档案，叠多份只会占空间）。
+    static func backupBeforeUpgrade(db: SQLiteDatabase, fromVersion: Int64) throws {
+        let escaped = db.path.replacingOccurrences(of: "'", with: "''")
+        let destination = escaped + ".backup-v\(fromVersion)"
+        try? FileManager.default.removeItem(atPath: db.path + ".backup-v\(fromVersion)")
+        try db.execute("VACUUM INTO '\(destination)'")
+    }
+
     static func apply(to db: SQLiteDatabase) throws {
         let current = try db.scalarInt("PRAGMA user_version", column: "user_version") ?? 0
         guard current <= latestVersion else {
@@ -115,6 +124,12 @@ enum Migrations {
                 sql: "PRAGMA user_version",
                 message: "database version \(current) is newer than supported \(latestVersion)"
             )
+        }
+        // 真升级（v1+ → 更新）前先留一份**升级前**的完整快照。
+        // v11 这类重建表迁移不可逆：没有它，升级中途失败时用户只有一条路——接受损坏。
+        // 用 VACUUM INTO 而不是拷文件：它产出一条 SQL 里的一致性快照，会把 WAL 里的数据一并收进来。
+        if current > 0, current < latestVersion {
+            try backupBeforeUpgrade(db: db, fromVersion: current)
         }
         if current < 1 {
             try applyStep(db, migration001, toVersion: 1)
