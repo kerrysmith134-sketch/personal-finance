@@ -35,6 +35,8 @@ public enum DateResolver {
         else if expression.hasPrefix("明天") { dayOffset = 1; base = String(expression.dropFirst(2)) }
         else if expression.hasPrefix("后天") { dayOffset = 2; base = String(expression.dropFirst(2)) }
         else if expression.hasPrefix("大后天") { dayOffset = 3; base = String(expression.dropFirst(3)) }
+        // 英文相对日（i18n 起步）：映射到同一套 dayOffset 机制（i18n 黄金语料钉着）
+        else if lowered(expression).contains("yesterday") || lowered(expression).contains("last night") { dayOffset = -1; base = "" }
         else if expression == "去年" { return calendar.date(byAdding: .year, value: -1, to: reference) }
         else if expression == "上周" || expression == "本周" || expression == "这周" {
             return calendar.date(byAdding: .day, value: expression == "上周" ? -7 : 0, to: reference)
@@ -94,6 +96,13 @@ public enum DateResolver {
         for (keyword, h) in hourMap where base.contains(keyword) {
             hour = h
             break
+        }
+        // 英文时段（i18n 起步）：与中文 hourMap 同一口径（早上8/下午15/晚上20）
+        switch lowered(expression) {
+        case let text where text.contains("tonight") || text.contains("this evening") || text.contains("last night"): hour = 20
+        case let text where text.contains("this morning"): hour = 8
+        case let text where text.contains("this afternoon"): hour = 15
+        default: break
         }
 
         guard let date = calendar.date(byAdding: .day, value: dayOffset, to: reference) else { return nil }
@@ -174,8 +183,13 @@ public enum DateResolver {
     ///
     /// 数字前**不能再有数字**：门牌号「660号」里的「60号」不是日期。
     /// 缺了这个边界，小票地址栏会把记账日期推到下个月（真实照片踩到过）。
+    /// 小写比较辅助（英文词大小写不定：Yesterday / YESTERDAY）。
+    private static func lowered(_ expression: String) -> String { expression.lowercased() }
+
     private static func dayValue(in expression: String) -> Int? {
         if let day = firstGroup(pattern: "(?<!\\d)(\\d{1,2})[日号]", in: expression) { return day }
+        // 英文序数日（i18n 起步）："on the 10th" → 10
+        if let day = firstGroup(pattern: "(?<!\\d)(\\d{1,2})(?:st|nd|rd|th)\\b", in: expression) { return day }
         guard let regex = try? NSRegularExpression(pattern: "(?<![\\d一二三四五六七八九十])([一二三四五六七八九十]{1,3})[日号]"),
               let match = regex.firstMatch(in: expression, range: NSRange(expression.startIndex..., in: expression)),
               let range = Range(match.range(at: 1), in: expression) else { return nil }

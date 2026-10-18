@@ -123,6 +123,8 @@ final class SourceHygieneTests: XCTestCase {
             "Sources/YuzhangAI/ConnectionTester.swift": "API Key",
             // 汇率查询
             "App/YuzhangApp/YuzhangApp.swift": "frankfurter.app",
+            // 路线 A 转发层（端侧/转发/自带 Key 三层中的"转发"）
+            "Sources/YuzhangProduct/CloudAIServiceTier.swift": "relay.yuzhang.app",
         ]
         for file in declaredNetworkSourceFiles {
             guard let keyword = coveredByKeyword[file] else {
@@ -248,6 +250,9 @@ final class SourceHygieneTests: XCTestCase {
                 + "目的是把失败原因分辨清楚——401=Key 错、404=地址错，而不是笼统报“失败”）",
             "App/YuzhangApp/YuzhangApp.swift":
                 "汇率查询（仅在记录外币金额时懒加载一次，只发货币对，不发任何账目数据）",
+            "Sources/YuzhangProduct/CloudAIServiceTier.swift":
+                "路线 A 转发层（默认关闭；必须先过点名供应商的同意门 canUseRelay；"
+                + "转发服务上线前不会有任何数据出网）",
         ]
         let markers = ["URLSession", "dataTask(", "NWConnection(", "CFStreamCreatePair"]
         var offenders: [String] = []

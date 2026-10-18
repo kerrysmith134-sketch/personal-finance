@@ -32,12 +32,17 @@ enum Knowledge {
     /// 现在它走 `refund`（见 `reimbursementKeywords`）：`CashflowEngine` 里
     /// `expense -= refund`，净额随之正确。用户原话：
     /// *"如果报销下来了就应该冲抵"* —— 冲抵是**减支出**，不是**加收入**。
+    /// 英文类型词（i18n 起步）。**匹配走小写比较**（见 ChineseRuleParser 的类型判定），
+    /// 所以这里全小写。注意子串风险可接受："paid" ⊂ "unpaid" 在记账语料里罕见。
+    static let englishIncomeKeywords = ["received", "salary", "paycheck", "refund", "bonus", "dividend", "interest"]
+    static let englishExpenseKeywords = ["spent", "paid", "bought", "lunch", "dinner", "coffee", "taxi", "groceries"]
+
     static let incomeKeywords: [String] = [
         "到账", "到帐", "收到", "工资", "红包", "退款", "收入", "奖金",
         // 投资与收益（炒股/基金/存款/理财）
         "盈利", "赚钱", "赚了", "赚到", "挣了", "挣到", "收益", "分红", "派息", "股息", "利息",
         "进账", "入账", "返现", "返还", "补贴", "中奖", "基金涨", "股票涨", "卖掉赚",
-    ]
+    ] + englishIncomeKeywords
 
     /// **报销到账**的词。这些是"垫出去的钱回来了"，语义同退款 —— 冲减支出，不计收入。
     ///
@@ -55,6 +60,7 @@ enum Knowledge {
         ReimbursementContext.isReimbursable(text)
     }
     static let expenseKeywords: [String] = ["花了", "花费", "花的", "买了", "买", "付了", "付钱", "支付", "支出", "消费", "点了", "充了", "交了"]
+        + englishExpenseKeywords
 
     // MARK: - 内容关键词 → 分类（顺序即优先级，先命中先得）
 
@@ -173,6 +179,11 @@ enum Knowledge {
         //   ② 地址「科技路25号院」的「25号」是个**合法**日号，光靠合法性挡不住，
         //      必须靠它后面跟着「院/楼/室/栋…」来判断这是门牌而不是日期。
         // 真实照片踩到过：小票地址栏把记账日期推到了下个月（660 号 → 10 月 60 日 → 11 月 29 日）。
+        // 英文（i18n 起步）：相对时间词 + 序数日（"on the 10th"）。
+        // 序数的取值在 DateResolver.dayValue 里解析。
+        // (?i:) 作用域大小写不敏感——"Yesterday lunch 45.5" 的句首大写也要命中（语料抓到过）
+        "(?i:yesterday|tonight|today|last night|this morning|this afternoon|this evening)",
+        "(?<!\\d)\\d{1,2}(?:st|nd|rd|th)\\b",
         "(?<!\\d)\\d{1,2}月\\d{1,2}[日号](?![院楼室栋幢座弄厦层])",
         "(?:(?<!\\d)\\d{1,2}|[一二三四五六七八九十]{1,3})[日号](?![院楼室栋幢座弄厦层])",
         "早上|上午|中午|下午|晚上|半夜",

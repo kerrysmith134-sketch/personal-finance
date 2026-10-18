@@ -265,7 +265,12 @@ public enum ChineseRuleParser {
            ReimbursementContext.arrivalOrIntent(text) == .arrival {
             return (.refund, true, "报销到账")
         }
-        for keyword in Knowledge.incomeKeywords where text.contains(keyword) { return (.income, true, keyword) }
+        // 英文（i18n 起步）：拉丁关键词按小写比较（"Coffee $5" 也要认出 coffee）
+        let loweredForLatin = text.lowercased()
+        for keyword in Knowledge.incomeKeywords
+        where text.contains(keyword) || loweredForLatin.contains(keyword.lowercased()) {
+            return (.income, true, keyword)
+        }
         // **结构性问题**：收入分类表（incomeCategoryKeywords）里已经有「月薪/薪水/年终奖/提成/压岁钱」，
         // 但类型判定只看 incomeKeywords 那张表，两张表互不相通——于是「月薪2万」被判成支出、
         // 而分类器又认得它是工资。这类"两张表必须一致"的地方，让类型判定直接复用分类表，
@@ -279,7 +284,10 @@ public enum ChineseRuleParser {
                 return (.income, true, keyword)
             }
         }
-        for keyword in Knowledge.expenseKeywords where text.contains(keyword) { return (.expense, true, keyword) }
+        for keyword in Knowledge.expenseKeywords
+        where text.contains(keyword) || loweredForLatin.contains(keyword.lowercased()) {
+            return (.expense, true, keyword)
+        }
         return (.expense, false, nil) // PRD §6.2：无法判断默认支出
     }
 
@@ -330,7 +338,9 @@ public enum ChineseRuleParser {
             "(?:[¥￥]|RMB)\\s*((?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?)"          // ¥35
         + "|(?:[$＄])\\s*((?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?)"                // $35
         // 裸数字要求两侧都不是拉丁字母：否则 PS5/iPhone15/4K 里的 5/15/4 会被当成 ¥5/¥15/¥4
-        + "|(?<![A-Za-z])((?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?)(?![A-Za-z])\\s*(万)?\\s*(美元|美金|日元|日圆|円|港币|港元|欧元|英镑|韩元|块钱|块|元)?" // 35 / 35美元 / 2万
+        // lookahead 必须同时排除数字：只排字母时 "10th" 会把 \\d+ 回溯成 "1"（后随字符是数字 0，
+        // 不是字母 → 通过），于是 ¥3500 的房租被读成 ¥1（英文序数日语料抓到）。
+        + "|(?<![A-Za-z])((?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?)(?![A-Za-z0-9])\\s*(万)?\\s*(美元|美金|日元|日圆|円|港币|港元|欧元|英镑|韩元|块钱|块|元)?" // 35 / 35美元 / 2万
 
         var results: [MoneyCandidate] = []
         for match in matches(pattern, in: text) {
