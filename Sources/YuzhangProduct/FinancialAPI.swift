@@ -101,6 +101,11 @@ public final class FinancialAPI: Sendable {
 
     /// 余额校准（对账）：用户声明实际余额，差额用一笔 adjustment 记录。
     /// 方向由差额符号算出；「改余额不进收支」的口径由统计引擎保证。
+    /// 一句话记多笔：「午饭 30，晚饭 55」→ 两笔草稿（单句行为完全不变）。
+    public func drafts(from text: String) async throws -> [TransactionDraft] {
+        try await pipeline.draftEntries(from: text)
+    }
+
     public func calibrateBalance(
         accountID: AccountID,
         expectedMinor: Int64,

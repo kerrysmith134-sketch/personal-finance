@@ -146,6 +146,51 @@ public final class RecordPipeline: Sendable {
         return .recorded(deltaMinor: delta, direction: delta > 0 ? .increase : .decrease, transaction: transaction)
     }
 
+    /// 一句话记多笔：「午饭 30，晚饭 55」→ 两笔草稿。
+    ///
+    /// 语义继承：**句级**信息（日期、显式收入/转账/退款、账户线索）整句解析一次，
+    /// 分段里没说的继承整句——分段解析只会丢上下文（"昨天…咖啡 20，蛋糕 18"的
+    /// "昨天"只在整句里）。
+    /// 幂等防撞：确认键 = SHA(原话|120s桶)。两段**逐字相同**（"咖啡 20，咖啡 20"是真两杯）
+    /// 会撞同一个键、被幂等吞掉一笔——所以重复段追加序号后缀，让键天然不同。
+    public func draftEntries(from rawInput: String) async throws -> [TransactionDraft] {
+        let segments = ChineseRuleParser.splitIntoEntrySegments(rawInput)
+        guard segments.count > 1 else { return [try await draft(from: rawInput)] }
+        let whole = try await draft(from: rawInput)
+
+        var drafts: [TransactionDraft] = []
+        var seenSegmentTexts: [String: Int] = [:]
+        for segment in segments {
+            // 重复段改名：第二个「咖啡 20」→「咖啡 20（第2笔）」，
+            // 幂等键随之不同——真两杯就记两笔，幂等只防"同一笔"。
+            var segmentText = segment
+            if let count = seenSegmentTexts[segment] {
+                seenSegmentTexts[segment] = count + 1
+                segmentText = "\(segment)（第\(count + 1)笔）"
+            } else {
+                seenSegmentTexts[segment] = 1
+            }
+            guard var entry = try? await draft(from: segmentText),
+                  entry.resolvedAmount != nil else { continue }
+            // 句级继承（分段解析拿不到整句上下文）
+            if entry.extraction.dateExpression == nil { entry.resolvedDate = whole.resolvedDate }
+            if entry.resolvedAccountID == nil { entry.resolvedAccountID = whole.resolvedAccountID }
+            if entry.extraction.type == nil, let wholeType = whole.extraction.type, wholeType != .expense {
+                entry = TransactionDraft(
+                    extraction: entry.extraction, resolvedAmount: entry.resolvedAmount,
+                    resolvedDate: entry.resolvedDate, resolvedAccountID: entry.resolvedAccountID,
+                    resolvedDestinationAccountID: entry.resolvedDestinationAccountID,
+                    resolvedCategoryID: entry.resolvedCategoryID, resolvedMerchantID: entry.resolvedMerchantID,
+                    type: wholeType
+                )
+            }
+            drafts.append(entry)
+        }
+        // 全都读不出金额 → 退回整句，让原有的"缺金额"文案说话
+        guard !drafts.isEmpty else { return [whole] }
+        return drafts
+    }
+
     public func draft(
         fromResolved extraction: TransactionExtraction,
         rawInput: String,

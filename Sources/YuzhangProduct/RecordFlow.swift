@@ -171,6 +171,9 @@ public protocol RecordOrchestrationHost: AnyObject {
     var pendingDrafts: [RecordFlow.PendingDraft] { get set }
     /// 说一句话 → 草稿（含 AI 抽取与学习观察）。
     func makeDraft(from text: String) async throws -> TransactionDraft
+
+    /// 一句话记多笔。默认退回单笔——宿主不实现也照常工作。
+    func makeDrafts(from text: String) async throws -> [TransactionDraft]
     /// 确认入账。`beneficiary` 为归属覆盖。
     func record(
         _ draft: TransactionDraft, raw: String, source: TransactionSource,
@@ -195,13 +198,24 @@ public enum RecordOrchestration {
     /// 用户得能看见系统认出了什么、并且能一键去掉。
     public static func submit(_ text: String, to host: RecordOrchestrationHost) async {
         do {
-            let draft = try await host.makeDraft(from: text)
-            var entry = RecordFlow.PendingDraft(draft: draft, raw: text)
-            if let name = host.beneficiaryName(in: text) {
-                entry.beneficiaryName = name
-                entry.beneficiaryTagID = host.beneficiaryTagID(named: name)
+            let drafts = try await host.makeDrafts(from: text)
+            let segments = drafts.count > 1
+                ? ChineseRuleParser.splitIntoEntrySegments(text)
+                : [text]
+            for (index, draft) in drafts.enumerated() {
+                // 多笔时每笔的原话是**它那一段**：学习与追溯都落在这一笔的语义上；
+                // 单笔维持整句不变（追溯显示完整原话）。
+                let raw = drafts.count > 1 && index < segments.count ? segments[index] : text
+                var entry = RecordFlow.PendingDraft(draft: draft, raw: raw)
+                if let name = host.beneficiaryName(in: raw) {
+                    entry.beneficiaryName = name
+                    entry.beneficiaryTagID = host.beneficiaryTagID(named: name)
+                }
+                host.pendingDrafts.append(entry)
             }
-            host.pendingDrafts.append(entry)
+            if drafts.count > 1 {
+                host.notice("识别到 \(drafts.count) 笔，已入待确认队列（记得逐笔看一眼金额）。", isError: false)
+            }
         } catch {
             host.notice(RecordErrorMessage.text(for: error, input: text), isError: true)
         }
@@ -301,5 +315,15 @@ public enum RecordErrorMessage {
             }
         }
         return "没能记下这一笔：\(error.localizedDescription)"
+    }
+}
+
+// MARK: - 多笔默认实现
+
+// 默认退回**单笔**：宿主不实现 `makeDrafts` 时，行为与历史完全一致。
+// AppModel 用 `api.drafts(from:)` 覆盖后，「午饭 30，晚饭 55」才真正拆成两笔。
+public extension RecordOrchestrationHost {
+    func makeDrafts(from text: String) async throws -> [TransactionDraft] {
+        [try await makeDraft(from: text)]
     }
 }

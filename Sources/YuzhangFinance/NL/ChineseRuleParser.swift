@@ -544,4 +544,33 @@ public enum ChineseRuleParser {
         case .adjustment: return ("余额校准", residual)
         }
     }
+
+    // MARK: - 一句话记多笔（分段）
+
+    /// 把一句话拆成多笔候选段。
+    ///
+    /// 只有当**至少两段各含一个金额**时才算多笔（"午饭 30，晚饭 55"）；
+    /// 否则原样返回单段——"给张三和李四 100" 只有一个金额，绝不能拆。
+    /// 金额判定用与正式解析同一套（`parse` 的 amount），所以 "iPhone15" 这类
+    /// 字母相邻数字天然不算。
+    public static func splitIntoEntrySegments(_ text: String) -> [String] {
+        let delimiters = CharacterSet(charactersIn: "，,；;、")
+        var raw = text.components(separatedBy: delimiters)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        // 「还有 / 以及」也常见于口语罗列（"咖啡 20 还有蛋糕 18"）。
+        // 刻意**不拆「和」**：商户名里的「和」（西和县）误拆的代价高于收益。
+        if raw.count < 2 {
+            raw = text.replacingOccurrences(of: "还有", with: "，")
+                      .replacingOccurrences(of: "以及", with: "，")
+                      .components(separatedBy: "，")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        }
+        guard raw.count >= 2 else { return [text] }
+        let withAmount = raw.filter { parse($0).extraction.amount != nil }
+        guard withAmount.count >= 2 else { return [text] }
+        // 没有金额的段（罗列时的引导词，如 "买了"）丢弃；只有带金额的段成笔
+        return raw.filter { parse($0).extraction.amount != nil }
+    }
 }

@@ -3025,6 +3025,12 @@ final class AppModel: RecordOrchestrationHost {
 
     /// 说一句话 → 草稿。**与生产原有的调用完全一致**
     /// （同一套分类、同一个"是否允许新建分类"判定）。
+    /// 一句话记多笔：经门面拿多笔草稿（单句时与 makeDraft 完全一致）。
+    func makeDrafts(from text: String) async throws -> [TransactionDraft] {
+        guard let api else { throw RecordPipelineError.notReady }
+        return try await api.drafts(from: text)
+    }
+
     func makeDraft(from text: String) async throws -> TransactionDraft {
         guard let api else { throw RecordPipelineError.notReady }
         return try await api.draft(
