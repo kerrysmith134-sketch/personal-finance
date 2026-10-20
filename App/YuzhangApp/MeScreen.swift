@@ -689,8 +689,17 @@ struct AboutPrivacyScreen: View {
                 LabeledContent {
                     Text(model.networkUsageSummary).foregroundStyle(.secondary)
                 } label: { Label("联网状态", systemImage: "wifi") }
+                Toggle(isOn: Binding(
+                    get: { model.spotlightIndexingEnabled },
+                    set: { model.spotlightIndexingEnabled = $0 }
+                )) {
+                    Label("在系统搜索里显示账目", systemImage: "magnifyingglass")
+                }
             } header: {
                 Text("隐私事实")
+            } footer: {
+                // 如实告知：这一项会把**商户与金额**写进 iOS 的搜索索引（可在锁屏搜索里被看到）。
+                Text("关闭后不会再写入，并会**删除已写入的索引**；系统搜索里将搜不到你的账目。")
             }
 
             Section {

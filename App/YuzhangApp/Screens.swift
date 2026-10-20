@@ -1325,10 +1325,13 @@ struct TransactionDetailSheet: View {
                     }
                     if let path = transaction.receiptPath,
                        let url = AppModel.receiptImageURL(named: path),
-                       let image = UIImage(contentsOfFile: url.path) {
+                       // **降采样解码**：`UIImage(contentsOfFile:)` 会把整张图解进内存
+                       // （4800 万像素 HEIC 足以在低内存设备上触发 OOM）；
+                       // 这一行只需要 220pt 高的预览，没必要解全图。
+                       let cgImage = ReceiptImageNormalizer.downsampledCGImage(contentsOf: url, maxPixel: 1_600) {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("小票原图").font(YZTypography.meta).foregroundStyle(.secondary)
-                            Image(uiImage: image)
+                            Image(decorative: cgImage, scale: 1)
                                 .resizable()
                                 .scaledToFit()
                                 .frame(maxHeight: 220)

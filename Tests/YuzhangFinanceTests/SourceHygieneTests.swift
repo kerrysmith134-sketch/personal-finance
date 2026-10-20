@@ -1213,4 +1213,32 @@ extension SourceHygieneTests {
                       "元→分必须走 YuanConversion.minorUnits（不 trap）；直接乘 100 会在输入超长时崩溃：\n"
                         + offenders.joined(separator: "\n"))
     }
+
+    /// 本地 StoreKit 配置里的商品 ID 必须与代码**完全一致**。
+    ///
+    /// 为什么需要：`Products.storekit` 是"在模拟器里验购买链路"的唯一入口，
+    /// 一旦它和 `StoreKitSubscriptionStore` 的 ID 漂移，购买测试就会在**错误的商品**上通过，
+    /// 而真正的 ID 到 TestFlight/生产才发现拉不到商品。
+    func testStoreKitConfigurationMatchesProductIDs() throws {
+        let store = try String(contentsOf: repositoryRoot
+            .appendingPathComponent("App/YuzhangApp/StoreKitSubscriptionStore.swift"),
+            encoding: String.Encoding.utf8)
+        let config = try String(contentsOf: repositoryRoot
+            .appendingPathComponent("App/YuzhangApp/Products.storekit"),
+            encoding: String.Encoding.utf8)
+
+        func ids(in text: String, pattern: String) -> Set<String> {
+            guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+            let ns = text as NSString
+            return Set(regex.matches(in: text, range: NSRange(location: 0, length: ns.length)).map {
+                ns.substring(with: $0.range(at: 1))
+            })
+        }
+        let codeIDs = ids(in: store, pattern: #""(com\.yuzhang\.pro\.[a-z]+)""#)
+        let configIDs = ids(in: config, pattern: #""productID"\s*:\s*"(com\.yuzhang\.pro\.[a-z]+)""#)
+
+        XCTAssertFalse(codeIDs.isEmpty, "没从代码里解析到商品 ID（实现变了？）")
+        XCTAssertEqual(codeIDs, configIDs,
+                       "Products.storekit 与代码的商品 ID 不一致：代码 \(codeIDs.sorted()) / 配置 \(configIDs.sorted())")
+    }
 }

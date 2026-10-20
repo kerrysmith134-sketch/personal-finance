@@ -15,4 +15,7 @@ jobs:
       - name: Run 100k benchmark
         env:
           YZ_LONG_BENCHMARK: "1"
+        # 必须显式声明 pipefail：GitHub Actions 默认 `bash -e {0}`（**无 pipefail**），
+        # 管道的退出码取 `tail` 的 0 —— 基准挂了也会报绿。
+        shell: bash -o pipefail {0}
         run: swift test --filter LongBenchmark 2>&1 | tail -20

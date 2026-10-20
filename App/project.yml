@@ -13,6 +13,10 @@ targets:
     platform: iOS
     sources:
       - path: YuzhangApp
+        excludes:
+          # 本地 StoreKit 测试配置：**只给 Xcode scheme 用，不能随包分发**
+          # （它是开发期的商品模拟数据，进包既无意义也容易让人误以为线上商品在包里）
+          - Products.storekit
       # 隐私清单随包分发（App Store 会校验；缺失或与实际行为不符会被拒）
       - path: YuzhangApp/PrivacyInfo.xcprivacy
         buildPhase: resources
@@ -89,3 +93,8 @@ schemes:
     build:
       targets:
         yuzhang: all
+    # 本地 StoreKit 测试：让购买/恢复/宽限期在模拟器里就能验，不必等 TestFlight 与
+    # App Store Connect 配置齐全（此前 `find . -name '*.storekit'` 为空，购买链路
+    # 只能靠真金白银的沙盒账号验）。商品与代码里的三个 ID 一一对应。
+    run:
+      storeKitConfiguration: YuzhangApp/Products.storekit

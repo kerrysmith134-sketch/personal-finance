@@ -210,6 +210,25 @@ final class AppModel: RecordOrchestrationHost {
     // 它与云端 AI 是两件不同的事：开启后**小票图片本身会离开设备**，
     // 而产品默认承诺是"数据只存本机、图片不上传"，所以必须是用户显式打开的可选项。
     var cloudOCREnabled: Bool = UserDefaults.standard.bool(forKey: "yuzhang.cloudOCR.enabled")
+    /// 是否把账目摘要写进系统搜索（Spotlight）。
+    ///
+    /// 为什么需要这个开关：索引里含**商户、金额、分类、备注**——它们会出现在锁屏搜索里。
+    /// 这是"数据只存本机"与"会用起来很方便"之间的一个真实取舍，必须让用户自己选，
+    /// 而不是替他决定（App 内原先对此**零告知**）。
+    var spotlightIndexingEnabled: Bool = (UserDefaults.standard.object(forKey: "yuzhang.spotlight.enabled") as? Bool) ?? true {
+        didSet {
+            UserDefaults.standard.set(spotlightIndexingEnabled, forKey: "yuzhang.spotlight.enabled")
+            Task { [weak self] in
+                guard let self else { return }
+                if self.spotlightIndexingEnabled {
+                    await self.refresh()
+                } else {
+                    // 关掉就必须**真的删掉**已写入索引——否则"关了还在"比不做更糟。
+                    await SpotlightIndex.clear()
+                }
+            }
+        }
+    }
     var baiduAppID: String = UserDefaults.standard.string(forKey: "yuzhang.baidu.appID") ?? ""
     var baiduAPIKey: String = AppModel.loadBaiduSecret(AppModel.baiduAPIKeySecret)
     var baiduSecretKey: String = AppModel.loadBaiduSecret(AppModel.baiduSecretKeySecret)
@@ -1826,9 +1845,11 @@ final class AppModel: RecordOrchestrationHost {
         learningLog = (try? await store.fetchLearningLog(limit: 12)) ?? []
         if eventsLoaded { sheet = balanceSheet() }
         let categoryNames = Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0.name) })
-        await SpotlightIndex.reindex(
-            transactions: transactions, merchantNames: merchantNames, categoryNames: categoryNames
-        )
+        if spotlightIndexingEnabled {
+            await SpotlightIndex.reindex(
+                transactions: transactions, merchantNames: merchantNames, categoryNames: categoryNames
+            )
+        }
         learnedMappings = (try? await store.fetchLearnedMappings()) ?? []
         didCompleteFirstRefresh = true
     }
@@ -2001,12 +2022,16 @@ final class AppModel: RecordOrchestrationHost {
         // 多个来源**各自独立**识别同一张图，再交叉验证。
         // 本机 Vision 始终参与（离线、免费、图片不出设备）；云端（百度 OCR）只在
         // 用户显式开启后加入——它对形近字明显更准，代价是图片要上传。
+        // **有界化**：原图可能是 4800 万像素的 HEIC，而这里会被"本机 Vision + 云端上传"
+        // 各自消费一次。统一成一份有界 JPEG（最长边 2400px）：内存与上传体积都可控，
+        // 识别精度不受影响（Vision 内部本来也会缩到这个量级）。失败则回落原图。
+        let ocrImageData = ReceiptImageNormalizer.boundedJPEG(imageData) ?? imageData
         let sources = receiptTextSources
         var recognized: [(source: String, result: ReceiptOCR.Result)] = []
         var failures: [String] = []
         for source in sources {
             do {
-                let result = try await source.recognize(imageData: imageData)
+                let result = try await source.recognize(imageData: ocrImageData)
                 if result.text.isEmpty {
                     failures.append("\(source.sourceName)：没读到文字")
                 } else {

@@ -672,3 +672,21 @@ plutil -p "$APP/Info.plist" | grep CFBundleVersion   # 期望：> 上次上传
 验证（2026-10-20，Xcode 27.1 / Swift 6.4）：`swift build` ✅；
 `swift test` ✅ **1413 条执行 / 0 失败**（3 项墙钟基准跳过）；
 `xcodebuild` 模拟器 ✅ `BUILD SUCCEEDED`；`./scripts/gate.sh` ✅ 退出码 0。
+
+### 11.6 P1 收尾（2026-10-20 晚）
+
+| 条目 | 状态 | 落点 |
+| --- | --- | --- |
+| R8 小票整图解码 | ✅ | 新增 `ReceiptImageNormalizer`：OCR/上传共用一份**有界 JPEG**（最长边 2400），详情页改 `CGImageSource` 降采样（原来 `UIImage(contentsOfFile:)` 整图解码） |
+| R9 Spotlight 敏感数据 | ✅ | 「我的 → 隐私事实」新增开关（默认开）+ 一句如实告知；关闭时**真的删除**已写入索引；`refresh` 不再写入 |
+| Y8 无本地 StoreKit | ✅ | `App/YuzhangApp/Products.storekit`（三件商品与代码一致）+ scheme 的 `run.storeKitConfiguration`；`.storekit` 已从打包内容排除；新增门禁"配置 ID == 代码 ID" |
+| §6.1 gate.sh | ✅ | 硬断言：用例数 ≥1300 且失败数为 0（堵 `Executed 0 tests` 假绿）；解析失败算失败（堵假红）；新增**产物断言**（主语言/设备族/版本/隐私清单随包）；错误先落日志再 grep |
+| §6.2 CI | ✅ | 已有 iOS job（远端第 45 轮）；本轮修掉 `Xcode_16.*` 通配 + `|| true` 吞错，改为"选最新 Xcode + 打印 SDK + SDK<26 时告警"；`benchmark.yml` 补 `shell: bash -o pipefail` |
+| Y9 定价文档矛盾 | ✅ | docs/21 的 ¥38/¥88 标注为"历史建议，以 docs/23 为准" |
+| Y16 商店文案 | ✅ | docs/22 新增"描述 / 宣传文本 / 关键词 / 截图顺序"草稿（含"不写理财"的纪律） |
+
+验证：`./scripts/gate.sh` → **1542 条用例 / 0 失败**，App 构建 `BUILD SUCCEEDED`，
+产物断言（zh-Hans / iPhone / 1.0.0 / 隐私清单）全部通过，退出码 0。
+
+仍未做（需要外部资源或真机）：`.storekit` 上的**真实购买链路**人工验一遍（模拟器可做，
+本轮只验了配置与代码一致）、真机 Release 冷启动复测、UI 冒烟测试（现无 XCUITest target）。

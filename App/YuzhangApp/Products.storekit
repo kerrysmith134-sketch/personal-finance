@@ -1,0 +1,99 @@
+{
+  "identifier" : "8F1C2A6E-3B7D-4E59-9C21-7A5D0B4F6E13",
+  "nonRenewingSubscriptions" : [
+
+  ],
+  "products" : [
+    {
+      "displayPrice" : "168",
+      "familyShareable" : false,
+      "internalID" : "6B2E9C41-0D53-4A87-B1F6-3C8E2A9D5F02",
+      "localizations" : [
+        {
+          "description" : "一次性买断语账 Pro，不再续期。",
+          "displayName" : "语账 Pro 买断",
+          "locale" : "zh_CN"
+        }
+      ],
+      "productID" : "com.yuzhang.pro.lifetime",
+      "referenceName" : "语账 Pro 买断",
+      "type" : "NonConsumable"
+    }
+  ],
+  "settings" : {
+    "_applicationInternalID" : "0000000000",
+    "_developerTeamID" : "XC9LAN9MW9",
+    "_failTransactionsEnabled" : false,
+    "_lastSynchronizedDate" : 0,
+    "_locale" : "zh_CN",
+    "_storefront" : "CHN",
+    "_storeKitErrors" : [
+
+    ]
+  },
+  "subscriptionGroups" : [
+    {
+      "id" : "1A7D5E93-2C48-4B06-8F31-9D6A0C2B7E54",
+      "localizations" : [
+
+      ],
+      "name" : "语账 Pro",
+      "subscriptions" : [
+        {
+          "adHocOffers" : [
+
+          ],
+          "codeOffers" : [
+
+          ],
+          "displayPrice" : "12",
+          "familyShareable" : false,
+          "groupNumber" : 1,
+          "internalID" : "2C9F6B14-7E35-4D82-A0C5-1B8E3F7D9A26",
+          "introductoryOffer" : null,
+          "localizations" : [
+            {
+              "description" : "按月订阅语账 Pro。",
+              "displayName" : "语账 Pro 月付",
+              "locale" : "zh_CN"
+            }
+          ],
+          "productID" : "com.yuzhang.pro.monthly",
+          "recurringSubscriptionPeriod" : "P1M",
+          "referenceName" : "语账 Pro 月付",
+          "subscriptionGroupID" : "1A7D5E93-2C48-4B06-8F31-9D6A0C2B7E54",
+          "type" : "RecurringSubscription"
+        },
+        {
+          "adHocOffers" : [
+
+          ],
+          "codeOffers" : [
+
+          ],
+          "displayPrice" : "68",
+          "familyShareable" : false,
+          "groupNumber" : 1,
+          "internalID" : "4E1B8D27-9A63-4C15-B7E2-5F0A9C3D6B48",
+          "introductoryOffer" : null,
+          "localizations" : [
+            {
+              "description" : "按年订阅语账 Pro（折合每月约 ¥5.7）。",
+              "displayName" : "语账 Pro 年付",
+              "locale" : "zh_CN"
+            }
+          ],
+          "productID" : "com.yuzhang.pro.yearly",
+          "recurringSubscriptionPeriod" : "P1Y",
+          "referenceName" : "语账 Pro 年付",
+          "subscriptionGroupID" : "1A7D5E93-2C48-4B06-8F31-9D6A0C2B7E54",
+          "type" : "RecurringSubscription"
+        }
+      ]
+    }
+  ],
+  "version" : {
+    "major" : 3,
+    "minor" : 0
+  }
+}
