@@ -27,7 +27,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 产品 ID（必须与代码一致） | `com.yuzhang.pro.yearly`、`com.yuzhang.pro.monthly` |
+| 产品 ID（必须与代码一致） | `com.yuzhang.pro.yearly`、`com.yuzhang.pro.monthly`、`com.yuzhang.pro.lifetime` |
 | 类型 | 自动续期订阅（年 / 月）；若做买断则用「非消耗型」 |
 | 展示名 | 语账 Pro（年付 / 月付） |
 | 说明 | 见 `ProFeature.detail`（付费墙与代码同源，且由测试校验一致） |
@@ -77,9 +77,13 @@
 
 ## 七、提交前最后的自检
 
-1. `swift test` 全绿（当前 685+ 项）；
+1. `swift test` 全绿（含 5 条上架门禁：调试开关 / 语音端侧 / 离线口径 / PCC 门控 / 元分换算）；
 2. 真机装一次，走完：首启引导 → 记一笔 → 看账本 → 问一句 → 导出 CSV；
 3. 隐私政策 URL 可访问、内容与 App 内一致（`LegalText` 是单一来源）；
 4. App 隐私标签与第四节一致；
 5. 出口合规：`ITSAppUsesNonExemptEncryption=false` 已设（仅用系统 HTTPS）；
-6. 截图：需要 6.7"/6.5"/5.5" 各一套——可直接用模拟器的首页/账本/问语账/我的四张（QA 开关见 docs/18 末尾）。
+6. 截图：**6.9"/6.5" 各一套**（iPhone-only，v1.0 已设 `TARGETED_DEVICE_FAMILY = "1"`，不需要 iPad 截图）
+   ——首页/账本/问语账/我的四张（QA 开关见 docs/18 末尾）；
+7. 付费墙必须能看到**用户协议 + 隐私政策**两个可点链接与自动续期披露（Guideline 3.1.2）；
+8. 环境：`sudo xcodebuild -runFirstLaunch` 已跑过、`security find-identity` 能看到
+   `Apple Distribution`（见 [docs/29](29-environment-check.md)）。

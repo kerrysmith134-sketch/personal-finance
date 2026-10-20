@@ -28,8 +28,9 @@ struct BalanceCalibrationSheet: View {
     /// 差额预览：能先看到"会加多少/扣多少"再确认，而不是点完才知道。
     private var deltaPreview: String? {
         guard let yuan = Double(expectedText.replacingOccurrences(of: ",", with: "")), yuan > 0 else { return nil }
-        let expectedMinor = Int64((yuan * 100).rounded())
-        let currentMinor = Int64(account.yuan * 100)
+        // 安全换算：非法/超范围 → 预览不显示（而不是 Int64(Double) 越界 trap）。
+        guard let expectedMinor = YuanConversion.minorUnits(fromYuan: yuan),
+              let currentMinor = YuanConversion.minorUnits(fromYuan: account.yuan) else { return nil }
         let delta = expectedMinor - currentMinor
         guard delta != 0 else { return "差额为 0：已对平，不会记新账" }
         return (delta > 0 ? "将补记 " : "将核减 ") + MoneyText.format(minor: abs(delta))
@@ -99,7 +100,7 @@ struct LedgerScreen: View {
     /// 取代此前"折叠/展开"——切换一键完成，且每组内容都短、互不遮挡。
     @State private var scope: LedgerScope = {
         // QA/截图：yuzhang.debugLedgerScope = overview|analysis|details
-        switch UserDefaults.standard.string(forKey: "yuzhang.debugLedgerScope") {
+        switch DebugFlags.string("yuzhang.debugLedgerScope") {
         case "analysis": return .analysis
         case "details": return .details
         default: return .overview
@@ -323,7 +324,7 @@ struct LedgerScreen: View {
             }
             .onAppear {
                 guard debugPath.isEmpty else { return }
-                if UserDefaults.standard.string(forKey: "yuzhang.debugLedgerPush") == "transactions",
+                if DebugFlags.string("yuzhang.debugLedgerPush") == "transactions",
                    let route = LedgerRoute.transactions as LedgerRoute? {
                     debugPath.append(route)
                 }
@@ -1066,7 +1067,8 @@ struct DraftEditorSheet: View {
     private var amountMinor: Int64? {
         let trimmed = amountText.replacingOccurrences(of: ",", with: "")
         guard let yuan = Double(trimmed), yuan > 0 else { return nil }
-        return Int64((yuan * 100).rounded())
+        // 安全换算：超范围返回 nil → 发送按钮保持禁用，而不是越界 trap。
+        return YuanConversion.minorUnits(fromYuan: yuan)
     }
 
     /// 支出分类（草稿默认是支出；收入草稿由识别结果决定）。
@@ -1252,8 +1254,8 @@ struct TransactionDetailSheet: View {
 
     private var amendment: TransactionAmendment? {
         let trimmed = editAmountText.replacingOccurrences(of: ",", with: "")
-        guard let yuan = Double(trimmed) else { return nil }
-        let minor = Int64((yuan * 100).rounded())
+        guard let yuan = Double(trimmed),
+              let minor = YuanConversion.minorUnits(fromYuan: yuan) else { return nil }
         return TransactionAmendment(
             type: editType, amountMinor: minor, currency: transaction.amount.currency,
             accountID: transaction.accountID,
@@ -1533,7 +1535,7 @@ struct BudgetEditorSheet: View {
                                 let yuan = Int64(text.trimmingCharacters(in: .whitespaces))
                                 let existing = model.categoryBudgets.first { $0.categoryID == category.id }
                                 if let yuan, yuan > 0 {
-                                    if existing?.monthlyMinor != yuan * 100 {
+                                    if existing?.monthlyMinor != YuanConversion.minorUnits(fromYuanInt: yuan) {
                                         await model.setCategoryBudget(category.id, monthlyYuan: yuan)
                                     }
                                 } else if existing != nil {
@@ -1991,7 +1993,7 @@ struct PaywallScreen: View {
                             .controlSize(.small)
                         }
                     } else if model.proProducts.isEmpty {
-                        Text("暂时没有可订阅的商品（可能是还没配置或未登录 App Store）。免费功能不受影响。")
+                        Text("订阅暂时不可用。所有记账功能（账本、预算、目标、导出与备份）都免费，不受影响。")
                             .font(YZTypography.meta).foregroundStyle(.secondary)
                     } else {
                         ForEach(model.proProducts, id: \.id) { product in
@@ -2013,8 +2015,27 @@ struct PaywallScreen: View {
 
                     Button("恢复购买") { Task { await model.restorePurchases() } }
                         .font(YZTypography.meta)
+                    // 恢复购买**不因商品列表为空而禁用**：换新设备时列表可能拉不到，恢复正是那时的出路。
 
-                    Text("订阅由 App Store 结算，可随时在系统「设置 → Apple ID → 订阅」里取消。取消后 Pro 功能在到期日停止，已记录的账目不受影响。")
+                    // Guideline 3.1.2：自动续期订阅的购买页必须能读到 Terms of Use (EULA) 与
+                    // Privacy Policy。这里用 App 内的离线文本（LegalText 单一来源）——
+                    // 无网也 functional；ASC 元数据里另需填同一份内容的公网 URL。
+                    HStack(spacing: YZSpacing.large) {
+                        NavigationLink {
+                            LegalDocumentScreen(title: "用户协议", body_: LegalText.termsOfService)
+                        } label: {
+                            Label("用户协议", systemImage: "doc.plaintext").font(YZTypography.meta)
+                        }
+                        NavigationLink {
+                            LegalDocumentScreen(title: "隐私政策", body_: LegalText.privacyPolicy)
+                        } label: {
+                            Label("隐私政策", systemImage: "hand.raised").font(YZTypography.meta)
+                        }
+                    }
+                    .frame(minHeight: 44)
+
+                    // 3.1.2 要求的完整披露：自动续期 + 扣费主体 + 取消方式（价格由 StoreKit 本地化给出）。
+                    Text("订阅在确认购买后按所选周期自动续期，费用从你的 Apple ID 账户扣取；可随时在系统「设置 → Apple ID → 订阅」里取消，取消在当期结束时生效。买断为一次性付费，不自动续期。取消后 Pro 功能在到期日停止，已记录的账目不受影响。")
                         .font(YZTypography.micro).foregroundStyle(.tertiary)
                 }
                 .padding(YZSpacing.large)

@@ -2,6 +2,7 @@ import SwiftUI
 import YuzhangDomain
 import YuzhangFinance
 import YuzhangProduct
+import YuzhangShared
 
 /// 「语账怎么学会的」——自学习/自进化的**自述**。
 ///
@@ -202,7 +203,7 @@ struct SelfEvolutionScreen: View {
     /// 默认关闭，因为合成数据一旦混进真实学习就是自欺。
     @ViewBuilder
     private var debugMenu: some View {
-        if UserDefaults.standard.bool(forKey: "yuzhang.debugSelfEvolutionSample") {
+        if DebugFlags.bool("yuzhang.debugSelfEvolutionSample") {
             Menu {
                 Button("灌入 QA 样本") { Task { await model.loadLearningSample(); await reload() } }
                 Button("清除全部学习记录", role: .destructive) {

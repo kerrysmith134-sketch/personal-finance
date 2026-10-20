@@ -23,6 +23,13 @@ ok()   { echo "${GREEN}✓${NC} $1"; }
 warn() { echo "${YELLOW}!${NC} $1"; }
 fail() { echo "${RED}✗ $1${NC}"; }
 
+# xcodegen 解析：PATH → 工程内置 .tools/xcodegen/bin（见 docs/29）
+XCODEGEN="${XCODEGEN:-$(command -v xcodegen || true)}"
+if [[ -z "$XCODEGEN" && -x ".tools/xcodegen/bin/xcodegen" ]]; then
+  XCODEGEN=".tools/xcodegen/bin/xcodegen"
+fi
+[[ -n "$XCODEGEN" ]] || fail "未找到 xcodegen（brew install xcodegen，或放到 .tools/xcodegen/bin/xcodegen）"
+
 # ---------- 1. 找设备 ----------
 step "探测真机"
 DEVICE_UDID="${YZ_DEVICE_UDID:-}"
@@ -84,7 +91,7 @@ ok "团队 $TEAM_ID"
 
 # ---------- 3. 生成工程（带上签名设置）----------
 step "生成 Xcode 工程"
-(cd App && xcodegen generate >/dev/null)
+(cd App && "$XCODEGEN" generate >/dev/null)
 ok "工程已生成"
 
 # ---------- 4. 构建 ----------

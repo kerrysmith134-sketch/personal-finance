@@ -165,7 +165,10 @@ xcrun devicectl device copy to --device 00008130-000C59023E08001C \
 xcrun devicectl device process launch --device 00008130-000C59023E08001C com.yuzhang.app
 ```
 
-> ⚠️ 上架前确认它是 `false` 或不存在。这个键只影响权益判定，**不会**改动账本数据。
+> ⚠️ **2026-10-19 起不再依赖「记得关掉」**：所有 `yuzhang.debug*` 开关统一走 `DebugFlags`，
+> 它在 **Release 构建里恒为空/恒 false**（`#if DEBUG`），由
+> `SourceHygieneTests.testDebugFlagsAreReadNowhereElse` 钉住。调试构建里仍有效；
+> 这个键只影响权益判定，**不会**改动账本数据。
 > 同类开关还有 `yuzhang.debugPaywall`、`yuzhang.debugMeRoute` 等（见 docs/18 末尾）。
 
 > ⚠️ **重装会冲掉它**：`devicectl install` 会重写 Preferences，`debugPro` 会被清掉。

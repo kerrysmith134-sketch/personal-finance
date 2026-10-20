@@ -177,6 +177,14 @@ public final class SpeechInputService {
             state = .unavailable
             return
         }
+        // 端侧能力守卫：`requiresOnDeviceRecognition = true` 只保证"绝不走服务器"，
+        // 端侧不可用时请求会直接失败。与其让用户看到通用的"语音识别不可用"，
+        // 不如**提前**判出来并明确降级（这台设备暂不支持离线语音识别，可以直接打字）。
+        // 端侧能力随设备/语言包变化，所以每次 start 都查。
+        guard recognizer.supportsOnDeviceRecognition else {
+            state = .unavailable
+            return
+        }
         var speechAuthorized = SFSpeechRecognizer.authorizationStatus() == .authorized
         if !speechAuthorized {
             speechAuthorized = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in

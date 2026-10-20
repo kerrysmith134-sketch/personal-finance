@@ -35,6 +35,19 @@ public enum YuanConversion {
         return Int64(scaled)
     }
 
+    /// 「元」→「分」（**Int64 输入**）：供整数金额路径用（预算 / 目标 / 现金底线）。
+    ///
+    /// 为什么需要单独一个入口：那些路径的金额来自 `Int64(textField)`，直接 `* 100`
+    /// 是**整数溢出 trap**（不是浮点越界），与 Double 版不是同一个 bug。
+    /// 为什么**不叫重载**：`minorUnits(fromYuan: 0)` 这种整数字面量在 Double/Int64 两个
+    /// 重载之间会产生歧义（实测让既有测试编译不过）。显式命名比让调用方到处写 `0.0` 更好。
+    /// 与 Double 版同口径：超过 `maxYuan` 视为噪声、返回 nil，绝不 trap。
+    public static func minorUnits(fromYuanInt yuan: Int64) -> Int64? {
+        guard abs(Double(yuan)) <= maxYuan else { return nil }
+        let (result, overflow) = yuan.multipliedReportingOverflow(by: 100)
+        return overflow ? nil : result
+    }
+
     /// 「元」文本 →「分」。解析失败或非法同样返回 nil。
     public static func minorUnits(fromYuanText text: String) -> Int64? {
         let cleaned = text.replacingOccurrences(of: ",", with: "")

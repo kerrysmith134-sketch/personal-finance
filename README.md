@@ -22,6 +22,17 @@
 | [07-compliance](docs/07-compliance.md) | 中国区 + 全球合规清单、商标 M0、定价待办 |
 | [27-development-invariants](docs/27-development-invariants.md) | **四条开发铁律**（写入路径清单 / 门禁信退出码 / 备份覆盖个人化数据 / 迁移幂等），每条都有静态检查兜底 |
 
+## 环境前提（任一未满足会伪装成"项目坏了"，见 [docs/29](docs/29-environment-check.md)）
+
+```bash
+sudo xcodebuild -license accept        # 许可
+sudo xcodebuild -runFirstLaunch        # Xcode 组件（缺失时 xcodebuild 直接 exit 70）
+security find-identity -v -p codesigning   # 上架必须有 Apple Distribution
+```
+
+能解析到 `xcodegen`（`brew install xcodegen`，或放到 `.tools/xcodegen/bin/`——两个发布脚本会自动发现）。
+**换过 Xcode 版本后先 `rm -rf .build/out`**，否则测试会因旧工具链产物加载失败（signal 5）。
+
 ## 提交前必跑
 
 ```bash

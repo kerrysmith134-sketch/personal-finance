@@ -95,7 +95,7 @@ struct YuzhangApp: App {
         ])
         // QA/截图：隐藏全部引导气泡（TipKit 官方测试接口），避免遮挡被截内容
         #if DEBUG
-        if UserDefaults.standard.bool(forKey: "yuzhang.debugHideTips") {
+        if DebugFlags.bool("yuzhang.debugHideTips") {
             Tips.hideAllTipsForTesting()
         }
         #endif
@@ -129,17 +129,22 @@ enum AppDataDirectory {
     static let overrideKey = "yuzhang.debug.dataDirectory"
 
     /// 测试注入临时目录（传 nil 恢复默认）。
+    ///
+    /// **只在 Debug 构建里生效**：它能让账本落到任意路径，属于"发布包里不该存在的
+    /// 隐藏能力"（2.3.1）。Debug 下 XCTest 需要它构造真实 AppModel，因此保留。
     static func setOverride(_ url: URL?) {
+        #if DEBUG
         if let url {
             UserDefaults.standard.set(url.path, forKey: overrideKey)
         } else {
             UserDefaults.standard.removeObject(forKey: overrideKey)
         }
+        #endif
     }
 
-    /// 生产是 Documents；测试可覆盖。
+    /// 生产是 Documents；测试可覆盖（同样仅 Debug —— 读也走 DebugFlags，Release 恒 nil）。
     static var url: URL {
-        if let path = UserDefaults.standard.string(forKey: overrideKey) {
+        if let path = DebugFlags.string(overrideKey) {
             return URL(fileURLWithPath: path)
         }
         return FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -641,6 +646,9 @@ final class AppModel: RecordOrchestrationHost {
 
     /// 订阅通道：生产用 StoreKit，QA/预览可用 Mock（由 bootstrap 注入）。
     var subscriptions: (any SubscriptionPort)?
+    /// StoreKit 交易更新监听（跨设备购买/退款/宽限期）。bootstrap 时启动、常驻进程。
+    /// 为什么要它：`currentEntitlements` 只在**查询时**给最新状态。
+    private var storeKitUpdatesTask: Task<Void, Never>?
     private(set) var entitlement: Entitlement = .free
     private(set) var proProducts: [SubscriptionProduct] = []
     /// 商品列表**是否已真的拉过一次**。没有这个标志时，付费墙用 `proProducts.isEmpty`
@@ -698,7 +706,7 @@ final class AppModel: RecordOrchestrationHost {
     /// 而这类"调试开关混进商店版"是审核与内购风控都会关注的。
     var effectiveEntitlement: Entitlement {
         #if DEBUG
-        if UserDefaults.standard.bool(forKey: "yuzhang.debugPro") {
+        if DebugFlags.bool("yuzhang.debugPro") {
             return .pro(expiresAt: nil, isInGracePeriod: false)
         }
         #endif
@@ -709,6 +717,18 @@ final class AppModel: RecordOrchestrationHost {
     func refreshEntitlement() async {
         guard let subscriptions = readySubscriptions() else { return }
         entitlement = await subscriptions.currentEntitlement()
+    }
+
+    /// 常驻监听 StoreKit 交易更新（bootstrap 时调一次）。
+    /// 覆盖：别的设备购买/恢复、家庭共享变更、退款撤销、扣费重试进宽限期。
+    /// Mock 订阅通道没有这个方法，`as?` 判空即可。
+    @MainActor
+    private func startStoreKitUpdatesObservation() {
+        guard storeKitUpdatesTask == nil,
+              let store = subscriptions as? StoreKitSubscriptionStore else { return }
+        storeKitUpdatesTask = store.observeUpdates { @Sendable [weak self] in
+            await self?.refreshEntitlement()
+        }
     }
 
     @MainActor
@@ -776,10 +796,31 @@ final class AppModel: RecordOrchestrationHost {
 
     /// 当前会不会联网、为什么——把事实摊开，而不是让用户去读政策。
     var networkUsageSummary: String {
-        if cloudAIEnabled, !cloudAPIKey.isEmpty {
-            return "云端 AI 已开启（提问时会发送口径摘要）"
+        var active: [String] = []
+        if cloudAIEnabled {
+            if PCCModelsProvider().availability.isAvailable {
+                active.append("云端 AI 已开启（优先走 Apple 免费云端模型，无需任何 Key）")
+            } else {
+                switch cloudTier {
+                case .onDevice:
+                    active.append("云端 AI 已开启，但当前走端侧（不出网）")
+                case .relay:
+                    active.append(CloudAIService.canUseRelay(relayConsent)
+                        ? "云端 AI 已开启（语账转发：提问会把口径摘要发到转发服务，你已同意）"
+                        : "云端 AI 已开启，但转发服务还没获得你的同意（当前不出网）")
+                case .ownKey:
+                    active.append(cloudAPIKey.trimmingCharacters(in: .whitespaces).isEmpty
+                        ? "云端 AI 已开启，但还没填你自己的 API Key（当前不出网）"
+                        : "云端 AI 已开启（提问会把口径摘要发到你自己配置的服务商）")
+                }
+            }
         }
-        return "当前不联网（记录外币时才查一次汇率）"
+        if cloudOCREnabled {
+            active.append("云端小票识别已开启（识别小票时那张图片会上传百度云）")
+        }
+        let fx = "记录外币时会查一次汇率（只发货币对，不含任何账目）"
+        guard !active.isEmpty else { return "当前默认离线；\(fx)。" }
+        return active.joined(separator: "；") + "；\(fx)。"
     }
 
     /// 清空**全部**本地数据：账本 + 小票图片 + 云端 AI 密钥。
@@ -1156,6 +1197,7 @@ final class AppModel: RecordOrchestrationHost {
             reminders = UserNotificationReminderPort()
             // 订阅通道：StoreKit（未配置商品时会返回空列表，付费墙如实说明）
             subscriptions = StoreKitSubscriptionStore()
+            startStoreKitUpdatesObservation()
             entitlement = await subscriptions?.currentEntitlement() ?? .free
             _ = try? await store.abandonStaleAIRuns()   // 审计收尾：清掉进程被杀留下的孤儿 running
             LaunchMetrics.mark("bootstrap-done")
@@ -1163,8 +1205,8 @@ final class AppModel: RecordOrchestrationHost {
             // 重复计划到期 → 生成待确认草稿（只生成草稿，不动账本；幂等靠 period_key 唯一约束）
             await materializeRecurringPlans()
             // QA/演示直通：预设问题自动执行（验证 Ask 三路结果用）
-            if let debugAsk = UserDefaults.standard.string(forKey: "yuzhang.debugAsk"), !debugAsk.isEmpty {
-                UserDefaults.standard.removeObject(forKey: "yuzhang.debugAsk")
+            if let debugAsk = DebugFlags.string("yuzhang.debugAsk"), !debugAsk.isEmpty {
+                DebugFlags.remove("yuzhang.debugAsk")
                 await ask(debugAsk)
             }
             // QA/截图钩子（仅调试构建使用；正常用户不会设置这些 key）。
@@ -1187,27 +1229,26 @@ final class AppModel: RecordOrchestrationHost {
     /// QA/截图钩子集合。集中在一处、彼此独立，避免再次出现"钩子被嵌套进另一分支"的问题。
     @MainActor
     private func runDebugHooks() async {
-        let defaults = UserDefaults.standard
-
+        // 读取一律走 DebugFlags（Release 恒空/恒 false）——见 DebugFlags 的纪律说明。
         // QA/截图：yuzhang.debugRecord="房贷还款 4823 每个月15号都还" 直接走一次记账
-        if let text = defaults.string(forKey: "yuzhang.debugRecord"), !text.isEmpty {
+        if let text = DebugFlags.string("yuzhang.debugRecord"), !text.isEmpty {
             await submitRecord(text)
         }
 
-        if let count = defaults.object(forKey: "yuzhang.debugDrafts") as? Int, count > 0 {
+        if let count = DebugFlags.int("yuzhang.debugDrafts"), count > 0, DebugFlags.isDebugBuild {
             injectDebugDrafts(count)
-            if defaults.bool(forKey: "yuzhang.debugDraftEdit") {
+            if DebugFlags.bool("yuzhang.debugDraftEdit") {
                 editingDraftID = pendingDrafts.first?.id
             }
         }
 
         // QA/截图：走真实入账路径全确认（顺带回归确认链路与重复计划建立）
-        if defaults.bool(forKey: "yuzhang.debugConfirmDrafts") {
+        if DebugFlags.bool("yuzhang.debugConfirmDrafts") {
             await confirmAll()
         }
 
         // 直接跑完整小票流程（识别 → 抽取 → 确认队列），用于回归金额是否取对
-        if let path = defaults.string(forKey: "yuzhang.debugReceiptImage"), !path.isEmpty {
+        if let path = DebugFlags.string("yuzhang.debugReceiptImage"), !path.isEmpty {
             if let data = try? Data(contentsOf: URL(fileURLWithPath: path)) {
                 await submitReceipt(imageData: data)
             } else {
@@ -1216,12 +1257,12 @@ final class AppModel: RecordOrchestrationHost {
         }
 
         // QA/截图：yuzhang.debugPaywall=true 直接打开付费墙
-        if defaults.bool(forKey: "yuzhang.debugPaywall") {
+        if DebugFlags.bool("yuzhang.debugPaywall") {
             showPaywall = true
         }
 
         // 打开第一笔交易详情（验证从二级页也能弹出 sheet）
-        if defaults.bool(forKey: "yuzhang.debugOpenDetail") {
+        if DebugFlags.bool("yuzhang.debugOpenDetail") {
             detailTransaction = transactions.first { $0.financialStatus == .active }
         }
     }
@@ -1229,6 +1270,8 @@ final class AppModel: RecordOrchestrationHost {
     /// QA/截图专用：预置待确认草稿（仅 debugDrafts 打开时调用，正常用户永远走不到）。
     @MainActor
     func injectDebugDrafts(_ count: Int) {
+        #if DEBUG   // 假商户样例（「川味小馆」等）不进发布包：审核会当成占位内容（2.1/2.3）
+
         let samples: [(merchant: String, category: String, minor: Int64)] = [
             ("川味小馆", "餐饮", 8_800), ("全家便利店", "日常", 2_350),
             ("滴滴出行", "交通", 1_260), ("星巴克", "餐饮", 4_500),
@@ -1252,6 +1295,7 @@ final class AppModel: RecordOrchestrationHost {
             )
             pendingDrafts.append(PendingDraft(draft: draft, raw: "\(sample.merchant) 合计 \(Double(sample.minor) / 100)"))
         }
+        #endif
     }
 
     /// 云端 AI 路由：**PCC 优先，用户自带 Key 兜底**。
@@ -1267,8 +1311,14 @@ final class AppModel: RecordOrchestrationHost {
         return buildCloudGateway()
     }
 
-    /// PCC 通道（免费、无需 Key）。不可用/额度用尽 → 返回 nil，由调用方回落到自带 Key。
+    /// PCC 通道（免费、无需 Key）。**无 Pro 权益、或用户未开启云端 AI 时返回 nil**；
+    /// 不可用/额度用尽 → 同样返回 nil，由调用方回落到自带 Key / 端侧 / 确定性路径。
+    ///
+    /// 为什么 PCC 也要看这两个条件：全项目口径是"所有出网默认关闭、由用户逐项开启"，
+    /// 而 PCC 虽然走 Apple 的隐私保护通道，数据**确实离开了设备**。
+    /// 这条策略只在这里（以及 buildCloudGateway）实现一次，调用点不许自己再判断。
     private func buildPCCGateway() -> (any LLMGateway)? {
+        guard allows(.cloudAI), cloudAIEnabled else { return nil }
         let probe = PCCModelsProvider()
         guard probe.availability.isAvailable, let store else { return nil }
         return RecordingLLMGateway(
@@ -1299,7 +1349,9 @@ final class AppModel: RecordOrchestrationHost {
 
     /// 云端 AI（用户开启后）：RecordingGateway 装饰器把每次调用落 ai_runs 审计链。
     private func buildCloudGateway() -> (any LLMGateway)? {
-        guard cloudAIEnabled, let store else { return nil }
+        // 与 PCC 同一道 Pro 门控：付费墙说"AI 问答与解释是 Pro"，这里就是它的真实校验点——
+        // 只锁界面（开关禁用）挡不住过期订阅者。同意门/Key/端侧层在 CloudAIService 内部判断。
+        guard allows(.cloudAI), cloudAIEnabled, let store else { return nil }
         // 三层解析 + 同意门在 CloudAIService（Product 包）里，可被测试证明；
         // 返回 nil = 这一层当前不可用（没同意/没配 Key/端侧层）。
         let ownKey: CloudAIService.OwnKeyConfig? = cloudAPIKey.trimmingCharacters(in: .whitespaces).isEmpty
@@ -1443,7 +1495,7 @@ final class AppModel: RecordOrchestrationHost {
     /// 这类"可被外部指向的读文件"入口不应出现在商店版里。
     #if DEBUG
     nonisolated static func debugBaiduCredentials() -> BaiduOCRText.Credentials? {
-        guard let path = UserDefaults.standard.string(forKey: "yuzhang.debugBaiduCredentialsPath"),
+        guard let path = DebugFlags.string("yuzhang.debugBaiduCredentialsPath"),
               !path.isEmpty,
               let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: String],
@@ -1924,7 +1976,8 @@ final class AppModel: RecordOrchestrationHost {
     ///   3. 与页面上那张自主授权表同源（`UserChosenAutonomyLevels`），
     ///      否则会出现"设置里调低了、记账时仍然自动定"的假设置。
     var allowsAutoCategorization: Bool {
-        guard cloudAIEnabled || PCCModelsProvider().availability.isAvailable else { return false }
+        // 出网条件只在网关里判断一次（Pro 门控 + 开关 + PCC/转发/Key 的取舍）。
+        guard cloudAIEnabled else { return false }
         return AutonomyGate(levels: UserChosenAutonomyLevels())
             .mayActWithoutAsking(.categorization)
     }
@@ -1984,7 +2037,7 @@ final class AppModel: RecordOrchestrationHost {
         // 为什么需要：设备端的 Vision 与 macOS 测试进程的识别结果**并不一致**
         // （实测同一张照片：模拟器读出 37 行含汇总标签，macOS 测试进程只有 32 行且标签全丢），
         // 所以"这张票在设备上到底读成了什么"只能从设备里取，不能靠桌面上猜。
-        if let dumpPath = UserDefaults.standard.string(forKey: "yuzhang.debugDumpReceiptText"), !dumpPath.isEmpty {
+        if let dumpPath = DebugFlags.string("yuzhang.debugDumpReceiptText"), !dumpPath.isEmpty {
             var dump = "===== OCR text =====\n\(ocr.text)\n"
             dump += "===== lines (\(ocr.lines.count)) =====\n"
             for (index, line) in ocr.lines.enumerated() {
@@ -2038,7 +2091,9 @@ final class AppModel: RecordOrchestrationHost {
         // LLM 判读层（可选）：确定性抽取弱时才升上去。LLM 只允许**从票面文本里挑数**，
         // 挑出的数必须能在 OCR 原文里逐字找到，否则整条拒绝（ReceiptNumberFirewall）。
         // 只有用户开启了云端 AI 才会走这一步；不可用/失败一律退回确定性结果（INV-18）。
-        let interpreter = ReceiptInterpreter(gateway: buildAgentGateway())
+        // 门控 receiptAI：付费墙宣传的「小票智能判读」必须真的有校验点；
+        // 无权益 → 传 nil，走纯确定性抽取（诚实降级，不是假装成功）。
+        let interpreter = ReceiptInterpreter(gateway: allows(.receiptAI) ? buildAgentGateway() : nil)
         let interpretation = await interpreter.interpret(
             lines: ocr.lines,
             deterministicTotalMinor: extracted?.amountMinor,
@@ -2333,9 +2388,14 @@ final class AppModel: RecordOrchestrationHost {
             notice("目标金额要大于 0", isError: true)
             return
         }
+        // 键盘输入可以是任意长度：整数 `* 100` 溢出会 trap（Release 真崩溃）。
+        guard let targetMinor = YuanConversion.minorUnits(fromYuanInt: targetYuan) else {
+            notice("金额太大了，请输入一个实际的目标金额。", isError: true)
+            return
+        }
         do {
             _ = try await store.updateGoal(
-                id: goal.id, name: trimmed, targetMinor: targetYuan * 100, deadline: deadline
+                id: goal.id, name: trimmed, targetMinor: targetMinor, deadline: deadline
             )
         } catch {
             notice("保存目标失败：\(error.localizedDescription)", isError: true)
@@ -2752,7 +2812,9 @@ final class AppModel: RecordOrchestrationHost {
               yuan > 0 else {
             return "实际余额要填一个大于 0 的数"
         }
-        let expectedMinor = Int64((yuan * 100).rounded())
+        guard let expectedMinor = YuanConversion.minorUnits(fromYuan: yuan) else {
+            return "余额数字太大了，请检查是否输错"
+        }
         do {
             switch try await api.calibrateBalance(accountID: accountID, expectedMinor: expectedMinor) {
             case .alreadyAccurate(let balance):
@@ -3524,7 +3586,7 @@ final class AppModel: RecordOrchestrationHost {
             // 解释层：确定性答案先出。开启云端 AI 时升级为 **Agentic 编排**——
             // LLM 决定查哪些确定性工具 → 工具执行（唯一数字来源）→ LLM 综合作答 →
             // 数字防火墙（工具结果之外的数字 = 整体拒绝）。任何失败都退回纯确定性路径（INV-18）。
-            if cloudAIEnabled || PCCModelsProvider().availability.isAvailable, let gateway = buildAgentGateway() {
+            if let gateway = buildAgentGateway() {
                 let snapshot = AgentSnapshot(
                     transactions: transactions, categories: categories, accounts: accounts,
                     goals: goalProgress, recurring: recurring,
@@ -3625,7 +3687,12 @@ final class AppModel: RecordOrchestrationHost {
     @MainActor
     func setCashBuffer(yuan: Int64?) async {
         if let yuan {
-            UserDefaults.standard.set(Int(yuan * 100), forKey: "yuzhang.cashBufferMinor")
+            // 整数溢出会 trap；超范围明确告知，不静默当 0。
+            guard let minor = YuanConversion.minorUnits(fromYuanInt: yuan) else {
+                notice("金额太大了，请输入一个实际的金额。", isError: true)
+                return
+            }
+            UserDefaults.standard.set(minor, forKey: "yuzhang.cashBufferMinor")
         } else {
             UserDefaults.standard.removeObject(forKey: "yuzhang.cashBufferMinor")
         }
@@ -3655,7 +3722,7 @@ struct RootView: View {
 
     /// QA/演示：默认打开哪个 Tab（UserDefaults "yuzhang.debugTab"：home/ledger/ask/me）。
     private static var initialTab: Int {
-        guard let raw = UserDefaults.standard.string(forKey: "yuzhang.debugTab") else { return -1 }
+        guard let raw = DebugFlags.string("yuzhang.debugTab") else { return -1 }
         switch raw {
         case "home": return 0
         case "ledger": return 1
@@ -3671,7 +3738,7 @@ struct RootView: View {
     }
     @State private var selectedTab: Int = RootView.debugTabOverride ?? 0
     /// QA/截图：语音自动开始聆听（`yuzhang.debugVoice`，直接读沙盒 plist）。由输入条消费后置回 false。
-    @State private var voiceAutoStartRequested = UserDefaults.standard.bool(forKey: "yuzhang.debugVoice")
+    @State private var voiceAutoStartRequested = DebugFlags.bool("yuzhang.debugVoice")
     /// 正在编辑的目标（点目标卡进入；此前目标只能创建）
     @State private var editingGoal: GoalDefinition?
     @State private var goalNameInput = ""
@@ -3680,7 +3747,7 @@ struct RootView: View {
 
     /// QA/截图：把证据链默认展开（`yuzhang.debugExpandEvidence`）。
     /// 证据链藏在折叠里是刻意的，但要核验它渲染成什么样，就得先能看到它。
-    @State private var evidenceChainExpanded = UserDefaults.standard.bool(forKey: "yuzhang.debugExpandEvidence")
+    @State private var evidenceChainExpanded = DebugFlags.bool("yuzhang.debugExpandEvidence")
 
     /// 选择绑定：debugTab 存在时 getter 恒返回目标 Tab。
     /// 这样即便系统在首帧后恢复了上次的 Tab，视图也不会跟随（QA/截图专用；正常用户走系统恢复）。
@@ -3737,6 +3804,10 @@ struct RootView: View {
             // 退到后台即落盘（WAL checkpoint）：下次启动更快，崩溃恢复成本更小
             if phase != .active {
                 Task { await model.persistOnBackground() }
+            } else {
+                // 回前台刷新订阅状态：后台期间可能发生了退款/家庭共享变更/别的设备上的购买。
+                // Transaction.updates 只覆盖运行中的事件，不覆盖"App 不在场的这段时间"。
+                Task { await model.refreshEntitlement() }
             }
         }
         .sheet(isPresented: Binding(
@@ -3880,7 +3951,7 @@ struct RootView: View {
                         onSubmit: { text in Task { await model.submitRecord(text) } },
                         autoStartListening: $voiceAutoStartRequested,
                         // QA/截图：把语音的各个状态直接摆出来（模拟器无法授予语音识别权限）
-                        debugSpeechState: UserDefaults.standard.string(forKey: "yuzhang.debugSpeechState")
+                        debugSpeechState: DebugFlags.string("yuzhang.debugSpeechState")
                     ) {
                         // 票据识别：用户只做「选一张图」，OCR/解析/容错在设备端完成。
                         // 外观走 yzBarControl()（与语音同尺寸、描边层级），否则会与条内其他控件脱节。
@@ -4022,7 +4093,7 @@ struct RootView: View {
                 // QA/截图：滚到指定区块（首页很长，屏外区块没法直接验收）。
                 // 用 .task + 延迟而不是 .onAppear：onAppear 触发时布局还没完成，
                 // scrollTo 会静默无效（实测第一次就是这么失败的）。
-                guard let target = UserDefaults.standard.string(forKey: "yuzhang.debugScrollTo"),
+                guard let target = DebugFlags.string("yuzhang.debugScrollTo"),
                       !target.isEmpty else { return }
                 try? await Task.sleep(for: .seconds(1.2))
                 proxy.scrollTo(target, anchor: .top)

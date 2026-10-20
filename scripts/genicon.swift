@@ -162,6 +162,9 @@ func render(variant: String, glow: Bool, to url: URL) {
 
 let outDir = URL(fileURLWithPath: CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : ".")
 try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
-render(variant: "light", glow: false, to: outDir.appendingPathComponent("icon-light-1024.png"))
-render(variant: "dark", glow: true, to: outDir.appendingPathComponent("icon-dark-1024.png"))
-render(variant: "tinted", glow: false, to: outDir.appendingPathComponent("icon-tinted-1024.png"))
+// 文件名必须与 `Assets.xcassets/AppIcon.appiconset/Contents.json` 里的 `filename` 完全一致：
+// 此前输出的是 `icon-light-1024.png`，而资源目录引用 `icon-light.png`——
+// 于是"重新生成图标"会静默产出三个没人用的文件，图标看起来没变（最难查的一类）。
+render(variant: "light", glow: false, to: outDir.appendingPathComponent("icon-light.png"))
+render(variant: "dark", glow: true, to: outDir.appendingPathComponent("icon-dark.png"))
+render(variant: "tinted", glow: false, to: outDir.appendingPathComponent("icon-tinted.png"))

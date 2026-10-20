@@ -284,6 +284,9 @@ final class SourceHygieneTests: XCTestCase {
         let text = try String(contentsOf: url, encoding: String.Encoding.utf8)
         XCTAssertTrue(text.contains("requiresOnDeviceRecognition = true"),
                       "语音识别丢了「强制端侧」开关：音频可能被送到 Apple 服务器，违背隐私承诺")
+        XCTAssertTrue(text.contains("supportsOnDeviceRecognition"),
+                      "必须检查端侧能力并在不支持时**明确降级**（这台设备暂不支持离线语音识别），"
+                        + "而不是让识别任务直接失败——静默失败是这个项目明令禁止的")
     }
 
     /// 交易对象的每个字段都要**要么被界面用上、要么明确列入"不展示"清单**。
@@ -928,7 +931,7 @@ extension SourceHygieneTests {
         var offenders: [String] = []
         var scanned = 0
 
-        for target in ["Sources"] {
+        for target in ["Sources", "App"] {
             for file in swiftFiles(under: target) {
                 let relative = file.path.replacingOccurrences(of: repositoryRoot.path + "/", with: "")
                 if allowedFiles.contains(relative) { continue }
@@ -1101,6 +1104,113 @@ extension SourceHygieneTests {
         }
         XCTAssertTrue(offenders.isEmpty,
                       "`try!` 会在失败时**直接崩溃**。请给一个安全回退：\n"
+                        + offenders.joined(separator: "\n"))
+    }
+}
+
+// MARK: - 上架门禁（2026-10-19 评审：docs/reviews/REVIEW-2026-10-16-appstore-readiness.md）
+//
+// 这一组对应"审核会逐字对照的三类承诺"：调试旁路、隐私文案、Pro 门控。
+// 共同失败模式是**改了代码、忘了口径**（或反过来），所以要钉在这里。
+
+extension SourceHygieneTests {
+    /// QA/调试开关只许走 `DebugFlags` 单点，且 Release 里必须物理不存在。
+    ///
+    /// 此前 20+ 个 `yuzhang.debug*` 键被散读 `UserDefaults.standard` 且**无条件编译进
+    /// Release**：`debugPro` 能直接返回 Pro 权益（绕过 StoreKit 的收入漏洞），
+    /// 另有钩子从任意路径读密钥/写 OCR 原文——正是 2.3.1（隐藏功能）要抓的形态。
+    func testDebugFlagsAreReadNowhereElse() throws {
+        var offenders: [String] = []
+        for file in swiftFiles(under: "Sources") + swiftFiles(under: "App") {
+            let relative = file.path.replacingOccurrences(of: repositoryRoot.path + "/", with: "")
+            if relative.hasSuffix("YuzhangShared/DebugFlags.swift") { continue }
+            let text = try String(contentsOf: file, encoding: String.Encoding.utf8)
+            for (index, line) in text.components(separatedBy: .newlines).enumerated() {
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.hasPrefix("//") || trimmed.hasPrefix("///") { continue }
+                let pattern = #"UserDefaults\.standard\.(bool|string|object|removeObject|integer)\(forKey: "yuzhang\.debug"#
+                if line.range(of: pattern, options: .regularExpression) != nil {
+                    offenders.append("\(relative):\(index + 1)  \(trimmed)")
+                }
+            }
+        }
+        XCTAssertTrue(offenders.isEmpty,
+                      "调试开关必须经 `DebugFlags` 读取（Release 里恒空/恒 false），不许散读 UserDefaults：\n"
+                        + offenders.joined(separator: "\n"))
+
+        let shared = try String(contentsOf: repositoryRoot
+            .appendingPathComponent("Sources/YuzhangShared/DebugFlags.swift"),
+            encoding: String.Encoding.utf8)
+        XCTAssertTrue(shared.contains("#if DEBUG"),
+                      "DebugFlags 必须用 #if DEBUG 包住读取逻辑，否则 Release 里开关依然生效")
+    }
+
+    /// "默认离线"的口径必须处处一致：审核会拿付费墙/首启页对照隐私政策与实际行为。
+    func testOfflineClaimsAreHonest() throws {
+        let entitlements = try String(contentsOf: repositoryRoot
+            .appendingPathComponent("Sources/YuzhangProduct/Entitlements.swift"),
+            encoding: String.Encoding.utf8)
+        guard let arrayStart = entitlements.range(of: "public static let freeHighlights = ["),
+              let arrayEnd = entitlements.range(of: "]", range: arrayStart.upperBound..<entitlements.endIndex) else {
+            return XCTFail("找不到 freeHighlights 数组（本门禁需随实现同步更新）")
+        }
+        let highlights = String(entitlements[arrayStart.lowerBound..<arrayEnd.upperBound])
+        XCTAssertFalse(highlights.contains("不联网、不上传"),
+                       "付费墙不能宣称『不联网、不上传』——本 App 有四个可选出网点，"
+                         + "如实说『默认离线、联网可选』")
+        XCTAssertTrue(highlights.contains("默认离线"), "免费清单必须如实说『默认离线』")
+
+        let onboarding = try String(contentsOf: repositoryRoot
+            .appendingPathComponent("App/YuzhangApp/OnboardingView.swift"),
+            encoding: String.Encoding.utf8)
+        XCTAssertFalse(onboarding.contains("只有两种情况会联网"),
+                       "首启告知页漏报出网点（曾漏掉云端小票识别与 PCC）——改成逐项枚举")
+
+        let app = try String(contentsOf: repositoryRoot
+            .appendingPathComponent("App/YuzhangApp/YuzhangApp.swift"),
+            encoding: String.Encoding.utf8)
+        guard let summaryRange = app.range(of: "var networkUsageSummary"),
+              let bodyRange = app.range(of: "\n    }", range: summaryRange.upperBound..<app.endIndex) else {
+            return XCTFail("找不到 networkUsageSummary 实现")
+        }
+        let summary = String(app[summaryRange.lowerBound..<bodyRange.upperBound])
+        XCTAssertTrue(summary.contains("cloudOCREnabled"),
+                      "networkUsageSummary 必须检查云端小票识别开关（曾因此谎报『当前不联网』）")
+    }
+
+    /// PCC（Apple 免费云端模型）必须挂在用户的开关与 Pro 门控**两道**之下。
+    func testPCCGatewayRequiresUserSwitchAndProGate() throws {
+        let app = try String(contentsOf: repositoryRoot
+            .appendingPathComponent("App/YuzhangApp/YuzhangApp.swift"),
+            encoding: String.Encoding.utf8)
+        guard let fnRange = app.range(of: "private func buildPCCGateway()"),
+              let bodyRange = app.range(of: "\n    }", range: fnRange.upperBound..<app.endIndex) else {
+            return XCTFail("找不到 buildPCCGateway 实现")
+        }
+        let body = String(app[fnRange.lowerBound..<bodyRange.upperBound])
+        XCTAssertTrue(body.contains("allows(.cloudAI)"),
+                      "PCC 必须校验 Pro 门控（付费墙承诺『AI 问答与解释』是 Pro 的真实校验点）")
+        XCTAssertTrue(body.contains("cloudAIEnabled"),
+                      "PCC 必须挂在用户的『云端 AI』开关下——出网默认关闭，PCC 也不例外")
+    }
+
+    /// 元→分换算**不许有 trap 路径**（含 App 层：键盘输入与 LLM 输出两条路径）。
+    func testYuanConversionNeverTraps() throws {
+        var offenders: [String] = []
+        for file in swiftFiles(under: "Sources") + swiftFiles(under: "App") {
+            let relative = file.path.replacingOccurrences(of: repositoryRoot.path + "/", with: "")
+            if relative.hasSuffix("YuzhangShared/YuanConversion.swift") { continue }
+            let text = try String(contentsOf: file, encoding: String.Encoding.utf8)
+            for (index, line) in text.components(separatedBy: .newlines).enumerated() {
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.hasPrefix("//") || trimmed.hasPrefix("///") { continue }
+                if line.range(of: #"\w*[yY]uan\s*\*\s*100"#, options: .regularExpression) != nil {
+                    offenders.append("\(relative):\(index + 1)  \(trimmed)")
+                }
+            }
+        }
+        XCTAssertTrue(offenders.isEmpty,
+                      "元→分必须走 YuanConversion.minorUnits（不 trap）；直接乘 100 会在输入超长时崩溃：\n"
                         + offenders.joined(separator: "\n"))
     }
 }

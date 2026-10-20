@@ -3,6 +3,7 @@ import YuzhangAI
 import YuzhangDomain
 import YuzhangFinance
 import YuzhangProduct
+import YuzhangShared
 
 // 「我的」＝设置与身份。按**用户会问的问题**分区，而不是按代码模块堆。
 //
@@ -31,7 +32,7 @@ enum MeRoute: String, Hashable, CaseIterable {
 
     /// QA/截图：`yuzhang.debugMeRoute = autonomy` 启动即推入该设置子页。
     static var debugInitial: MeRoute? {
-        guard let raw = UserDefaults.standard.string(forKey: "yuzhang.debugMeRoute") else { return nil }
+        guard let raw = DebugFlags.string("yuzhang.debugMeRoute") else { return nil }
         return MeRoute(rawValue: raw)
     }
 }
@@ -106,7 +107,7 @@ struct MeScreen: View {
             }
             .task {
                 // QA/截图：滚到指定区块（我的页也很长）
-                guard let target = UserDefaults.standard.string(forKey: "yuzhang.debugScrollTo"), !target.isEmpty else { return }
+                guard let target = DebugFlags.string("yuzhang.debugScrollTo"), !target.isEmpty else { return }
                 try? await Task.sleep(for: .seconds(1.2))
                 proxy.scrollTo(target, anchor: .top)
             }
@@ -999,6 +1000,9 @@ struct CloudAISettingsScreen: View {
                     get: { model.cloudAIEnabled },
                     set: { model.cloudAIEnabled = $0 }
                 ))
+                // 只显示锁定卡是不够的：开关若不禁用，免费用户开了照样出网用 Pro 功能，
+                // 付费墙的承诺（"Pro 含 AI 问答"）就与实际行为不一致（3.1.2 / 虚假宣传）。
+                .disabled(!model.allows(.cloudAI))
                 if model.cloudAIEnabled {
                     Picker("云端方式", selection: Binding(
                         get: { model.cloudTier },

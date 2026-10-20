@@ -147,6 +147,8 @@ public struct RecordInputView<Accessory: View>: View {
     private var speechNotice: (message: String, showsSettings: Bool)? {
         switch speech.state {
         case .denied: return ("没有麦克风或语音识别权限", true)
+        // 设备不支持**离线**识别：我们承诺过"音频不上传"，所以这不是故障而是诚实降级。
+        case .unavailable: return ("这台设备暂时不支持离线语音识别，可以直接打字", false)
         case .heardNothing: return ("没听到声音，再说一次或直接打字", false)
         case .failed: return ("语音识别不可用，可以直接打字", false)
         default: return nil

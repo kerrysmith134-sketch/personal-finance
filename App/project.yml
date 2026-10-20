@@ -50,6 +50,14 @@ targets:
       path: YuzhangApp/Info.plist
       properties:
         CFBundleDisplayName: 语账
+        # 主语言：界面是硬编码简体中文，必须显式声明（此前落成 en，App Store 会把主语言判错）。
+        CFBundleDevelopmentRegion: zh-Hans
+        CFBundleLocalizations:
+          - zh-Hans
+        # 版本号必须走构建设置：Info.plist 里曾硬编码 1.0/1，
+        # 让 release-testflight.sh 的构建号自增完全失效（第二次上传 ITMS-4238）。
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         # 出口合规：应用仅使用 Apple 系统内 HTTPS 加密 → 免除年度自分类问卷（TestFlight 不再逐次询问）
         ITSAppUsesNonExemptEncryption: false
         NSSpeechRecognitionUsageDescription: 用于把你说的一句话转成文字记账，音频不会上传
@@ -71,7 +79,11 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.yuzhang.app
         MARKETING_VERSION: "1.0.0"
         CURRENT_PROJECT_VERSION: "1"
-        TARGETED_DEVICE_FAMILY: "1,2"
+        # v1.0 只做 iPhone：此前 "1,2"（含 iPad）但全 App 零 iPad 布局、只声明竖屏——
+        # iOS 27 SDK 起 UIRequiresFullScreen 不再豁免窗口缩放（TN3192），
+        # iPad 上必然被强制缩放出布局错乱，ASC 还会提示"需支持全部方向"。
+        # 改 "1" 同时免掉 iPad 截图要求；要做 iPad 时改回 "1,2" 并补四方向 + 分栏布局。
+        TARGETED_DEVICE_FAMILY: "1"
 schemes:
   yuzhang:
     build:

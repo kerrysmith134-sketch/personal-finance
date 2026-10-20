@@ -5,10 +5,13 @@
 	<!-- 隐私清单：只申报**真实使用**的内容，不照抄模板。
 	     核对依据（2026-10-13 复核，见 docs/19 §一）：
 	     · 出网面共**四处**，全部**默认关闭或按需触发**，每处都不含账号/设备标识/账目原文：
-	       1) Apple 免费云端模型 / Private Cloud Compute（系统通道，我方不经手；无需 Key）
+	       1) Apple 免费云端模型 / Private Cloud Compute（系统通道，我方不经手；无需 Key；
+	          与第 2/3 项同受「云端 AI」开关与 Pro 门控约束——不再是开关外的路径）
 	       2) 云端 AI·用户自带 Key（用户自己的 OpenAI 兼容 Key）
 	       3) 云端小票识别 / 百度 OCR（用户自己的百度 Key；会发送那一张小票图片）
 	       4) 汇率查询（仅记录外币时懒触发，只发货币对）
+	     · 另有**系统中介**的语音识别：已强制仅端侧（requiresOnDeviceRecognition = true），
+	       端侧不可用时明确降级、绝不走服务器（见 testSpeechRecognitionIsPinnedToOnDevice）。
 	     · 不使用任何第三方分析/崩溃上报/广告 SDK；
 	     · 不使用 IDFA，不做跨 App 追踪。
 	     注意：出网行为受 SourceHygieneTests.testNetworkSurfaceIsPinnedToTheDeclaredCalls 与
@@ -30,7 +33,8 @@
 	<array>
 		<dict>
 			<!-- UserDefaults：存设置与少量本地状态（深色模式、开关、最近一次启动耗时等）。
-			     全项目 47 处使用，均为访问本 App 自己的偏好设置。 -->
+			     全部使用点均为访问本 App 自己的偏好设置（因此只申报 CA92.1）。
+			     QA/调试开关统一走 DebugFlags（Release 恒空），不再散读。 -->
 			<key>NSPrivacyAccessedAPIType</key>
 			<string>NSPrivacyAccessedAPICategoryUserDefaults</string>
 			<key>NSPrivacyAccessedAPITypeReasons</key>

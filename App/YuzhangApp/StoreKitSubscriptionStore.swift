@@ -79,10 +79,20 @@ final class StoreKitSubscriptionStore: SubscriptionPort, @unchecked Sendable {
         for await result in Transaction.currentEntitlements {
             guard case .verified(let transaction) = result,
                   productIDs.contains(transaction.productID) else { continue }
-            // 已撤销/已过期的订阅不算（系统会在撤销后仍返回一段时间）
+            // 已撤销的不算（系统会在撤销后仍返回一段时间）
             if transaction.revocationDate != nil { continue }
-            if let expiry = transaction.expirationDate, expiry < Date() { continue }
-            return .pro(expiresAt: transaction.expirationDate, isInGracePeriod: false)
+            if let expiry = transaction.expirationDate {
+                if expiry < Date() {
+                    // 过期但仍在 currentEntitlements 里 = **扣费重试/宽限期**：
+                    // 系统在自动重试扣款，Apple 的语义是此时服务仍在放行。
+                    // 如实上报"宽限期"，而不是假装没有——此前 `isInGracePeriod` 恒为 false，
+                    // 宽限期的语义从未被真实数据填过。
+                    return .pro(expiresAt: expiry, isInGracePeriod: true)
+                }
+                return .pro(expiresAt: expiry, isInGracePeriod: false)
+            }
+            // 买断（非消耗型）：没有到期日
+            return .pro(expiresAt: nil, isInGracePeriod: false)
         }
         return .free
     }
@@ -121,5 +131,21 @@ final class StoreKitSubscriptionStore: SubscriptionPort, @unchecked Sendable {
             throw SubscriptionError.failed(String(describing: error))
         }
         return await currentEntitlement()
+    }
+
+    /// 常驻监听 StoreKit 交易更新。App 启动即调用；未完成的交易会在监听开始时逐条送达。
+    ///
+    /// 覆盖：跨设备购买/恢复、家庭共享变更、退款撤销、扣费重试进宽限期。
+    /// 没有它，这些变化都要**重启 App** 才反映——"付了钱没解锁"和"退了款还能用"都是它造成的。
+    /// 每条已验证交易先 `finish()`（Apple 的要求：处理后即完成，防止重投）再通知上层刷新权益。
+    @discardableResult
+    func observeUpdates(_ onChange: @escaping @Sendable () async -> Void) -> Task<Void, Never> {
+        Task.detached {
+            for await update in Transaction.updates {
+                guard case .verified(let transaction) = update else { continue }
+                await transaction.finish()
+                await onChange()
+            }
+        }
     }
 }

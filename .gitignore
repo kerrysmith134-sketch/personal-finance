@@ -21,3 +21,6 @@ playground.xcworkspace
 .vscode/
 .idea/
 *.swp
+
+# 本地工具（xcodegen 等；不进版本库，见 docs/29-environment-check.md）
+.tools/

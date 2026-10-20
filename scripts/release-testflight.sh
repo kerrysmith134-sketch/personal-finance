@@ -18,7 +18,14 @@ warn() { echo "${YELLOW}!${NC} $1"; }
 step "预检"
 
 command -v xcodebuild >/dev/null || fail "未找到 xcodebuild（请先安装 Xcode）"
-command -v xcodegen  >/dev/null || fail "未找到 xcodegen（brew install xcodegen）"
+# xcodegen 解析顺序：PATH → 工程内置 .tools/xcodegen/bin（brew 装不了时的兜底，见 docs/29）。
+# 不允许静默用旧工程：App/yuzhang.xcodeproj 被 .gitignore 忽略，不重新生成就可能构建到漂移过的工程。
+XCODEGEN="${XCODEGEN:-$(command -v xcodegen || true)}"
+if [[ -z "$XCODEGEN" && -x ".tools/xcodegen/bin/xcodegen" ]]; then
+  XCODEGEN=".tools/xcodegen/bin/xcodegen"
+fi
+[[ -n "$XCODEGEN" ]] || fail "未找到 xcodegen（brew install xcodegen，或放到 .tools/xcodegen/bin/xcodegen；见 docs/29）"
+step "xcodegen: $XCODEGEN"
 
 if [[ -z "${YZ_TEAM_ID:-}" ]]; then
   warn "未设置 YZ_TEAM_ID。可在 Xcode → Settings → Accounts 查看 Team ID，"
@@ -41,7 +48,7 @@ step "全量测试（发布门禁）"
 swift test 2>&1 | tail -3
 
 step "重新生成 Xcode 工程"
-(cd App && xcodegen generate)
+(cd App && "$XCODEGEN" generate)
 
 # ---------- 构建号自增 ----------
 step "自增构建号"
@@ -51,7 +58,8 @@ echo "构建号: $BUILD_NUM"
 # ---------- 归档 ----------
 ARCHIVE_PATH="build/Yuzhang-$BUILD_NUM.xcarchive"
 step "归档（Release, device）"
-rm -rf build
+# 保留历史归档（每个构建号一个目录）：归档里的 dSYM 是崩溃符号化的唯一凭据，
+# 此前的 `rm -rf build` 会把它连同证据一起删掉。磁盘紧张时手动清旧的。
 mkdir -p build
 AUTH_ARGS=()
 if [[ -n "${ASC_KEY_ID:-}" ]]; then
@@ -63,12 +71,25 @@ xcodebuild archive \
   -configuration Release \
   -destination 'generic/platform=iOS' \
   -archivePath "$ARCHIVE_PATH" \
+  -allowProvisioningUpdates \
   DEVELOPMENT_TEAM="$YZ_TEAM_ID" \
   CURRENT_PROJECT_VERSION="$BUILD_NUM" \
   CODE_SIGN_STYLE=Automatic \
   "${AUTH_ARGS[@]}"
 
 [[ -d "$ARCHIVE_PATH" ]] || fail "归档失败（检查: Xcode 账号 / 团队 ID / App Store Connect 中是否已创建 bundle id com.yuzhang.app）"
+
+# ---------- 产物断言：构建号必须真的进了包 ----------
+# Info.plist 曾硬编码 CFBundleVersion=1，让上面的 CURRENT_PROJECT_VERSION 完全失效
+# （实测归档 Yuzhang-202610131054 的包内版本就是 1）——第一次能传、第二次起 ITMS-4238。
+BUNDLED_VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" \
+  "$ARCHIVE_PATH/Products/Applications/yuzhang.app/Info.plist" 2>/dev/null || echo "?")
+if [[ "$BUNDLED_VERSION" != "$BUILD_NUM" ]]; then
+  fail "构建号没有生效：包内 CFBundleVersion=$BUNDLED_VERSION，期望 $BUILD_NUM。\
+检查 App/YuzhangApp/Info.plist 是否硬编码了 CFBundleVersion（应为 \$(CURRENT_PROJECT_VERSION)）。"
+fi
+echo "包内版本：$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" \
+  "$ARCHIVE_PATH/Products/Applications/yuzhang.app/Info.plist" 2>/dev/null) / $BUNDLED_VERSION"
 
 # ---------- 导出并上传 TestFlight ----------
 step "导出并上传 TestFlight"

@@ -1,5 +1,6 @@
 import SwiftUI
 import YuzhangProduct
+import YuzhangShared
 import UserNotifications
 
 // 首次启动引导（PRD §9 Cold Start UX：Time to Financial Value < 60 秒）。
@@ -9,7 +10,7 @@ import UserNotifications
 struct OnboardingView: View {
     @Environment(AppModel.self) private var model
     /// QA/截图：yuzhang.debugOnboardingPage=N 直接从第 N 页开始（正常用户从 0 开始）。
-    @State private var page = UserDefaults.standard.object(forKey: "yuzhang.debugOnboardingPage") as? Int ?? 0
+    @State private var page = DebugFlags.int("yuzhang.debugOnboardingPage") ?? 0
 
     var body: some View {
         VStack(spacing: 28) {
@@ -54,7 +55,7 @@ struct OnboardingView: View {
             Text("说一句话，账就记好了")
                 .font(.title3)
                 .foregroundStyle(.secondary)
-            Text("数据只存本机 · 无账号 · 不上传")
+            Text("账目只存本机 · 无账号 · 默认离线")
                 .font(YZTypography.meta)
                 .foregroundStyle(.tertiary)
         }
@@ -85,7 +86,7 @@ struct OnboardingView: View {
             VStack(alignment: .leading, spacing: 12) {
                 noticeRow(icon: "iphone", text: "账目、小票、设置**只存在这台手机**，我们没有服务器。")
                 noticeRow(icon: "person.crop.circle.badge.xmark", text: "没有账号、没有分析统计、不做跨 App 追踪。")
-                noticeRow(icon: "wifi.slash", text: "只有两种情况会联网：你手动开启云端 AI；或你记录外币时查一次汇率（只发货币对）。")
+                noticeRow(icon: "wifi.slash", text: "联网功能**全部默认关闭、由你逐项开启**：云端 AI（Apple 免费云端模型 / 语账转发 / 你自己的服务商）、云端小票识别（你自己的百度密钥）。此外记录外币时会查一次汇率（只发货币对）。")
                 noticeRow(icon: "trash", text: "「我的 → 危险区」可随时一键清空全部数据。")
             }
 
