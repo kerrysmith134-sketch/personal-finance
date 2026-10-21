@@ -142,3 +142,33 @@ security find-identity -v -p codesigning             # 必须出现 Apple Distri
 前两条是"机器能不能干活"，最后一条是"**能不能上架**"——免费 Personal Team 只有
 Apple Development（7 天有效），没有 Apple Distribution 就无法归档上架，
 详见 [docs/reviews/REVIEW-2026-10-16-appstore-readiness.md](reviews/REVIEW-2026-10-16-appstore-readiness.md) §2。
+
+## 7. 坑：StoreKit 购买链路在"没有模拟器运行时"的机器上验不了
+
+**现象**：把 `Products.storekit` 交给 `SKTestSession(contentsOf:)` 能加载成功，
+但 `Product.products(for:)` 返回**空数组**——看起来像"商品配置写错了"。
+
+**根因**：StoreKit 的测试会话需要**被测 App 作为宿主**（Xcode 里把单元测试 target 的
+`TEST_HOST` 指向 App）。SwiftPM 的独立测试 bundle 不是 App 上下文，所以解析不到商品。
+这一步与 `.storekit` 文件内容无关（文件本身是有效的，`plutil`/JSON 校验都通过）。
+
+**两条可行路径**
+
+```bash
+# 路径 A（推荐，一次性）：装 iOS 模拟器运行时，然后从 Xcode 里跑 scheme（已配好 storeKitConfiguration）
+xcodebuild -downloadPlatform iOS          # 数 GB，网络差时很久
+xcodebuild -downloadPlatform iOS -exportPath /tmp/runtime   # 也可先下载再离线安装
+
+# 路径 B：真机 + 沙盒账号（需要付费账号 + App Store Connect 里已建好三个商品）
+```
+
+**在拿到运行时之前，能验到哪一步**（本轮已做）：
+
+| 层次 | 怎么验 | 状态 |
+| --- | --- | --- |
+| `.storekit` 文件合法性与商品 ID 一致 | 静态门禁 `testStoreKitConfigurationMatchesProductIDs` | ✅ |
+| 权益判定语义（撤销/过期/宽限期/买断/未知商品） | 纯逻辑 `EntitlementResolver` + 6 条单元测试 | ✅ |
+| 真实 `Product.products` / `purchase()` / `restore()` | 需要 App 宿主（模拟器或真机） | ⛔ 未验 |
+
+**结论**：`.storekit` 与 scheme 已配好，缺的只是"一台能跑 App 的机器"。
+在这之前，购买链路的**逻辑**已经被测试钉住，但**接口**没有——上架前必须人工点一遍。

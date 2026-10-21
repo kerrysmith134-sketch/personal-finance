@@ -120,6 +120,61 @@ public enum SubscriptionProductsResult: Sendable {
     }
 }
 
+/// 一条交易的**判定事实**（与 StoreKit 的 `Transaction` 解耦，便于逐条验证）。
+public struct EntitlementFacts: Sendable, Equatable {
+    public let productID: String
+    /// 退款/撤销时间（非 nil = 已撤销，不再放行）。
+    public let revokedAt: Date?
+    /// 到期时间（nil = 买断，不续期）。
+    public let expiresAt: Date?
+
+    public init(productID: String, revokedAt: Date? = nil, expiresAt: Date? = nil) {
+        self.productID = productID
+        self.revokedAt = revokedAt
+        self.expiresAt = expiresAt
+    }
+}
+
+/// **权益判定的纯逻辑**：给定"当前有效交易"的判定事实，返回应该给什么权益。
+///
+/// 为什么单独抽出来：这段语义此前写在 StoreKit 适配器里，而它恰恰是最容易错、
+/// 又最贵的一类判断——
+///   · 退款后仍然放行 = 白送 Pro；
+///   · 扣费重试期间不放行 = 付了钱却用不了（一星 + 退款）。
+/// 抽成纯函数后，不依赖 StoreKit、不依赖设备，可以逐条钉住（见 `EntitlementResolverTests`）。
+///
+/// 规则（与 Apple 语义一致）：
+///   1. **已撤销**（`revokedAt != nil`）→ 不给；
+///   2. 有到期日且已过期，但**仍出现在"当前权益"里** → 视为**宽限期/扣费重试**，放行并如实标注；
+///   3. 未过期 → 放行，带上到期日；
+///   4. 无到期日（买断）→ 放行，到期日为 nil。
+public enum EntitlementResolver {
+    public enum Grant: Equatable, Sendable {
+        case none
+        case pro(expiresAt: Date?, isInGracePeriod: Bool)
+    }
+
+    public static func grant(
+        for facts: [EntitlementFacts],
+        productIDs: Set<String>,
+        now: Date = Date()
+    ) -> Grant {
+        for fact in facts {
+            guard productIDs.contains(fact.productID) else { continue }
+            if fact.revokedAt != nil { continue }
+            guard let expiresAt = fact.expiresAt else {
+                return .pro(expiresAt: nil, isInGracePeriod: false)   // 买断
+            }
+            if expiresAt < now {
+                // 仍出现在 currentEntitlements 里 = 系统在重试扣款，按宽限期放行
+                return .pro(expiresAt: expiresAt, isInGracePeriod: true)
+            }
+            return .pro(expiresAt: expiresAt, isInGracePeriod: false)
+        }
+        return .none
+    }
+}
+
 /// 订阅通道抽象：生产用 StoreKit 2（App 层实现），测试与预览用 Mock。
 public protocol SubscriptionPort: Sendable {
     func products() async -> [SubscriptionProduct]

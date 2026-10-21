@@ -76,25 +76,24 @@ final class StoreKitSubscriptionStore: SubscriptionPort, @unchecked Sendable {
     }
 
     func currentEntitlement() async -> Entitlement {
+        // 只负责"取事实"，"怎么判"交给纯逻辑（EntitlementResolver，可逐条测试）。
+        // 这样退款/宽限期这类语义不再散落在 StoreKit 适配器里靠肉眼保证。
+        var facts: [EntitlementFacts] = []
         for await result in Transaction.currentEntitlements {
             guard case .verified(let transaction) = result,
                   productIDs.contains(transaction.productID) else { continue }
-            // 已撤销的不算（系统会在撤销后仍返回一段时间）
-            if transaction.revocationDate != nil { continue }
-            if let expiry = transaction.expirationDate {
-                if expiry < Date() {
-                    // 过期但仍在 currentEntitlements 里 = **扣费重试/宽限期**：
-                    // 系统在自动重试扣款，Apple 的语义是此时服务仍在放行。
-                    // 如实上报"宽限期"，而不是假装没有——此前 `isInGracePeriod` 恒为 false，
-                    // 宽限期的语义从未被真实数据填过。
-                    return .pro(expiresAt: expiry, isInGracePeriod: true)
-                }
-                return .pro(expiresAt: expiry, isInGracePeriod: false)
-            }
-            // 买断（非消耗型）：没有到期日
-            return .pro(expiresAt: nil, isInGracePeriod: false)
+            facts.append(EntitlementFacts(
+                productID: transaction.productID,
+                revokedAt: transaction.revocationDate,
+                expiresAt: transaction.expirationDate
+            ))
         }
-        return .free
+        switch EntitlementResolver.grant(for: facts, productIDs: Set(productIDs)) {
+        case .none:
+            return .free
+        case .pro(let expiresAt, let isInGracePeriod):
+            return .pro(expiresAt: expiresAt, isInGracePeriod: isInGracePeriod)
+        }
     }
 
     func purchase(productID: String) async throws -> Entitlement {
