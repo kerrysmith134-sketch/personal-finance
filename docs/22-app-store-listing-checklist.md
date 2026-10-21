@@ -123,7 +123,8 @@
 
 ## 七、提交前最后的自检
 
-1. `swift test` 全绿（含 5 条上架门禁：调试开关 / 语音端侧 / 离线口径 / PCC 门控 / 元分换算）；
+1. `./scripts/gate.sh` 退出码 0（构建 → 全量测试 → App 构建 → **产物断言**）；
+   `YZ_RELEASE=1 ./scripts/gate.sh` 再跑一次 Release（Debug 通过不代表 Release 通过）；
 2. 真机装一次，走完：首启引导 → 记一笔 → 看账本 → 问一句 → 导出 CSV；
 3. 隐私政策 URL 可访问、内容与 App 内一致（`LegalText` 是单一来源）；
 4. App 隐私标签与第四节一致；

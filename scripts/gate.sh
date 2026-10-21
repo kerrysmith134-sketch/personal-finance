@@ -69,25 +69,25 @@ grep -E "BUILD SUCCEEDED" "$LOG_DIR/app.log" | tail -1
 
 # ---------- 产物断言（设置必须真的进了包）----------
 step "产物断言"
+# 断言逻辑单独成脚本：发布归档后（真机包）跑的是**同一份**检查，
+# 避免"门禁里一套、发布时另一套"——本项目最大的历史问题就是两套口径慢慢分叉。
 APP="$DD/Build/Products/Debug-iphonesimulator/yuzhang.app"
-[[ -d "$APP" ]] || fail "找不到产物：$APP"
-plist="$APP/Info.plist"
+./scripts/assert-release-config.sh "$APP"
 
-plist_get() { /usr/libexec/PlistBuddy -c "Print :$1" "$plist" 2>/dev/null || echo ""; }
-
-region=$(plist_get CFBundleDevelopmentRegion)
-[[ "$region" == "zh-Hans" ]] || fail "主语言是 '$region'，期望 zh-Hans（界面全中文，这一项错了 App Store 会判错主语言）"
-
-family=$(plist_get "UIDeviceFamily:0")
-[[ "$family" == "1" ]] || fail "UIDeviceFamily[0] 是 '$family'，期望 1（v1.0 只做 iPhone；iPad 声明与竖屏实现不匹配）"
-
-version=$(plist_get CFBundleShortVersionString)
-[[ "$version" == "$(grep -E '^ *MARKETING_VERSION' App/project.yml | head -1 | sed -E 's/.*"([^"]*)".*/\1/')" ]] \
-  || fail "包内版本是 '$version'，与 project.yml 的 MARKETING_VERSION 不一致（版本没走构建设置？）"
-
-[[ -f "$APP/PrivacyInfo.xcprivacy" ]] || fail "隐私清单没随包分发"
-
-echo "主语言 $region / 设备族 iPhone($family) / 版本 $version / 隐私清单已随包"
+# ---------- 可选：Release 构建（-O + 严格并发；Debug 过不代表 Release 过）----------
+if [[ "${YZ_RELEASE:-0}" == "1" ]]; then
+  step "Release 构建（可选）"
+  RDD=".build/gate-release-dd"
+  if ! xcodebuild -project App/yuzhang.xcodeproj -scheme yuzhang -sdk iphonesimulator \
+      -destination 'generic/platform=iOS Simulator' -configuration Release \
+      -derivedDataPath "$RDD" \
+      build CODE_SIGNING_ALLOWED=NO > "$LOG_DIR/release.log" 2>&1; then
+    grep -E "error:" "$LOG_DIR/release.log" | tail -20
+    fail "Release 构建失败（Debug 通过不代表 Release 通过）"
+  fi
+  grep -E "BUILD SUCCEEDED" "$LOG_DIR/release.log" | tail -1
+  ./scripts/assert-release-config.sh "$RDD/Build/Products/Release-iphonesimulator/yuzhang.app"
+fi
 
 echo
 echo "== 门禁通过 =="

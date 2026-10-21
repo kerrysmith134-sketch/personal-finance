@@ -91,6 +91,10 @@ fi
 echo "包内版本：$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" \
   "$ARCHIVE_PATH/Products/Applications/yuzhang.app/Info.plist" 2>/dev/null) / $BUNDLED_VERSION"
 
+# ---------- 产物断言（与本地门禁同一份脚本）----------
+step "产物断言"
+./scripts/assert-release-config.sh "$ARCHIVE_PATH/Products/Applications/yuzhang.app"
+
 # ---------- 导出并上传 TestFlight ----------
 step "导出并上传 TestFlight"
 EXPORT_PLIST="build/ExportOptions.plist"
