@@ -67,6 +67,10 @@ public enum ChineseRuleParser {
 
     public static func parse(_ rawInput: String, config: NLParserConfig = .standard) -> ParsedRecord {
         var text = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        // 口语逐字报数先规整（「1 2 3 4 5块」「一二三四五块」→「12345块」）。
+        // 必须在中文数字展开**之前**：展开会把「一二三四五」截成「五」，
+        // 于是 12345 元被读成 5 元（用户实测踩到）。
+        text = Self.normalizeSpokenDigits(text)
         // 口语「1块5 / 3块8」→「1.5块 / 3.8块」（R1 TDD：高频口语金额）
         text = text.replacingOccurrences(
             of: "(\\d+(?:\\.\\d+)?)块([0-9])(?!分)",
@@ -186,6 +190,12 @@ public enum ChineseRuleParser {
                 }
                 if categoryHint == nil { categoryHint = Knowledge.fallbackIncomeCategory }
             }
+        }
+        // 社交语境优先：请客/招待/随礼/份子 是「关系」这件事，不是吃了什么。
+        // 用户实测：「请朋友吃饭 300」被判成餐饮、「请同事喝咖啡」被判成咖啡饮品——
+        // 一顿饭的**场合**比食材/饮品更能说明这笔钱花在什么关系上。
+        if categoryHint == nil, let social = Self.socialContextCategory(in: text) {
+            categoryHint = social
         }
         if categoryHint == nil {
             // 两轮匹配（此前按列表顺序取第一个命中，「健身卡年费」会被排在前面的「订阅/年费」抢走）：
@@ -332,7 +342,70 @@ public enum ChineseRuleParser {
         return out
     }
 
+    /// 口语逐字报数：「1 2 3 4 5块」「一 二 三 四 五块」「幺三五块」。
+    /// 语音转写与方言习惯里非常常见（用户实测：`1 2 3 4 5块` 只读成 ¥1、`一二三四五块` 只读成 ¥5）。
+    /// 做法：只把**紧邻块/元/毛/钱**的逐字数字串**规整成阿拉伯数字**，其余文本一字不动，
+    /// 之后走既有金额解析——中文数字展开（「一万二千三百四十五块」含单位，天然不匹配）不受影响。
+    /// 逐字串至少两位（「两块」是正常说法，不动）；支持 幺=1、两=2、零=0。
+    static func normalizeSpokenDigits(_ text: String) -> String {
+        var result = text
+        let chineseMap: [Character: String] = [
+            "零": "0", "幺": "1", "一": "1", "二": "2", "两": "2", "三": "3", "四": "4",
+            "五": "5", "六": "6", "七": "7", "八": "8", "九": "9",
+        ]
+        let chineseSet = String(chineseMap.keys)
+        // 中文逐字（先做：避免被阿拉伯规则误伤）
+        let chinesePattern = "([\(chineseSet)])(?:[\\s,，、。]*([\(chineseSet)])){1,7}(?=[\\s]*[块元毛钱])"
+        if let regex = try? NSRegularExpression(pattern: chinesePattern) {
+            let matches = regex.matches(in: result, range: NSRange(result.startIndex..., in: result))
+            for match in matches.reversed() {
+                guard let range = Range(match.range, in: result) else { continue }
+                let joined = result[range].compactMap { chineseMap[$0] }.joined()
+                result.replaceSubrange(range, with: joined)
+            }
+        }
+        // 单个中文数字直接跟块/元：「五块」「十块」「两块」也是高频口语。
+        // 十=10 单独给值（它不是逐字位，是单位；但单字+币种时就是金额本身）。
+        let singlePattern = "([\(chineseSet)]|十)(?=[\\s]*[块元毛钱])"
+        if let regex = try? NSRegularExpression(pattern: singlePattern) {
+            let matches = regex.matches(in: result, range: NSRange(result.startIndex..., in: result))
+            for match in matches.reversed() {
+                guard let range = Range(match.range, in: result) else { continue }
+                // 前邻还是数字 → 这是复合数字（「四十五」的「五」），交给中文数字展开，别拆
+                if range.lowerBound > result.startIndex {
+                    let previous = result[result.index(before: range.lowerBound)]
+                    if chineseMap[previous] != nil || "十百千万零".contains(previous) { continue }
+                }
+                guard let char = result[range].first,
+                      let digit = char == "十" ? "10" : chineseMap[char] else { continue }
+                result.replaceSubrange(range, with: digit)
+            }
+        }
+        // 阿拉伯逐字（数字间可夹空格/逗号/顿号）
+        let arabicPattern = "(?<![A-Za-z0-9])(\\d)(?:[\\s,，、。]*([0-9])){1,7}(?=[\\s]*[块元毛钱])"
+        if let regex = try? NSRegularExpression(pattern: arabicPattern) {
+            let matches = regex.matches(in: result, range: NSRange(result.startIndex..., in: result))
+            for match in matches.reversed() {
+                guard let range = Range(match.range, in: result) else { continue }
+                let joined = result[range].filter { $0.isNumber }
+                result.replaceSubrange(range, with: joined)
+            }
+        }
+        return result
+    }
+
+    /// 社交语境的分类（关系/人情）。命中即优先于具体品类的分类。
+    static func socialContextCategory(in text: String) -> String? {
+        // 刻意**不含**「聚餐 / AA / 和同事吃」：一起吃饭 ≠ 请客（NL-003 黄金语料钉着：
+        // 「和同事吃火锅…AA」仍是餐饮）。判据是「请/招待/礼」这层**关系动作**。
+        let markers = ["请客", "招待", "随礼", "份子", "送礼", "请朋友", "请同事",
+                       "请同学", "请客户", "请领导", "请人"]
+        guard markers.contains(where: { text.contains($0) }) else { return nil }
+        return "人情"
+    }
+
     private static func scanAmounts(_ text: String, defaultCurrency: CurrencyCode) -> [MoneyCandidate] {
+        let text = normalizeSpokenDigits(text)
         // 数字 + 可选小数 + 可选「万」+ 可选币种后缀；符号前缀单独处理
         let pattern =
             "(?:[¥￥]|RMB)\\s*((?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?)"          // ¥35
