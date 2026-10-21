@@ -4674,6 +4674,13 @@ struct RootView: View {
                                             .padding(.horizontal, 5).padding(.vertical, 1)
                                             .background(Color.orange.opacity(0.16), in: Capsule())
                                             .foregroundStyle(.orange)
+                                    } else if entry.draft.type == .refund {
+                                        // 报销/退款是**钱进来**（冲减支出），不是支出——
+                                        // 用户实测反馈：灰色中性卡让人以为记成了支出。
+                                        Text("收回垫付款").font(YZTypography.micro.weight(.semibold))
+                                            .padding(.horizontal, 5).padding(.vertical, 1)
+                                            .background(Color.green.opacity(0.16), in: Capsule())
+                                            .foregroundStyle(.green)
                                     } else if let detected = model.detectedRecurrence(for: entry.draft, raw: entry.raw) {
                                         Text(detected.isExplicit ? detected.cadence.summary : "可能重复")
                                             .font(YZTypography.micro.weight(.semibold))
@@ -4756,7 +4763,13 @@ struct RootView: View {
                     // 默认是"认出来 + 可一键去掉"，而不是逼用户去选：
                     // 标签是**可选**的，让用户每次选一个"可不选"的东西，就违背了可选的初衷。
                     // 但也要**能手动指定**（认错了、或想说的人还没建过）——所以点它可换。
+                    // 退款/报销**不显示**：钱是收回来的，"分给谁"是支出口径（用户实测反馈）。
                     HStack(spacing: 6) {
+                        if entry.draft.type == .refund {
+                            Text("收回垫付款，不计收入、冲减本月支出")
+                                .font(YZTypography.meta).foregroundStyle(.secondary)
+                            Spacer()
+                        } else {
                         Image(systemName: "person.crop.circle")
                             .font(.caption2).foregroundStyle(.secondary)
                         // 点这一行 → 换人或取消（复用「改归属」同一套 UI）
@@ -4782,6 +4795,7 @@ struct RootView: View {
                             .accessibilityLabel("去掉「给\(entry.beneficiaryName ?? "")」标签")
                         }
                         Spacer()
+                        }
                     }
                     .padding(.horizontal, YZSpacing.large)
                     .frame(minHeight: 28)
