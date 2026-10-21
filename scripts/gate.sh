@@ -92,5 +92,25 @@ if [[ "${YZ_RELEASE:-0}" == "1" ]]; then
   ./scripts/assert-release-config.sh "$RDD/Build/Products/Release-iphonesimulator/yuzhang.app"
 fi
 
+# ---------- 可选：App 宿主测试（StoreKit 购买链路，需要模拟器运行时）----------
+if [[ "${YZ_E2E:-0}" == "1" ]]; then
+  step "App 宿主测试（StoreKit E2E）"
+  # 优先已启动的设备：一台"状态可疑但列表里仍在"的设备会给出误导性的失败（docs/29 §7）。
+  udid=$(xcrun simctl list devices available 2>/dev/null | awk -F'[()]' '/iPhone/ && /Booted/ {print $2; exit}')
+  [[ -n "$udid" ]] || udid=$(xcrun simctl list devices available 2>/dev/null | awk -F'[()]' '/iPhone/ {print $2; exit}')
+  [[ -n "$udid" ]] || fail "没有可用的 iPhone 模拟器（xcrun simctl list runtimes 看看运行时装了没）"
+  xcrun simctl boot "$udid" >/dev/null 2>&1 || true
+  if ! xcodebuild test -project App/yuzhang.xcodeproj -scheme yuzhang \
+      -destination "id=$udid" -derivedDataPath "$DD" \
+      -only-testing:yuzhangTests > "$LOG_DIR/e2e.log" 2>&1; then
+    grep -aE "error: -\[|Executed [0-9]+ tests" "$LOG_DIR/e2e.log" | tail -20
+    fail "App 宿主测试失败"
+  fi
+  # 防空跑：Executed 0 tests 也是"成功"，但那等于没验
+  executed_e2e=$(grep -aoE "Executed [0-9]+ tests" "$LOG_DIR/e2e.log" | grep -oE "[0-9]+" | sort -n | tail -1)
+  [[ "${executed_e2e:-0}" -ge 1 ]] || fail "App 宿主测试执行了 0 条（空跑不算绿）"
+  echo "App 宿主测试 $executed_e2e 条通过"
+fi
+
 echo
 echo "== 门禁通过 =="

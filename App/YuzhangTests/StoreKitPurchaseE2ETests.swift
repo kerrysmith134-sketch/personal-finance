@@ -1,6 +1,7 @@
 import XCTest
 import StoreKit
 import StoreKitTest
+import YuzhangProduct
 @testable import yuzhang
 
 /// StoreKit 购买链路的**端到端**验证（挂在 App 上跑，`TEST_HOST` 提供 StoreKit 上下文）。
@@ -42,11 +43,39 @@ final class StoreKitPurchaseE2ETests: XCTestCase {
         try super.tearDownWithError()
     }
 
+    /// 等到权益满足条件（最多 `timeout` 秒）。
+    ///
+    /// 为什么需要：StoreKit 的**状态传播是异步的**——`session.buyProduct` 返回后，
+    /// `Transaction.currentEntitlements` 不保证在同一个 tick 就包含新交易（退款同理）。
+    /// 这不是产品 bug：App 里 `purchase()` 直接用返回的交易给权益，`Transaction.updates`
+    /// 也会推刷新；但测试若"读后立即断言"，拿到的是传播前的旧值。
+    private func waitForEntitlement(
+        _ store: StoreKitSubscriptionStore,
+        expectsPro: Bool,
+        timeout: TimeInterval = 5,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async -> Entitlement {
+        let deadline = Date().addingTimeInterval(timeout)
+        var latest = await store.currentEntitlement()
+        while Date() < deadline {
+            if latest.isPro == expectsPro { return latest }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            latest = await store.currentEntitlement()
+        }
+        XCTAssertEqual(latest.isPro, expectsPro,
+                       "等了 \(timeout) 秒权益仍是 \(latest)（期望 isPro=\(expectsPro)）",
+                       file: file, line: line)
+        return latest
+    }
+
     func testAllThreeProductsResolve() async {
         let store = StoreKitSubscriptionStore()
         let result = await store.loadProducts()
         XCTAssertEqual(Set(result.products.map(\.id)), [monthly, yearly, lifetime],
-                       "商品没解析全：\(result.products.map(\.id))（检查 Products.storekit 与代码是否一致）")
+                       "商品没解析全：ids=\(result.products.map(\.id)) "
+                         + "failure=\(result.failureMessage ?? "nil") "
+                         + "mainBundle=\(Bundle.main.bundleURL.lastPathComponent)")
     }
 
     func testPurchaseMonthlyGrantsPro() async throws {
@@ -56,7 +85,7 @@ final class StoreKitPurchaseE2ETests: XCTestCase {
 
         _ = try await session.buyProduct(identifier: monthly)
 
-        entitlement = await store.currentEntitlement()
+        entitlement = await waitForEntitlement(store, expectsPro: true)
         XCTAssertTrue(entitlement.isPro, "买完还是 free —— 权益没有随交易生效")
         XCTAssertNotNil(entitlement.renewalDescription, "Pro 应该有可展示的到期说明")
     }
@@ -64,20 +93,20 @@ final class StoreKitPurchaseE2ETests: XCTestCase {
     func testRefundRevokesEntitlement() async throws {
         let store = StoreKitSubscriptionStore()
         let transaction = try await session.buyProduct(identifier: yearly)
-        var entitlement = await store.currentEntitlement()
-        XCTAssertTrue(entitlement.isPro)
+        _ = await waitForEntitlement(store, expectsPro: true)
 
         // 退款/撤销 —— "白送 Pro" 最容易发生的地方
         try session.refundTransaction(identifier: UInt(transaction.id))
 
-        entitlement = await store.currentEntitlement()
+        let entitlement = await waitForEntitlement(store, expectsPro: false)
         XCTAssertFalse(entitlement.isPro, "退款后仍然放行 = 白送 Pro")
     }
 
     func testLifetimePurchaseIsNonExpiring() async throws {
         let store = StoreKitSubscriptionStore()
         _ = try await session.buyProduct(identifier: lifetime)
-        let entitlement = await store.currentEntitlement()
+        // 与月付同理：StoreKit 状态传播是异步的，直接读会偶发 free（实测抖动）。
+        let entitlement = await waitForEntitlement(store, expectsPro: true)
         XCTAssertTrue(entitlement.isPro)
         guard case .pro(let expiresAt, let grace) = entitlement else {
             return XCTFail("买断后应是 pro")
@@ -92,5 +121,7 @@ final class StoreKitPurchaseE2ETests: XCTestCase {
         let store = StoreKitSubscriptionStore()
         let restored = try await store.restore()
         XCTAssertTrue(restored.isPro, "恢复购买没拿到权益")
+        // 再等一次：有的系统版本里 sync 返回后权益态还会晚一拍
+        _ = await waitForEntitlement(store, expectsPro: true)
     }
 }

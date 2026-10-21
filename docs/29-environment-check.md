@@ -173,11 +173,50 @@ xcodebuild -downloadPlatform iOS          # 数 GB
 **结论**：`.storekit` 与 scheme 已配好，缺的只是"一台能跑 App 的机器"。
 在这之前，购买链路的**逻辑**已经被测试钉住，但**接口**没有——上架前必须人工点一遍。
 
-**实测（2026-10-21）**：在本机的受限沙箱里跑 `xcodebuild -downloadPlatform iOS`，进程
-**3 分钟 0 CPU、0 条 TCP 连接**（`ps` + `lsof` 确认），磁盘也不增长——它卡在连不上 Apple 的
-运行时分发服务，不是"网速慢"。所以本轮改为**让端到端测试在 CI 里跑**：
+**实测记录（2026-10-21）**：
 
-- `.github/workflows/ci.yml` 的 `ios-tests` job：`xcodegen generate` → 取第一台可用 iPhone 的
-  UDID（不写死机型）→ `xcodebuild test`；
-- 本地 `gate.sh` 用 `build-for-testing` 至少保证**测试代码能编译**（只 `build` 的话
-  测试 target 坏了也不会有任何提示）。
+1. 一开始 `xcrun simctl list runtimes` 是**空的**（Xcode 27.1 与 iOS 27.1 SDK 都在，缺的是运行时镜像）。
+   用 Device Hub 建了一台 `iPhone Duo` 之后，运行时与设备都就位：
+   ```
+   iOS 27.1 (27.1 - 24A94425) - com.apple.CoreSimulator.SimRuntime.iOS-27-1
+   iPhone Duo (18482A12-…) (Booted)
+   ```
+2. 第一轮 E2E 在**旧设备**上全部失败，症状极像"商品配错了"：`Product.products()` 返回 `[]`。
+   真正原因是那台模拟器的数据卷已损坏（boot 时报 `Data Migration Failed`，`simctl spawn`
+   报 `Bad or unknown session`），我中途 kill 掉安装进程把它弄坏了。
+   → **换成 `simctl create` 新建的干净设备后，5 条 E2E 全过。**
+3. 第二个坑：`-only-testing:yuzhangTests/_Diagnose` 这种写法会匹配到 **0 条**用例，
+   而 `xcodebuild test` 依然报 `TEST SUCCEEDED`——和 `Executed 0 tests` 同一类假绿。
+   所以门禁里加了"执行条数必须 ≥1"的断言。
+
+**怎么跑**（本机已验证可跑通）：
+
+```bash
+# 1) 起一台干净模拟器（不要复用状态可疑的旧设备）
+UDID=$(xcrun simctl create "YZ-E2E" com.apple.CoreSimulator.SimDeviceType.iPhone-Duo \
+  com.apple.CoreSimulator.SimRuntime.iOS-27-1)
+xcrun simctl boot "$UDID"
+
+# 2) 跑挂在 App 上的测试（StoreKit 购买链路）
+xcodebuild test -project App/yuzhang.xcodeproj -scheme yuzhang \
+  -destination "id=$UDID" -only-testing:yuzhangTests
+
+# 3) 或者走门禁的可选段（自动挑第一台可用 iPhone）
+YZ_E2E=1 ./scripts/gate.sh
+```
+
+**已验证的结果**（2026-10-21，iPhone Duo / iOS 27.1）：
+
+```
+testAllThreeProductsResolve                     passed
+testLifetimePurchaseIsNonExpiring               passed
+testPurchaseMonthlyGrantsPro                    passed   ← 买月付 → Pro
+testRefundRevokesEntitlement                    passed   ← 退款 → 掉回 free
+testRestoreAfterFreshStoreInstanceSeesPurchase  passed   ← 新实例恢复购买
+Executed 5 tests, with 0 failures
+```
+
+**一个测试设计上的事实**：`session.buyProduct` / `refundTransaction` 返回后，
+`Transaction.currentEntitlements` **不保证在同一 tick 就更新**（状态传播是异步的）。
+所以断言要轮询等待（`waitForEntitlement`），而不是"读后立即断言"。
+这不是产品 bug——App 里 `purchase()` 直接用返回的交易给权益，`Transaction.updates` 也会推刷新。

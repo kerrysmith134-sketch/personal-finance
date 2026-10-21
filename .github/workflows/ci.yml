@@ -110,7 +110,8 @@ jobs:
           set -euo pipefail
           # 不写死机型：runner 镜像的 iPhone 名称会随 Xcode 版本变（iPhone 16/17…），
           # 取第一台可用 iPhone 的 UDID 更稳。
-          udid=$(xcrun simctl list devices available | awk -F'[()]' '/iPhone/ {print $2; exit}')
+          udid=$(xcrun simctl list devices available | awk -F'[()]' '/iPhone/ && /Booted/ {print $2; exit}')
+          [ -n "$udid" ] || udid=$(xcrun simctl list devices available | awk -F'[()]' '/iPhone/ {print $2; exit}')
           [ -n "$udid" ] || { echo "::error::runner 上没有可用的 iPhone 模拟器"; exit 1; }
           xcodebuild test -project yuzhang.xcodeproj -scheme yuzhang \
             -destination "id=$udid" \

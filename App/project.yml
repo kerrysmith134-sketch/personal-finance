@@ -115,6 +115,10 @@ schemes:
     test:
       targets:
         - yuzhangTests
+      # 注意：xcodegen 的 test 动作**不支持** storeKitConfiguration（会静默忽略），
+      # 但实测不需要它：只要模拟器状态正常，SKTestSession(configurationFileNamed:)
+      # 就足以让 App 进程里的 Product.products() 解析出测试商品（已验证 5/5 通过）。
+      # 若哪天又出现"商品为空"，先怀疑模拟器状态（见 docs/29 §7），别先怀疑配置。
     # 本地 StoreKit 测试：让购买/恢复/宽限期在模拟器里就能验，不必等 TestFlight 与
     # App Store Connect 配置齐全（此前 `find . -name '*.storekit'` 为空，购买链路
     # 只能靠真金白银的沙盒账号验）。商品与代码里的三个 ID 一一对应。
