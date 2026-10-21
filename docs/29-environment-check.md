@@ -155,9 +155,9 @@ Apple Development（7 天有效），没有 Apple Distribution 就无法归档�
 **两条可行路径**
 
 ```bash
-# 路径 A（推荐，一次性）：装 iOS 模拟器运行时，然后从 Xcode 里跑 scheme（已配好 storeKitConfiguration）
-xcodebuild -downloadPlatform iOS          # 数 GB，网络差时很久
-xcodebuild -downloadPlatform iOS -exportPath /tmp/runtime   # 也可先下载再离线安装
+# 路径 A：装 iOS 模拟器运行时
+xcodebuild -downloadPlatform iOS          # 数 GB
+```
 
 # 路径 B：真机 + 沙盒账号（需要付费账号 + App Store Connect 里已建好三个商品）
 ```
@@ -172,3 +172,12 @@ xcodebuild -downloadPlatform iOS -exportPath /tmp/runtime   # 也可先下载再
 
 **结论**：`.storekit` 与 scheme 已配好，缺的只是"一台能跑 App 的机器"。
 在这之前，购买链路的**逻辑**已经被测试钉住，但**接口**没有——上架前必须人工点一遍。
+
+**实测（2026-10-21）**：在本机的受限沙箱里跑 `xcodebuild -downloadPlatform iOS`，进程
+**3 分钟 0 CPU、0 条 TCP 连接**（`ps` + `lsof` 确认），磁盘也不增长——它卡在连不上 Apple 的
+运行时分发服务，不是"网速慢"。所以本轮改为**让端到端测试在 CI 里跑**：
+
+- `.github/workflows/ci.yml` 的 `ios-tests` job：`xcodegen generate` → 取第一台可用 iPhone 的
+  UDID（不写死机型）→ `xcodebuild test`；
+- 本地 `gate.sh` 用 `build-for-testing` 至少保证**测试代码能编译**（只 `build` 的话
+  测试 target 坏了也不会有任何提示）。

@@ -88,11 +88,33 @@ targets:
         # iPad 上必然被强制缩放出布局错乱，ASC 还会提示"需支持全部方向"。
         # 改 "1" 同时免掉 iPad 截图要求；要做 iPad 时改回 "1,2" 并补四方向 + 分栏布局。
         TARGETED_DEVICE_FAMILY: "1"
+  # 挂在 App 上的单元测试：StoreKit 需要 TEST_HOST 提供"这个商品属于哪个 App"的上下文。
+  # SwiftPM 的独立测试 bundle 里 Product.products() 会返回空（见 docs/29 §7）。
+  yuzhangTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: YuzhangTests
+      # 与 App 共用同一份 .storekit（拷贝进测试 bundle，供 SKTestSession(configurationFileNamed:)）
+      - path: YuzhangApp/Products.storekit
+        buildPhase: resources
+    dependencies:
+      - target: yuzhang
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/yuzhang.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/yuzhang"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+
 schemes:
   yuzhang:
     build:
       targets:
         yuzhang: all
+        yuzhangTests: [test]
+    test:
+      targets:
+        - yuzhangTests
     # 本地 StoreKit 测试：让购买/恢复/宽限期在模拟器里就能验，不必等 TestFlight 与
     # App Store Connect 配置齐全（此前 `find . -name '*.storekit'` 为空，购买链路
     # 只能靠真金白银的沙盒账号验）。商品与代码里的三个 ID 一一对应。

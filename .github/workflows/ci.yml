@@ -80,6 +80,44 @@ jobs:
           -destination 'generic/platform=iOS Simulator'
           -configuration Debug build CODE_SIGNING_ALLOWED=NO
 
+  ios-tests:
+    name: App-hosted tests (StoreKit E2E)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select newest Xcode
+        run: |
+          set -euo pipefail
+          latest=$(ls -d /Applications/Xcode*.app | sort -V | tail -1)
+          echo "Using $latest"
+          sudo xcode-select -s "$latest"
+          xcodebuild -version
+
+      - name: Install xcodegen
+        run: brew install xcodegen
+
+      - name: Generate project
+        working-directory: App
+        run: xcodegen generate
+
+      # 为什么单独一个 job：购买链路（买→生效→退款→掉回 free→恢复）只能挂在 App 上测，
+      # SwiftPM 的独立测试 bundle 里 StoreKit 拿不到 App 上下文（见 docs/29 §7）。
+      # 本机若没有模拟器运行时，这一层只能在 CI 里跑。
+      - name: Run app-hosted tests
+        working-directory: App
+        run: |
+          set -euo pipefail
+          # 不写死机型：runner 镜像的 iPhone 名称会随 Xcode 版本变（iPhone 16/17…），
+          # 取第一台可用 iPhone 的 UDID 更稳。
+          udid=$(xcrun simctl list devices available | awk -F'[()]' '/iPhone/ {print $2; exit}')
+          [ -n "$udid" ] || { echo "::error::runner 上没有可用的 iPhone 模拟器"; exit 1; }
+          xcodebuild test -project yuzhang.xcodeproj -scheme yuzhang \
+            -destination "id=$udid" \
+            CODE_SIGNING_ALLOWED=NO |
+            tee /tmp/yz-ios-tests.log |
+            grep -E "Test Suite|Executed|error:" | tail -40
+
   relay:
     name: relay server (build + test)
     runs-on: macos-15

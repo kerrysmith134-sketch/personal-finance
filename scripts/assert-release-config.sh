@@ -50,10 +50,13 @@ family=$(get "UIDeviceFamily:0" || true)
 [[ -f "$APP/PrivacyInfo.xcprivacy" ]] || fail "PrivacyInfo.xcprivacy 没有随包分发（App Store 会校验）"
 
 # ---------- 6. 开发期产物不许进包 ----------
-if find "$APP" -name "*.storekit" | grep -q .; then
+# 注意：`build-for-testing` 会把测试 bundle 嵌进 App 的 PlugIns/（里面有 .storekit），
+# 那是**测试产物**、不会进发布归档。只检查 App 自身的内容，别把测试包算进来。
+if find "$APP" -name "*.storekit" -not -path "*/PlugIns/*" -not -path "*.xctest/*" | grep -q .; then
   fail "安装包里混入了 .storekit（开发期商品模拟配置，不能随包分发）"
 fi
-if find "$APP" -name "*.xcprivacy" | grep -qv "PrivacyInfo.xcprivacy"; then
+if find "$APP" -name "*.xcprivacy" -not -path "*/PlugIns/*" -not -path "*.xctest/*" \
+   | grep -qv "PrivacyInfo.xcprivacy"; then
   fail "安装包里有多余的隐私清单文件"
 fi
 

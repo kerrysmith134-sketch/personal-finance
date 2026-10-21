@@ -58,14 +58,17 @@ echo "用例 $executed 条，失败 0"
 # ---------- App（模拟器）----------
 step "App（模拟器）"
 DD=".build/gate-dd"
-if ! xcodebuild -project App/yuzhang.xcodeproj -scheme yuzhang -sdk iphonesimulator \
-    -destination 'generic/platform=iOS Simulator' -configuration Debug \
+# 用 build-for-testing 而不是 build：它会**同时编译挂在 App 上的测试 target**
+# （StoreKit 端到端测试必须挂在 App 上，见 docs/29 §7）。只 build 的话，
+# 测试代码坏掉了门禁也不会说话。
+if ! xcodebuild build-for-testing -project App/yuzhang.xcodeproj -scheme yuzhang \
+    -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -configuration Debug \
     -derivedDataPath "$DD" \
-    build CODE_SIGNING_ALLOWED=NO > "$LOG_DIR/app.log" 2>&1; then
+    CODE_SIGNING_ALLOWED=NO > "$LOG_DIR/app.log" 2>&1; then
   grep -E "error:|BUILD FAILED" "$LOG_DIR/app.log" | tail -20
-  fail "App 构建失败"
+  fail "App / 测试 target 构建失败"
 fi
-grep -E "BUILD SUCCEEDED" "$LOG_DIR/app.log" | tail -1
+grep -E "TEST BUILD SUCCEEDED|BUILD SUCCEEDED" "$LOG_DIR/app.log" | tail -1
 
 # ---------- 产物断言（设置必须真的进了包）----------
 step "产物断言"
