@@ -52,11 +52,13 @@ family=$(get "UIDeviceFamily:0" || true)
 # ---------- 6. 开发期产物不许进包 ----------
 # 注意：`build-for-testing` 会把测试 bundle 嵌进 App 的 PlugIns/（里面有 .storekit），
 # 那是**测试产物**、不会进发布归档。只检查 App 自身的内容，别把测试包算进来。
-if find "$APP" -name "*.storekit" -not -path "*/PlugIns/*" -not -path "*.xctest/*" | grep -q .; then
+storekit_hits=$(find "$APP" -name "*.storekit" -not -path "*/PlugIns/*" -not -path "*.xctest/*" 2>/dev/null | head -n 1)
+if [[ -n "$storekit_hits" ]]; then
   fail "安装包里混入了 .storekit（开发期商品模拟配置，不能随包分发）"
 fi
-if find "$APP" -name "*.xcprivacy" -not -path "*/PlugIns/*" -not -path "*.xctest/*" \
-   | grep -qv "PrivacyInfo.xcprivacy"; then
+xcprivacy_hits=$(find "$APP" -name "*.xcprivacy" -not -path "*/PlugIns/*" -not -path "*.xctest/*" 2>/dev/null \
+   | grep -v "PrivacyInfo.xcprivacy" | head -n 1)
+if [[ -n "$xcprivacy_hits" ]]; then
   fail "安装包里有多余的隐私清单文件"
 fi
 
@@ -83,7 +85,10 @@ if codesign -dv "$APP" >/dev/null 2>&1; then
     echo "  ! 当前是**开发签名**（get-task-allow=true）：能装真机，但不能上传 App Store"
     echo "    → 归档导出时必须用 Apple Distribution 证书（见 docs/29 §6）"
   fi
-  authority=$(codesign -dv --verbose=4 "$APP" 2>&1 | awk -F'=' '/^Authority/{print $2; exit}')
+  # 先收全输出再解析：awk 的 exit 会让 codesign 吃 SIGPIPE，pipefail 下=141（归档必已签名，必触发）
+  local codesign_out
+  codesign_out=$(codesign -dv --verbose=4 "$APP" 2>&1 || true)
+  authority=$(printf '%s\n' "$codesign_out" | awk -F'=' '/^Authority/{print $2; exit}')
   echo "  签名：${authority:-未签名}"
 else
   echo "  ! 未签名（模拟器构建）：跳过签名检查"
