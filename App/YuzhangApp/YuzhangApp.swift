@@ -3971,6 +3971,14 @@ struct RootView: View {
                             .onAppear { LaunchMetrics.mark("home-first-frame") }
                     }
 
+                    // **一步确认**：识别完成立即在输入条正下方给主卡——
+                    // 大号「确认记账」+「不记」+「改细节」，不用去队列里找（用户实测反馈）。
+                    if model.session.phase == .pendingConfirmation,
+                       let draft = model.session.draft,
+                       let entry = model.pendingDrafts.first(where: { $0.draft == draft }) {
+                        QuickConfirmCard(entry: entry)
+                    }
+
                     RecordInputView(
                         session: $model.session,
                         onSubmit: { text in Task { await model.submitRecord(text) } },
@@ -4645,6 +4653,70 @@ struct RootView: View {
     /// 第二层：需要你注意的事。合并「AI 观察」与干预队列（控制塔产物），
     /// 最多 1 条洞察 + 2 条干预；无事可做时明确说出来（Negative Assurance），不留空白。
     /// 待确认队列：逐笔可点开编辑（金额/分类/账户），可逐笔删除，也可一次全确认。
+    /// 一步确认主卡：识别完成后挂在输入条正下方。
+    /// 三个动作：确认（大按钮，一次点击入账）/ 不记 / 改细节（打开既有编辑器）。
+    /// 为什么不复用队列行：用户实测反馈"识别完要点好几步才确认"——主路径必须一次点击。
+    struct QuickConfirmCard: View {
+        @Environment(AppModel.self) private var model
+        let entry: AppModel.PendingDraft
+
+        var body: some View {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 10) {
+                    Text(entry.draft.extraction.merchant ?? "这笔")
+                        .font(YZTypography.primary.weight(.semibold))
+                    if let category = Self.categoryName(entry.draft, model: model) {
+                        Text(category).font(YZTypography.meta).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Text(entry.draft.resolvedAmount.map { MoneyText.format(minor: $0.minorUnits) } ?? "—")
+                        .font(YZTypography.title.weight(.bold)).monospacedDigit()
+                }
+                HStack(spacing: 10) {
+                    Button {
+                        Task {
+                            await model.confirmPendingDraft(entry.id)
+                            model.session.reset()
+                        }
+                    } label: {
+                        Label("确认记账", systemImage: "checkmark.circle.fill")
+                            .font(.body.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    Button {
+                        model.editingDraftID = entry.id
+                    } label: {
+                        Text("改细节")
+                            .frame(minHeight: 44)
+                    }
+                    .buttonStyle(.bordered)
+                    Button(role: .destructive) {
+                        model.discardDraft(entry.id)
+                        model.session.reset()
+                    } label: {
+                        Text("不记")
+                            .frame(minHeight: 44)
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
+            .padding(YZSpacing.large)
+            .background(Color.accentColor.opacity(0.08),
+                        in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous)
+                .strokeBorder(Color.accentColor.opacity(0.35), lineWidth: 1))
+        }
+
+        static func categoryName(_ draft: TransactionDraft, model: AppModel) -> String? {
+            guard let id = draft.resolvedCategoryID,
+                  let name = model.categories.first(where: { $0.id == id })?.name else {
+                return draft.extraction.category
+            }
+            return name
+        }
+    }
+
     /// 取代此前的"只显示最后一张确认卡"——那会让多笔草稿无法查看与修改。
     @ViewBuilder
     private var draftQueueSection: some View {
