@@ -4214,25 +4214,9 @@ struct RootView: View {
             }
             .navigationTitle("问语账")
             .safeAreaInset(edge: .bottom) {
-                HStack {
-                    TextField("问语账：这个月为什么花这么多？", text: $model.askInput)
-                        .textFieldStyle(.roundedBorder)
-                        .onSubmit { Task { await model.ask() } }
-                        .disabled(model.askInFlight)
-                    if model.askInFlight {
-                        // 明确说"正在算"，而不是让输入框空着、用户反复点
-                        HStack(spacing: 6) {
-                            ProgressView().controlSize(.small)
-                            Text("正在算…").font(YZTypography.meta).foregroundStyle(.secondary)
-                        }
-                        .frame(minWidth: 76)
-                    }
-                    Button("问") { Task { await model.ask() } }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(model.askInFlight)
-                }
-                .padding()
-                .background(.bar)
+                // 语音与打字平等（用户实测："问语账竟然只支持打字"）：
+                // 识别结果填进同一个输入框，问什么由用户复核后点「问」。
+                AskInputBar()
             }
         }
     }
@@ -5478,5 +5462,75 @@ extension View {
         } else {
             self
         }
+    }
+}
+
+// MARK: - 问语账输入条（语音 + 打字同权）
+
+/// 顶部级 struct（**不放 RootView 内**——上次嵌套+行号手术把结构切坏过，教训见编辑安全）。
+/// 麦克风与首页同一套服务：设备端转写、音频不上传；识别文本填进同一个输入框，
+/// 问什么由用户复核后点「问」——语音不是"直接提交"，与打字路径完全同权。
+struct AskInputBar: View {
+    @Environment(AppModel.self) private var model
+    @State private var speech = SpeechInputService()
+    @FocusState private var focused: Bool
+
+    private var isListening: Bool {
+        if case .listening = speech.state { return true }
+        return false
+    }
+
+    var body: some View {
+        // @Observable + @Environment 取 Binding 的标准姿势：body 内局部重绑定
+        @Bindable var model = model
+
+        HStack(spacing: 8) {
+            Button {
+                Task {
+                    if isListening {
+                        let text = await speech.stop()
+                        if !text.isEmpty {
+                            model.askInput = model.askInput.isEmpty ? text : model.askInput + " " + text
+                        }
+                    } else {
+                        await speech.start()
+                    }
+                }
+            } label: {
+                Group {
+                    if isListening {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: "mic.fill")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(Color.accentColor)
+                    }
+                }
+                .frame(width: 34, height: 34)
+                .background(Color.accentColor.opacity(0.14), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isListening ? "停止语音" : "语音提问")
+
+            TextField(isListening ? "正在听…说完点麦克风" : "问语账：这个月为什么花这么多？",
+                      text: $model.askInput)
+                .textFieldStyle(.roundedBorder)
+                .focused($focused)
+                .onSubmit { Task { await model.ask() } }
+                .disabled(model.askInFlight)
+
+            if model.askInFlight {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text("正在算…").font(YZTypography.meta).foregroundStyle(.secondary)
+                }
+                .frame(minWidth: 76)
+            }
+            Button("问") { Task { await model.ask() } }
+                .buttonStyle(.borderedProminent)
+                .disabled(model.askInFlight)
+        }
+        .padding()
+        .background(.bar)
     }
 }
