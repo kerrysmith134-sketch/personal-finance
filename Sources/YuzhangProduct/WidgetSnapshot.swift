@@ -24,12 +24,17 @@ public struct WidgetSnapshot: Codable, Sendable, Equatable {
     public let updatedAt: Date
     /// 预算偏快/超支的一句话（无则 nil）——小组件上最有行动价值的信息
     public let budgetAlert: String?
+    /// 写入这份快照时账本的完整性（B-43）。
+    /// 小组件据此在数字旁标注"暂定/数据不完整"，而不是把不完整数据当确定值展示。
+    /// 旧快照没有这个字段 → 解码为 nil（显示时按 unknown 处理）。
+    public let dataCompleteness: String?
 
     public static let fileName = "widget-snapshot.json"
 
     public init(
         safeToSpendText: String, monthSpentText: String, monthProgressPercent: Int,
         healthText: String, updatedAt: Date, budgetAlert: String?,
+        dataCompleteness: String? = nil,
         schemaVersion: Int = WidgetSnapshot.currentSchemaVersion
     ) {
         self.schemaVersion = schemaVersion
@@ -39,6 +44,7 @@ public struct WidgetSnapshot: Codable, Sendable, Equatable {
         self.healthText = healthText
         self.updatedAt = updatedAt
         self.budgetAlert = budgetAlert
+        self.dataCompleteness = dataCompleteness
     }
 
     /// **向前兼容**：缺 `schemaVersion` 的旧快照按 1 处理；
@@ -52,6 +58,21 @@ public struct WidgetSnapshot: Codable, Sendable, Equatable {
         healthText = try container.decode(String.self, forKey: .healthText)
         updatedAt = try container.decode(Date.self, forKey: .updatedAt)
         budgetAlert = try container.decodeIfPresent(String.self, forKey: .budgetAlert)
+        dataCompleteness = try container.decodeIfPresent(String.self, forKey: .dataCompleteness)
+    }
+}
+
+extension WidgetSnapshot {
+    /// 这份快照的数字是否可以当作**确定值**展示（数据完整才算）。
+    public var isVerified: Bool { dataCompleteness == "complete" }
+    /// 需要挂在数字旁的说明（nil = 无需说明）。
+    public var completenessNote: String? {
+        switch dataCompleteness {
+        case "complete": return nil
+        case "degraded": return "暂定"
+        case "unknown", nil: return "数据不完整"
+        default: return "数据不完整"
+        }
     }
 }
 

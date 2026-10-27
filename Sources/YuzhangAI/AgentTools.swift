@@ -25,6 +25,11 @@ public struct AgentSnapshot: Sendable {
     public var merchantNames: [MerchantID: String]
     public var reference: Date
     public var timeZone: TimeZone
+    /// 可用现金（来自账本重放快照）。工具里的 What-if 推演必须用它，
+    /// 否则 Agent 给出的"30 天后现金"与首页/Ask 是两套口径（B-19 剩余）。
+    public var availableCashMinor: Int64? = nil
+    /// 账本完整性：`unknown`/`degraded` 时不该发布确定性推演（B-40/B-43）。
+    public var dataCompleteness: FinancialSnapshot.Completeness = .unknown
 
     public init(
         transactions: [Transaction], categories: [CategoryRecord], accounts: [Account],
@@ -33,7 +38,9 @@ public struct AgentSnapshot: Sendable {
         sheet: BalanceSheet?, timeline: CashFlowTimeline?, bufferMinor: Int64?,
         budgetStatuses: [CategoryBudgetStatus] = [],
         merchantNames: [MerchantID: String] = [:],
-        reference: Date, timeZone: TimeZone
+        reference: Date, timeZone: TimeZone,
+        availableCashMinor: Int64? = nil,
+        dataCompleteness: FinancialSnapshot.Completeness = .unknown
     ) {
         self.transactions = transactions
         self.categories = categories
@@ -50,6 +57,8 @@ public struct AgentSnapshot: Sendable {
         self.merchantNames = merchantNames
         self.reference = reference
         self.timeZone = timeZone
+        self.availableCashMinor = availableCashMinor
+        self.dataCompleteness = dataCompleteness
     }
 }
 
@@ -280,6 +289,11 @@ public enum AgentTools {
                     monthlyExpenseDeltaMinor: deltaMinor,
                     horizonDays: 30
                 )
+                // **发布门**：数据不完整时不给确定性推演（B-40/B-43）。
+                let verdict = FinancialConclusionGate.verdict(for: snapshot.dataCompleteness)
+                guard verdict.allowsAnyConclusion else {
+                    return "{\"available\":false,\"reason\":\"账本数据不完整，暂不做推演\"}"
+                }
                 let result = ScenarioEngine.simulate(
                     question: question,
                     transactions: snapshot.transactions,
@@ -287,7 +301,8 @@ public enum AgentTools {
                     goals: snapshot.goals.map(\.goal),
                     bufferMinor: snapshot.bufferMinor ?? 0,
                     reference: snapshot.reference,
-                    currency: .cny
+                    currency: .cny,
+                    availableCashMinor: snapshot.availableCashMinor
                 )
                 guard let result else { return "{\"available\":false,\"reason\":\"数据不足无法推演\"}" }
                 return """

@@ -2823,13 +2823,19 @@ final class AppModel: RecordOrchestrationHost {
         let day = appCalendar.component(.day, from: clock.now())
         let daysInMonth = appCalendar.range(of: .day, in: .month, for: clock.now())?.count ?? 30
         let progress = Int((Double(day) / Double(daysInMonth) * 100).rounded())
+        // 完整性随快照一起写出去（B-43）：小组件据此标注"暂定/数据不完整"，
+        // 而不是把不完整账本算出来的数字当现状展示。
+        let widgetTrustSnapshot = financialSnapshot.flatMap {
+            ($0.ledgerVersion == ledgerVersion && $0.ledgerGeneration == ledgerGeneration) ? $0 : nil
+        }
         let snapshot = WidgetSnapshot(
             safeToSpendText: safeText,
             monthSpentText: YZMoney.format(minor: state.monthSpentMinor),
             monthProgressPercent: progress,
             healthText: sheet == nil ? "数据不足" : "净值 " + YZMoney.format(minor: sheet!.netWorthMinor),
             updatedAt: clock.now(),
-            budgetAlert: alert
+            budgetAlert: alert,
+            dataCompleteness: widgetTrustSnapshot?.completeness.rawValue
         )
         WidgetSnapshotStore.write(snapshot)
     }
@@ -3793,13 +3799,19 @@ final class AppModel: RecordOrchestrationHost {
             // LLM 决定查哪些确定性工具 → 工具执行（唯一数字来源）→ LLM 综合作答 →
             // 数字防火墙（工具结果之外的数字 = 整体拒绝）。任何失败都退回纯确定性路径（INV-18）。
             if let gateway = buildAgentGateway() {
+                // 与首页/Ask 同一口径：工具里的推演也用快照现金 + 完整性门（B-19/B-43）。
+                let agentTrustSnapshot = financialSnapshot.flatMap {
+                    ($0.ledgerVersion == ledgerVersion && $0.ledgerGeneration == ledgerGeneration) ? $0 : nil
+                }
                 let snapshot = AgentSnapshot(
                     transactions: transactions, categories: categories, accounts: accounts,
                     goals: goalProgress, recurring: recurring,
                     incomeModel: incomeModel, forecast: forecast, profile: profile,
                     sheet: sheet, timeline: cashTimeline, bufferMinor: bufferMinorValue(),
                     budgetStatuses: budgetStatuses, merchantNames: merchantNames,
-                    reference: Date(), timeZone: timeZone
+                    reference: Date(), timeZone: timeZone,
+                    availableCashMinor: agentTrustSnapshot?.cashTotalMinor,
+                    dataCompleteness: agentTrustSnapshot?.completeness ?? .unknown
                 )
                 // 用 AgentRuntime（带租期/断点/重试）而不是裸 AgentLoop：
                 // 规划+作答是两次推理模型调用，可能很慢——租期到了就快速降级，

@@ -118,3 +118,38 @@ final class WidgetSnapshotTests: XCTestCase {
                        "写不进去必须返回 false")
     }
 }
+
+/// B-43：小组件快照必须携带账本完整性，旧快照按"不完整"处理。
+final class WidgetSnapshotCompletenessTests: XCTestCase {
+    func testCompletenessDrivesNote() {
+        let complete = WidgetSnapshot(
+            safeToSpendText: "¥100", monthSpentText: "¥10", monthProgressPercent: 10,
+            healthText: "健康", updatedAt: Date(), budgetAlert: nil,
+            dataCompleteness: "complete"
+        )
+        XCTAssertTrue(complete.isVerified)
+        XCTAssertNil(complete.completenessNote)
+
+        let degraded = WidgetSnapshot(
+            safeToSpendText: "¥100", monthSpentText: "¥10", monthProgressPercent: 10,
+            healthText: "健康", updatedAt: Date(), budgetAlert: nil,
+            dataCompleteness: "degraded"
+        )
+        XCTAssertFalse(degraded.isVerified)
+        XCTAssertEqual(degraded.completenessNote, "暂定")
+    }
+
+    /// 旧快照（没有 dataCompleteness 字段）必须能解码，并按"数据不完整"处理。
+    func testOldSnapshotWithoutCompletenessDecodesAsUnknown() throws {
+        let json = """
+        {"schemaVersion":1,"safeToSpendText":"¥100","monthSpentText":"¥10",
+         "monthProgressPercent":10,"healthText":"健康","updatedAt":0}
+        """
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .secondsSince1970
+        let snapshot = try decoder.decode(WidgetSnapshot.self, from: Data(json.utf8))
+        XCTAssertNil(snapshot.dataCompleteness)
+        XCTAssertFalse(snapshot.isVerified)
+        XCTAssertEqual(snapshot.completenessNote, "数据不完整")
+    }
+}

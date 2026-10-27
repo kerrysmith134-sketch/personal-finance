@@ -536,6 +536,20 @@ App 宿主 `testEventsLoadFailureKeepsPreviousEventsAndFlagsIncomplete`（真实
 `CalibrationOperationRecordTests`（2 条：留痕含前值与版本、被拒绝的校准不留痕）。
 `SourceHygieneTests.testMigrationStepsAreInAscendingVersionOrder` 抓到我一开始把 022 插在 021 之前——已修正。
 
+## 阶段 E（第五批）：发布门覆盖 Agent 工具与小组件（2026-10-27）
+
+| 编号 | 问题 | 修法 |
+| --- | --- | --- |
+| **B-19 剩余** | `AgentTools.calculate_scenario` 仍用"期初 + 本月净流"当起点，且不看完整性 | `AgentSnapshot` 增加 `availableCashMinor` + `dataCompleteness`；工具走发布门（blocked → 不给推演），起点用快照现金 |
+| **B-43（小组件）** | Widget 快照只有数字，没有完整性，小组件把不完整数据当现状展示 | `WidgetSnapshot` 增加 `dataCompleteness`（旧快照解码为 nil → 按 unknown）；提供 `isVerified` / `completenessNote`（"暂定"/"数据不完整"）；App 写入时带上快照完整性 |
+| **B-40（部分）** | 发布门未覆盖 Agent 工具 | Agent 工具的数值推演已接入门控 |
+
+**测试**：`AgentToolGateTests`（2 条：不完整拒绝推演 / 完整时用快照现金）、
+`WidgetSnapshotCompletenessTests`（2 条：完整性映射、旧快照按 unknown 解码）。
+
+> 旧的 Agent 测试构造（`AgentKernelTests`、`AgentToolContractTests`）需要显式声明
+> `dataCompleteness: .complete` 才能推演——**这正是门控生效的证明**：默认值 `unknown` 不会静默放行。
+
 ## 下一步（阶段 B/C/D 的入口）
 
 按收敛方案与三份核实报告的交叉结论，优先级如下（**每条都要有失败注入或等价证明**）：

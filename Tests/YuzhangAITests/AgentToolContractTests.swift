@@ -84,7 +84,9 @@ final class AgentToolContractTests: XCTestCase {
             bufferMinor: nil,
             budgetStatuses: budgets,
             merchantNames: [:],
-            reference: reference, timeZone: TimeZone(identifier: "Asia/Shanghai")!
+            reference: reference, timeZone: TimeZone(identifier: "Asia/Shanghai")!,
+            availableCashMinor: 0,
+            dataCompleteness: .complete
         )
     }
 

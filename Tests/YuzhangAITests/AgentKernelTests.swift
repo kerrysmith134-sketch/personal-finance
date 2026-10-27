@@ -57,7 +57,10 @@ final class AgentKernelTests: XCTestCase {
             goals: [(goal, progress)], recurring: [],
             incomeModel: nil, forecast: nil, profile: nil,
             sheet: sheet, timeline: nil, bufferMinor: nil,
-            reference: reference, timeZone: TimeZone(identifier: "Asia/Shanghai")!
+            reference: reference, timeZone: TimeZone(identifier: "Asia/Shanghai")!,
+            // 测试构造的是"完整账本"场景；不显式声明会被发布门按 unknown 拒绝推演（正确行为）
+            availableCashMinor: 0,
+            dataCompleteness: .complete
         )
     }
 
