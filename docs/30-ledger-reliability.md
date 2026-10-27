@@ -588,6 +588,29 @@ App 宿主 `testEventsLoadFailureKeepsPreviousEventsAndFlagsIncomplete`（真实
 **测试**：`WidgetSnapshotVersionAndPrecisionTests`（2 条：字段透传、旧快照解码为 nil）、
 `TrustPlaneTests.testCoverageReport`（空集合=0 的新断言）。
 
+## 阶段 E（第九批）：账本终局一致性校验（C-40，2026-10-27）
+
+审计点名"全仓没有 `LedgerIntegrityChecker`"：写入期不变量只能保证**新写入成套**，
+而历史坏数据、被中断的操作、外部改库会留下**跨行不一致**。
+
+新增 `LedgerStore.checkIntegrity()`（只读）+ `LedgerIntegrityReport`（Domain）：
+
+| 检查 | 说明 |
+| --- | --- |
+| `ghostTransaction` | 交易没有任何"事件 + 效应"覆盖 → 界面看得见、余额里没有 |
+| `eventWithoutTransaction` | 事件指向不存在的交易 |
+| `effectWithoutAccount` | 效应指向不存在的账户 |
+| `transferShapeInvalid` | 有效转账事件效应数 ≠ 2（两个账户余额会同时错） |
+| `voidStateMismatch` | 有效交易的可用事件全被作废 / 已冲销交易仍挂着有效事件 |
+| `danglingRelation` | 关系链指向不存在的交易 |
+| `metadataInvalid` | 账本元数据行缺失或版本为负 |
+
+App 启动时跑一次：有问题写日志并保留 `integrityIssueSummary`（诊断页可展示），
+**不阻塞启动**——"看起来能用、其实账不齐"才是最该被看见的状态。
+
+**测试**：`LedgerIntegrityCheckerTests`（7 条，用真实破坏数据构造每一类问题：
+删效应、删转账一边、改状态、全作废事件、悬空关系、FK 关闭改账户）。
+
 ## 下一步（阶段 B/C/D 的入口）
 
 按收敛方案与三份核实报告的交叉结论，优先级如下（**每条都要有失败注入或等价证明**）：

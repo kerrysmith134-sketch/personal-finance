@@ -1261,6 +1261,13 @@ final class AppModel: RecordOrchestrationHost {
             startStoreKitUpdatesObservation()
             entitlement = await subscriptions?.currentEntitlement() ?? .free
             _ = try? await store.abandonStaleAIRuns()   // 审计收尾：清掉进程被杀留下的孤儿 running
+
+            // **账本终局自检**（C-40）：跨行不一致（幽灵账/悬空关系/形状非法）不是启动阻塞项，
+            // 但必须让用户与日志知道——"看起来能用、其实账不齐"是最坏的形态。
+            if let report = try? await store.checkIntegrity(), !report.isClean {
+                YuzhangLog.warning("账本自检发现不一致：\(report.summary ?? "")")
+                integrityIssueSummary = report.summary
+            }
             _ = try? await store.abandonStaleImportBatches()   // 导入批次同理（B-35）
             LaunchMetrics.mark("bootstrap-done")
             await refresh()
@@ -2878,6 +2885,9 @@ final class AppModel: RecordOrchestrationHost {
 
     /// 账目明细读取是否失败（失败时资产负债表/净值历史不是最新，也可能为空）。
     private(set) var eventsLoadFailed = false
+
+    /// 启动自检发现的不一致摘要（nil = 干净）。设置页/诊断页可展示。
+    private(set) var integrityIssueSummary: String?
 
     /// **仅供 @testable 测试**：强制下次 `loadEventsIfNeeded()` 重新读（模拟"重新进账本页"）。
     func reloadEventsForTesting() {

@@ -2708,3 +2708,109 @@ extension LedgerStore: CalibrationOperationDirectory {
             }
     }
 }
+
+// MARK: - 终局一致性校验（C-40）
+
+extension LedgerStore {
+    /// **只读**全账本一致性检查：把跨行不一致一次性找出来。
+    ///
+    /// 与写入期不变量（阶段 A）的分工：那边保证"新写入成套"，这里回答
+    /// "**现在这份账本整体是否自洽**"——历史坏数据、被中断的操作、外部改库
+    /// 都只能在这里被发现。
+    public func checkIntegrity(now: Date = Date()) async throws -> LedgerIntegrityReport {
+        var issues: [LedgerIntegrityReport.Issue] = []
+        let version = try db.scalarInt("SELECT current_version AS v FROM ledger_metadata WHERE id = 1") ?? -1
+        let generation = try db.scalarInt("SELECT ledger_generation AS v FROM ledger_metadata WHERE id = 1") ?? 0
+        if version < 0 {
+            issues.append(.init(kind: .metadataInvalid, detail: "账本元数据行缺失或版本为负"))
+        }
+
+        // 1) 幽灵账：交易没有任何"事件 + 效应"覆盖
+        let ghosts = try db.rows("""
+            SELECT t.id AS id FROM transactions t
+            WHERE NOT EXISTS (
+                SELECT 1 FROM economic_events e
+                JOIN economic_effects f ON f.event_id = e.id
+                WHERE e.transaction_id = t.id AND e.voided = 0
+            )
+            """)
+        for row in ghosts {
+            issues.append(.init(kind: .ghostTransaction, detail: "交易 \(row["id"]?.text ?? "?") 没有可用事件"))
+        }
+
+        // 2) 事件没有对应交易
+        for row in try db.rows("""
+            SELECT e.id AS id, e.transaction_id AS tx FROM economic_events e
+            WHERE NOT EXISTS (SELECT 1 FROM transactions t WHERE t.id = e.transaction_id)
+            """) {
+            issues.append(.init(
+                kind: .eventWithoutTransaction,
+                detail: "事件 \(row["id"]?.text ?? "?") 指向不存在的交易 \(row["tx"]?.text ?? "?")"
+            ))
+        }
+
+        // 3) 效应指向不存在的账户
+        for row in try db.rows("""
+            SELECT f.id AS id, f.account_id AS account FROM economic_effects f
+            WHERE NOT EXISTS (SELECT 1 FROM accounts a WHERE a.id = f.account_id)
+            """) {
+            issues.append(.init(
+                kind: .effectWithoutAccount,
+                detail: "效应 \(row["id"]?.text ?? "?") 指向不存在的账户 \(row["account"]?.text ?? "?")"
+            ))
+        }
+
+        // 4) 转账形状：有效转账事件必须恰好两条效应
+        for row in try db.rows("""
+            SELECT e.id AS id, COUNT(f.id) AS n FROM economic_events e
+            LEFT JOIN economic_effects f ON f.event_id = e.id
+            WHERE e.voided = 0 AND e.event_type = 'transfer'
+            GROUP BY e.id HAVING COUNT(f.id) != 2
+            """) {
+            issues.append(.init(
+                kind: .transferShapeInvalid,
+                detail: "转账事件 \(row["id"]?.text ?? "?") 效应数 = \(row["n"]?.int ?? 0)"
+            ))
+        }
+
+        // 5) 作废状态不一致
+        for row in try db.rows("""
+            SELECT t.id AS id FROM transactions t
+            WHERE t.financial_status = 'active'
+              AND EXISTS (SELECT 1 FROM economic_events e WHERE e.transaction_id = t.id AND e.voided = 1)
+              AND NOT EXISTS (SELECT 1 FROM economic_events e2 WHERE e2.transaction_id = t.id AND e2.voided = 0)
+            """) {
+            issues.append(.init(
+                kind: .voidStateMismatch,
+                detail: "交易 \(row["id"]?.text ?? "?") 仍是有效状态，但事件全被作废"
+            ))
+        }
+        for row in try db.rows("""
+            SELECT t.id AS id FROM transactions t
+            WHERE t.financial_status != 'active'
+              AND EXISTS (SELECT 1 FROM economic_events e WHERE e.transaction_id = t.id AND e.voided = 0)
+            """) {
+            issues.append(.init(
+                kind: .voidStateMismatch,
+                detail: "交易 \(row["id"]?.text ?? "?") 已冲销/删除，但仍有有效事件参与重放"
+            ))
+        }
+
+        // 6) 关系链悬空
+        for row in try db.rows("""
+            SELECT r.id AS id FROM transaction_relations r
+            WHERE NOT EXISTS (SELECT 1 FROM transactions t WHERE t.id = r.from_transaction_id)
+               OR NOT EXISTS (SELECT 1 FROM transactions t2 WHERE t2.id = r.to_transaction_id)
+            """) {
+            issues.append(.init(
+                kind: .danglingRelation,
+                detail: "关系链 \(row["id"]?.text ?? "?") 指向不存在的交易"
+            ))
+        }
+
+        return LedgerIntegrityReport(
+            ledgerVersion: max(0, version), ledgerGeneration: generation,
+            checkedAt: now, issues: issues
+        )
+    }
+}
