@@ -3045,12 +3045,25 @@ final class AppModel: RecordOrchestrationHost {
     /// 资产负债表（净值 / 流动性 / 负债 / 健康度）。Ledger 重放派生，纯只读。
     @MainActor
     func balanceSheet() -> BalanceSheet? {
-        guard let state = try? FinancialStateEngine.replay(
-            accounts: accounts, events: cachedEvents, ledgerVersion: ledgerVersion
-        ) else { return nil }
+        // **与首页/决策/情景同源**（C-09 剩余项）：优先用财务快照里的余额，
+        // 不再在 App 层做第 4 次独立重放。只有快照不可信（版本/世代不符）时才回退重放，
+        // 且回退路径仍带"缺余额即不完整"的标记（B-23）。
+        let trustSnapshot = financialSnapshot.flatMap {
+            ($0.ledgerVersion == ledgerVersion && $0.ledgerGeneration == ledgerGeneration) ? $0 : nil
+        }
         var balances: [AccountID: SignedAmount] = [:]
-        for account in accounts {
-            if let balance = state.balance(of: account.id) { balances[account.id] = balance }
+        if let trustSnapshot {
+            for (accountID, minor) in trustSnapshot.balances {
+                let currency = accounts.first(where: { $0.id == accountID })?.currency ?? .cny
+                balances[accountID] = SignedAmount(minorUnits: minor, currency: currency)
+            }
+        } else {
+            guard let state = try? FinancialStateEngine.replay(
+                accounts: accounts, events: cachedEvents, ledgerVersion: ledgerVersion
+            ) else { return nil }
+            for account in accounts {
+                if let balance = state.balance(of: account.id) { balances[account.id] = balance }
+            }
         }
         return BalanceSheetEngine.sheet(
             accounts: accounts, balances: balances,
