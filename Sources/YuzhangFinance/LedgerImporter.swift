@@ -237,15 +237,17 @@ public enum CSVImporter {
                     categoryID = category.id
                 }
                 let amount = Money(unchecked: row.amountMinor, currency: row.currency)
-                let effectAmount = try await RecordPipeline.resolveEffectAmount(
+                let effect = try await RecordPipeline.resolveEffect(
                     amount: amount, accountCurrency: account.currency, fx: fx
                 )
+                let effectAmount = effect.amount
                 let outcome = try await ledger.recordIfNew(LedgerRecordCommand(
                     id: row.id,
                     idempotencyKey: row.idempotencyKey,
                     type: row.type,
                     amount: amount,
                     effectAmount: effectAmount,
+                    fxRate: effect.rate,
                     accountID: account.id,
                     destinationAccountID: destinationID,
                     occurredAt: row.occurredAt,

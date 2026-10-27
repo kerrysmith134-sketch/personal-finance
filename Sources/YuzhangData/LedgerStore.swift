@@ -259,7 +259,14 @@ public actor LedgerStore {
             // 10. LedgerVersion 原子递增（必须恰好推进 1 行，否则抛错回滚）
             let version = try advanceLedgerVersionLocked()
             // 11. Audit
-            try insertAudit(.init(actorType: .user, actorID: command.principal.rawValue, actionType: .recordTransaction, targetType: "transaction", targetID: command.id.rawValue.uuidString, result: "ok", createdAt: now))
+            // 跨币种交易把**当时用的汇率**写进审计链：
+            // 原币金额与账户币种金额分开存之后，没有汇率就无法回溯换算是怎么来的，
+            // 而汇率是那一瞬间的事实（事后再查会变）。
+            let auditResult: String = {
+                guard let effect = command.effectAmount, let rate = command.fxRate else { return "ok" }
+                return "ok fx=\(rate) \(command.amount.currency.rawValue)→\(effect.currency.rawValue) effect=\(effect.minorUnits)"
+            }()
+            try insertAudit(.init(actorType: .user, actorID: command.principal.rawValue, actionType: .recordTransaction, targetType: "transaction", targetID: command.id.rawValue.uuidString, result: auditResult, createdAt: now))
             // 11.5 **提交前不变量**：交易/事件/效应/版本必须成套存在
             try assertRecordInvariants(transaction, event: event, version: version)
             // 12. COMMIT

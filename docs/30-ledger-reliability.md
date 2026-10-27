@@ -408,6 +408,35 @@ App 里 `SafeToSpendInputBuilder.build` / `DecisionEngine.evaluate` / `ScenarioE
 的每个调用点都必须在附近显式传 `snapshot:` / `availableCashMinor:`——
 **默认参数意味着漏传不会报错**，而口径分叉正是这样慢慢复发的。
 
+## 最终复核（第一步）：P0-5 遗留的汇率快照（2026-10-27）
+
+对照审计 P0-5 的原文要求（"整数 minor units / 溢出检查 / 禁止跨币种相加 / **汇率快照保留** /
+缺失汇率不得当成 1"）逐项核对，发现前面几轮只做了一半：
+
+| 要求 | 状态 |
+| --- | --- |
+| 整数最小单位、禁止 Double | ✅ 早已满足（`Money` 只用 `Int64`） |
+| 加减溢出检查 | ✅ `MoneyCalculator.add/subtract/multiply` 全部 `reportingOverflow` |
+| 禁止跨币种相加 | ✅ `MoneyError.currencyMismatch` |
+| 缺失汇率 ≠ 1 | ✅ `resolveEffectAmount` 拿不到汇率抛 `fxRateUnavailable`（不猜） |
+| **汇率快照保留** | ❌ **此前完全没存**：原币金额与账户币种金额分开存，但用的是什么汇率无人知道 |
+
+**修复**：`LedgerRecordCommand.fxRate`（Domain）+ `RecordPipeline.resolveEffect`（折算并返回所用汇率）
++ `recordDetailed` 把汇率写进**审计链**（`audit_events.result`）：
+
+```text
+ok fx=7.15 USD→CNY effect=7150
+```
+
+同币种交易不带任何汇率噪声。导入路径同样带上汇率。
+
+> 遗留（已记录，不影响当前正确性）：汇率目前落在审计链而非 `transactions` 的第一等列。
+> 好处是零 schema 变更、零备份兼容风险；代价是查询要解析审计文本。
+> 若后续要做"汇率回溯报表"，应走一次迁移把 `fx_rate` 变成列（届时需处理旧备份解码）。
+
+测试：`Tests/YuzhangDataTests/FXSnapshotAuditTests.swift`（3 条）：
+跨币种记录后审计链含汇率/方向/折算金额；同币种无汇率噪声；`resolveEffect` 返回所用汇率。
+
 ## 下一步（阶段 B/C/D 的入口）
 
 按收敛方案与三份核实报告的交叉结论，优先级如下（**每条都要有失败注入或等价证明**）：

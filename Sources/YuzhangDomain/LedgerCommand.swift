@@ -81,6 +81,12 @@ public struct LedgerRecordCommand: Sendable {
     public let amount: Money
     /// 效应侧金额（账户币种）。缺省 = amount；跨境交易由 FX 快照折算，保证余额可重放。
     public var effectAmount: Money?
+    /// 写入时使用的汇率（1 单位原币 = ? 账户币种）。
+    ///
+    /// 为什么必须随账留存：跨币种交易的原币金额与账户币种金额一旦分开存，
+    /// **没有汇率就无法回溯"当时的换算是怎么来的"**，也无法在导出/审计时复核。
+    /// 汇率是那一瞬间的事实，事后再查会变——所以它是快照，不是查询结果。
+    public let fxRate: Decimal?
     public let accountID: AccountID
     public let destinationAccountID: AccountID?
     public let occurredAt: Date
@@ -102,6 +108,7 @@ public struct LedgerRecordCommand: Sendable {
         type: TransactionType,
         amount: Money,
         effectAmount: Money? = nil,
+        fxRate: Decimal? = nil,
         accountID: AccountID,
         destinationAccountID: AccountID? = nil,
         occurredAt: Date,
@@ -119,6 +126,7 @@ public struct LedgerRecordCommand: Sendable {
         self.type = type
         self.amount = amount
         self.effectAmount = effectAmount
+        self.fxRate = fxRate
         self.accountID = accountID
         self.destinationAccountID = destinationAccountID
         self.occurredAt = occurredAt
