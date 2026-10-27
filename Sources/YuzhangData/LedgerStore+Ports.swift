@@ -2883,3 +2883,12 @@ extension LedgerStore {
         )
     }
 }
+
+
+// MARK: - 完整性查询能力（供 Finance 层做"基于余额计算"前的门控）
+
+extension LedgerStore: LedgerIntegrityReporting {
+    public func integritySummary() async -> LedgerIntegritySummary {
+        await integrityReport().summary
+    }
+}

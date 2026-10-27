@@ -75,3 +75,84 @@ final class DraftSideEffectTests: XCTestCase {
         XCTAssertEqual(transaction.categoryID, category.id)
     }
 }
+
+/// B-03 剩余：转账的占位对方账户也延迟到确认时创建。
+final class PendingDestinationAccountTests: XCTestCase {
+    private var store: LedgerStore!
+    private var pipeline: RecordPipeline!
+    private let ref = Date(timeIntervalSince1970: 1_760_000_000)
+
+    override func setUp() async throws {
+        store = try LedgerStore(inMemory: true)
+        try await store.seedDefaultCategories()
+        _ = try await store.createAccount(
+            name: "现金", type: .cash, currency: .cny, initialBalanceMinor: 1_000_000, isDefault: true
+        )
+        pipeline = RecordPipeline(
+            ledger: store, merchants: store, categories: store,
+            clock: FixedClock(ref), timeZone: TimeZone(identifier: "Asia/Shanghai")!
+        )
+    }
+
+    func testDraftingTransferDoesNotCreatePlaceholderAccount() async throws {
+        let before = try await store.fetchAccounts().count
+        let draft = try await pipeline.draft(from: "转给妈妈 500")
+        let after = try await store.fetchAccounts().count
+        XCTAssertEqual(after, before, "草稿阶段不该创建占位账户")
+        XCTAssertEqual(draft.pendingDestinationAccountName, "外部·妈妈")
+    }
+
+    func testConfirmCreatesPlaceholderAndPersistsDestination() async throws {
+        let draft = try await pipeline.draft(from: "转给妈妈 500")
+        let transaction = try await pipeline.confirm(draft, rawInput: "转给妈妈 500", source: .text)
+        let accounts = try await store.fetchAccounts()
+        let placeholder = try XCTUnwrap(accounts.first { $0.name == "外部·妈妈" })
+        XCTAssertEqual(transaction.destinationAccountID, placeholder.id, "确认后才建对方账户并写进交易")
+    }
+
+    /// 丢弃草稿 → 账户表零残留。
+    func testDiscardedTransferDraftLeavesNoAccount() async throws {
+        let before = try await store.fetchAccounts().count
+        _ = try await pipeline.draft(from: "转给小王 200")
+        _ = try await pipeline.draft(from: "转给小李 300")
+        let after = try await store.fetchAccounts().count
+        XCTAssertEqual(after, before)
+    }
+}
+
+/// B-09 / C-41：账本有被隔离的坏数据时，余额校准必须拒绝（残差会把错账写进账本）。
+final class CalibrationIntegrityGateTests: XCTestCase {
+    func testCalibrationRefusesWhenLedgerIsIncomplete() async throws {
+        let store = try LedgerStore(inMemory: true)
+        try await store.seedDefaultCategories()
+        let account = try await store.createAccount(
+            name: "现金", type: .cash, currency: .cny, initialBalanceMinor: 100_000, isDefault: true
+        )
+        let pipeline = RecordPipeline(
+            ledger: store, merchants: store, categories: store,
+            calibrationOperations: store,
+            ledgerIntegrity: store,
+            clock: FixedClock(Date()), timeZone: TimeZone(identifier: "Asia/Shanghai")!
+        )
+        // 记一笔，然后把事件类型改坏 → 读取时被隔离，账本变为 degraded
+        let tx = try await store.record(LedgerRecordCommand(
+            idempotencyKey: IdempotencyKey("integrity-1"), type: .expense,
+            amount: Money(unchecked: 3_500, currency: .cny), accountID: account.id,
+            occurredAt: Date(), source: .manual
+        ))
+        try await store.executeForTesting(
+            "UPDATE economic_events SET event_type = 'mystery' WHERE transaction_id = ?",
+            [.text(tx.id.rawValue.uuidString)]
+        )
+        _ = try await store.fetchEvents()   // 触发隔离计数
+
+        do {
+            _ = try await pipeline.calibrateBalance(accountID: account.id, expectedMinor: 50_000)
+            XCTFail("账本不完整时对账必须拒绝")
+        } catch let error as RecordPipelineError {
+            guard case .ledgerIncomplete = error else {
+                return XCTFail("期望 ledgerIncomplete，实际 \(error)")
+            }
+        }
+    }
+}

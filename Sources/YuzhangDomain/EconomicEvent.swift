@@ -161,6 +161,10 @@ public struct TransactionDraft: Hashable, Codable, Sendable {
     public var pendingMerchantName: String?
     /// **待创建**的分类名（见上）。
     public var pendingCategoryName: String?
+    /// **待创建**的转账对方账户名（B-03 剩余）：草稿阶段不建占位账户，
+    /// 只记名字与类型；确认时才真正创建（丢弃草稿 → 账户表零残留）。
+    /// 确认卡仍可显示这个名字（UI 从 `pendingDestinationAccountName` 读）。
+    public var pendingDestinationAccountName: String?
 
     /// 草稿上先带好的归属（重复计划生成时从计划继承；用户也可在确认卡上改）。
     ///
@@ -181,7 +185,8 @@ public struct TransactionDraft: Hashable, Codable, Sendable {
         matchedLearnedKeyword: String? = nil,
         beneficiaryTagID: BeneficiaryTagID? = nil,
         pendingMerchantName: String? = nil,
-        pendingCategoryName: String? = nil
+        pendingCategoryName: String? = nil,
+        pendingDestinationAccountName: String? = nil
     ) {
         self.extraction = extraction
         self.resolvedAmount = resolvedAmount
@@ -196,5 +201,6 @@ public struct TransactionDraft: Hashable, Codable, Sendable {
         self.beneficiaryTagID = beneficiaryTagID
         self.pendingMerchantName = pendingMerchantName
         self.pendingCategoryName = pendingCategoryName
+        self.pendingDestinationAccountName = pendingDestinationAccountName
     }
 }

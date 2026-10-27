@@ -713,6 +713,18 @@ App 启动时跑一次：有问题写日志并保留 `integrityIssueSummary`（�
 
 **对账更新**：[recheck-final.md](reviews/recheck-final.md) → 已修 **96** / 部分 5 / 设计取舍 0 / 误报 1 / 遗留 0。
 
+## 阶段 H：草稿零副作用、对账拒绝残缺账本（B-03 / B-09 / C-41，2026-10-27）
+
+| 编号 | 问题 | 修法 |
+| --- | --- | --- |
+| **B-03（剩余）** | 转账的占位对方账户仍在草稿阶段创建 | `TransactionDraft.pendingDestinationAccountName`：草稿只挂名字（并提示"确认后会创建「外部·X」账户"），`confirm()` 时再 `ensureAccount` 并把 ID 写进命令/幂等键；"自己转自己"的兜底也随之移到确认阶段 |
+| **B-09 / C-41** | 坏事件被隔离后，`replay` 仍基于残缺事件集算余额；余额校准会据此写出错的 adjustment | 新增 `LedgerIntegrityReporting` 能力；`RecordPipeline.calibrateBalance` 先查完整性，**不干净就抛 `ledgerIncomplete`**（附 `RecordErrorMessage`/`RecordErrorCopy` 文案："账本里还有没修好的数据，先别对账"） |
+
+**测试**：`PendingDestinationAccountTests`（3 条：起草不建占位账户、确认时创建并写入交易、丢弃草稿零残留）、
+`CalibrationIntegrityGateTests`（1 条：人为把事件类型改坏 → 校准抛 `ledgerIncomplete`）。
+
+**对账更新**：[recheck-final.md](reviews/recheck-final.md) → 已修 **99** / 部分 2 / 误报 1 / 遗留 0。
+
 ## 下一步（阶段 B/C/D 的入口）
 
 按收敛方案与三份核实报告的交叉结论，优先级如下（**每条都要有失败注入或等价证明**）：

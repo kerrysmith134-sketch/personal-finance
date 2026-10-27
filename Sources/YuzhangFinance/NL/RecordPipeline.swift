@@ -18,6 +18,8 @@ public enum RecordPipelineError: Error, Equatable, Sendable {
     /// 单独一档而不是复用别的错误：对用户来说"稍等一下再记"与
     /// "这句话没听出金额"是**完全不同**的行动指引。
     case notReady
+    /// 账本有被隔离的坏数据（重放不完整）。校准会基于错误余额算差额，必须拒绝。
+    case ledgerIncomplete(reason: String)
 }
 
 /// FX 供给协议（Phase 3 接公开汇率源 + 本地缓存；INV-17：写入时快照汇率，保证可重放）。
@@ -54,6 +56,8 @@ public final class RecordPipeline: Sendable {
     /// 校准留痕（B-30）。可选能力：不接时校准仍能工作，但"目标余额/前值/差额"不会被记住——
     /// 生产装配必须传（App / Siri 都传 `store`）。
     public let calibrationOperations: (any CalibrationOperationDirectory)?
+    /// 账本完整性来源（可选能力）。不接时按"干净"处理——生产装配必须传 `store`。
+    public let ledgerIntegrity: (any LedgerIntegrityReporting)?
     public let clock: YuzhangClock
     public let timeZone: TimeZone
     public let parserConfig: NLParserConfig
@@ -68,6 +72,7 @@ public final class RecordPipeline: Sendable {
         beneficiaries: any BeneficiaryDirectory = NoBeneficiaryDirectory(),
         learning: any LearningObserver = NoLearningObserver(),
         calibrationOperations: (any CalibrationOperationDirectory)? = nil,
+        ledgerIntegrity: (any LedgerIntegrityReporting)? = nil,
         clock: YuzhangClock = SystemClock(),
         timeZone: TimeZone = .current,
         parserConfig: NLParserConfig = .standard,
@@ -80,6 +85,7 @@ public final class RecordPipeline: Sendable {
         self.beneficiaries = beneficiaries
         self.learning = learning
         self.calibrationOperations = calibrationOperations
+        self.ledgerIntegrity = ledgerIntegrity
         self.clock = clock
         self.timeZone = timeZone
         self.parserConfig = parserConfig
@@ -133,6 +139,16 @@ public final class RecordPipeline: Sendable {
         // **重放必须给全部账户**：此前只传 `[account]`，只要用户有第二个账户（或有转账），
         // 其它账户的效应就会让 `replay` 抛 `unknownAccount` —— 校准对多账户用户完全不可用，
         // 而单账户测试正好漏掉了这个场景。
+        // **账本不完整时不对账**（B-09/C-41）：重放会静默跳过被隔离的坏事件，
+        // 基于这种"残缺余额"算出的差额会把错账写进账本。宁可拒绝并让用户先修数据。
+        if let reporting = ledgerIntegrity {
+            let summary = await reporting.integritySummary()
+            if !summary.isClean {
+                throw RecordPipelineError.ledgerIncomplete(
+                    reason: summary.degradationDescription ?? "账本存在被隔离的数据"
+                )
+            }
+        }
         let accounts = try await ledger.fetchAccounts()
         // 先记下"我是基于哪个版本读的"：重放后、写入前若有人记账，版本会变，
         // 记账时的前置条件会拒绝这笔校准（B-08/B-26：并发校准不再各自基于旧余额各写一笔）。
@@ -308,13 +324,9 @@ public final class RecordPipeline: Sendable {
             if let existing {
                 draft.resolvedDestinationAccountID = existing.id
             } else {
-                // 「取现」的对方是现金账户，其余（信用卡/花呗）按信用卡建；
-                // 建出来的账户名要直白，用户一眼能认出来是自己没建过的
-                let created = try await ledger.ensureAccount(
-                    name: spec.accountName, type: spec.accountType,
-                    currency: resolvedAccount?.currency ?? parserConfig.defaultCurrency
-                )
-                draft.resolvedDestinationAccountID = created.id
+                // **草稿阶段不建账户**（B-03 剩余）：只挂名字，确认时再建。
+                draft.pendingDestinationAccountName = spec.accountName
+                draft.notes.append("确认后会创建「\(spec.accountName)」账户")
             }
         }
 
@@ -336,11 +348,9 @@ public final class RecordPipeline: Sendable {
             if let matched = accounts.first(where: { MerchantNormalizer.normalize($0.name).contains(normalized) }) {
                 draft.resolvedDestinationAccountID = matched.id
             } else {
-                let placeholder = try await ledger.ensureAccount(
-                    name: "外部·\(hint)", type: .eWallet,
-                    currency: resolvedAccount?.currency ?? parserConfig.defaultCurrency
-                )
-                draft.resolvedDestinationAccountID = placeholder.id
+                // **草稿阶段不建占位账户**（B-03 剩余）
+                draft.pendingDestinationAccountName = "外部·\(hint)"
+                draft.notes.append("确认后会创建「外部·\(hint)」账户")
             }
         }
         if let account = resolvedAccount, extraction.amount?.currency == parserConfig.defaultCurrency,
@@ -453,6 +463,24 @@ public final class RecordPipeline: Sendable {
         )
         let effectAmount = effect.amount
 
+        // **确认时才创建草稿期挂起的对方账户**（B-03 剩余）。
+        // 用 `.eWallet` 作为占位类型；与草稿期创建时的语义一致。
+        var resolvedDestinationAccountID = draft.resolvedDestinationAccountID
+        if resolvedDestinationAccountID == nil, let name = draft.pendingDestinationAccountName {
+            let created = try await ledger.ensureAccount(
+                name: name, type: .eWallet, currency: account.currency
+            )
+            resolvedDestinationAccountID = created.id
+        }
+        // "自己转给自己"的兜底也必须在这里做（草稿期拿不到新建账户的 ID）
+        var effectiveAccountID = accountID
+        if draft.type == .transfer, let destinationID = resolvedDestinationAccountID,
+           destinationID == accountID {
+            if let alternative = accounts.first(where: { $0.id != destinationID && $0.type != account.type }) {
+                effectiveAccountID = alternative.id
+            }
+        }
+
         // **确认时才创建草稿期挂起的商户/分类**（B-03）。
         var resolvedMerchantID = draft.resolvedMerchantID
         if resolvedMerchantID == nil, let name = draft.pendingMerchantName {
@@ -468,7 +496,7 @@ public final class RecordPipeline: Sendable {
         let contentKey = Self.idempotencyKey(
             rawInput: rawInput, reference: clock.now(),
             type: draft.type, amount: amount,
-            accountID: accountID, destinationAccountID: draft.resolvedDestinationAccountID,
+            accountID: effectiveAccountID, destinationAccountID: resolvedDestinationAccountID,
             occurredAt: occurredAt,
             merchantID: resolvedMerchantID, categoryID: resolvedCategoryID,
             note: draft.extraction.note
@@ -479,8 +507,8 @@ public final class RecordPipeline: Sendable {
             amount: amount,
             effectAmount: effectAmount,
             fxRate: effect.rate,
-            accountID: accountID,
-            destinationAccountID: draft.resolvedDestinationAccountID,
+            accountID: effectiveAccountID,
+            destinationAccountID: resolvedDestinationAccountID,
             occurredAt: occurredAt,
             merchantID: resolvedMerchantID,
             categoryID: resolvedCategoryID,

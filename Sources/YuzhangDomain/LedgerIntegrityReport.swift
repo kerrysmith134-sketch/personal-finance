@@ -76,3 +76,8 @@ public extension LedgerIntegrityReport.Issue.Kind {
          .transferShapeInvalid, .voidStateMismatch, .danglingRelation, .metadataInvalid]
     }
 }
+
+/// 账本完整性查询能力（校准等"基于余额做计算"的入口需要它）。
+public protocol LedgerIntegrityReporting: Sendable {
+    func integritySummary() async -> LedgerIntegritySummary
+}

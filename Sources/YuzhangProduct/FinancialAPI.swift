@@ -245,6 +245,8 @@ public enum RecordErrorCopy {
                 return "暂时拿不到 \(from.rawValue) → \(to.rawValue) 的汇率（离线时会这样）。连上网再记一次，或先按本币记。"
             case .notReady:
                 return "还在启动中，稍等一下再记这一笔（不要重复输入）。"
+            case .ledgerIncomplete(let reason):
+                return "账本里还有没修好的数据（\(reason)），先别对账——修好后再试，数字才准。"
             }
         }
         // 账本层的错误也是**类型化**的：直接按 case 翻，别靠字符串匹配

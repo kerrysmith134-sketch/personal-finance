@@ -1247,6 +1247,8 @@ final class AppModel: RecordOrchestrationHost {
                 learning: store,
                 // 校准留痕（B-30）：目标余额/前值/差额必须可查
                 calibrationOperations: store,
+                // 对账前要看账本完整性（B-09/C-41）：残缺余额算出的差额会把错账写进账本
+                ledgerIntegrity: store,
                 clock: clock, timeZone: timeZone, fx: fx,
                 // 把用户在「自主授权」里的选择真正接到执行路径上；
                 // 不注入的话闸门会退回冻结档位，那个设置就还是假的。
