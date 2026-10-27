@@ -244,8 +244,18 @@ public enum ClaimVerifier {
                 )
             }
         case .numeric, .comparative:
-            if !strongEnough {
-                return ClaimVerification(claim: claim, supported: false, downgraded: true, finalStatement: claim.statement)
+            // **数值/比较主张必须有可复算的派生证据**（C-14）：修前只要有一条
+            // authority ≥ observed 的证据就放行——而"观察信号"也算 observed，
+            // 于是"AI 看到这句话里有个数"足以支撑一个金额主张。
+            // 现在要求：至少一条证据是 calculation / derivedFact，且 authority 达标。
+            let hasVerifiableDerivation = claim.evidence.contains {
+                ($0.type == .calculation || $0.truthType == .derivedFact) && $0.authority >= .observed
+            }
+            if !strongEnough || !hasVerifiableDerivation {
+                return ClaimVerification(
+                    claim: claim, supported: false, downgraded: true,
+                    finalStatement: "\(claim.statement)（这个数字缺少可复算的依据，暂不作断言）"
+                )
             }
         case .predictive:
             // 预测本就来自模型，不要求账本级权威；但必须带模型版本才能重放（INV-17）。

@@ -698,6 +698,21 @@ App 启动时跑一次：有问题写日志并保留 `integrityIssueSummary`（�
 
 **测试**：`DraftSideEffectTests`（4 条：起草不建商户、丢弃草稿零残留、确认时建且写进交易、pending 名称在确认时落地）。
 
+## 阶段 G：节奏模型统一与证据强度（B-16 / C-14 / C-18 / C-22，2026-10-27）
+
+| 编号 | 问题 | 修法 |
+| --- | --- | --- |
+| **B-16** | 首页与购买决策各有一套"日常支出节奏"：决策用近 30 天均值，首页用"本月至今/已过天数"（月初极不稳定） | 新增 `SpendingPace`（**唯一实现**，固定 30 天窗口）：`dailyExpense` / `restOfMonthRisk`（首页）/ `nextNDaysRoutine`（决策）；删掉决策里的私有实现 |
+| **C-22** | 日均值掩盖集中付款 | `SpendingPace.dailyExpenseVolatility`（与均值同窗口）接入决策置信度；集中付款会在"预测稳定度"维度体现 |
+| **C-14** | 数值主张只要有一条 `authority ≥ observed` 就放行——"观察信号"足以支撑金额断言 | 数值/比较主张必须含**可复算派生证据**（`calculation` 或 `derivedFact` 且 authority 达标），否则降级并改写措辞 |
+| **C-18** | 未设最低现金缓冲（nil）被当成 0 | 决策 caveats 明确说明"你还没有设置最低现金缓冲，这次判断没有包含缓冲保护" |
+
+**测试**：`SpendingPaceUnificationTests`（4 条：首页风险=统一日均×剩余天数、决策节奏=统一日均×30、
+无支出不假精确、退款冲减节奏）、`DecisionCaveatAndVolatilityTests`（2 条）、
+`NumericClaimEvidenceTests`（2 条：观察信号不足以支撑金额、计算证据可支撑）。
+
+**对账更新**：[recheck-final.md](reviews/recheck-final.md) → 已修 **96** / 部分 5 / 设计取舍 0 / 误报 1 / 遗留 0。
+
 ## 下一步（阶段 B/C/D 的入口）
 
 按收敛方案与三份核实报告的交叉结论，优先级如下（**每条都要有失败注入或等价证明**）：

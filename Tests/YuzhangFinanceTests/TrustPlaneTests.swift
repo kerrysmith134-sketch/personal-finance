@@ -147,3 +147,36 @@ final class TrustPlaneTests: XCTestCase {
         XCTAssertTrue(grounded.claims.allSatisfy(\.supported))
     }
 }
+
+/// C-14：数值主张必须有**可复算的派生证据**，"观察信号"不足以支撑金额断言。
+final class NumericClaimEvidenceTests: XCTestCase {
+    private func evidence(_ type: EvidenceType, _ truth: TruthType,
+                          _ authority: TruthAuthority) -> Evidence {
+        Evidence(
+            type: type, truthType: truth, authority: authority,
+            sourceID: "src", snapshotID: "snap", observedAt: Date(),
+            ledgerVersion: 7, modelVersion: nil, label: "test"
+        )
+    }
+
+    func testObservationAloneCannotSupportNumericClaim() {
+        let claim = Claim(
+            statement: "本月花了 4,300",
+            kind: .numeric,
+            evidence: [evidence(.userStatement, .observedSignal, .observed)]
+        )
+        let verified = ClaimVerifier.verify(claim)
+        XCTAssertFalse(verified.supported, "只有观察信号不能支撑金额主张")
+        XCTAssertTrue(verified.downgraded)
+        XCTAssertTrue(verified.finalStatement.contains("缺少可复算的依据"))
+    }
+
+    func testCalculationEvidenceSupportsNumericClaim() {
+        let claim = Claim(
+            statement: "本月花了 4,300",
+            kind: .numeric,
+            evidence: [evidence(.calculation, .derivedFact, .verifiedDerived)]
+        )
+        XCTAssertTrue(ClaimVerifier.verify(claim).supported)
+    }
+}

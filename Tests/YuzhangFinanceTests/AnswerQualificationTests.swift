@@ -61,27 +61,42 @@ final class AnswerQualificationTests: XCTestCase {
     }
 }
 
-/// B-14：装配器与首页的"本月"区间必须一致（右端点包含此刻）。
+/// B-14：首页的日常支出节奏与决策共用 `SpendingPace`（最近 30 天固定窗口）。
+/// 修前这里用"本月至今/已过天数"，月初会把一天的消费外推成整月。
 final class MonthIntervalConsistencyTests: XCTestCase {
-    func testTransactionRecordedAtReferenceIsCountedInMonthFlow() {
+    func testTransactionJustBeforeReferenceCountsInPace() {
         let now = Date(timeIntervalSince1970: 1_760_000_000)
         let account = Account(name: "现金", type: .cash, currency: .cny, initialBalanceMinor: 100_000)
-        let atNow = Transaction(
+        // 1 小时前的消费：在 30 天窗口内，必须计入节奏
+        let recent = Transaction(
             accountID: account.id, type: .expense,
             amount: Money(unchecked: 5_000, currency: .cny),
-            occurredAt: now, source: .manual
+            occurredAt: now.addingTimeInterval(-3_600), source: .manual
         )
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "Asia/Shanghai")!
         let snapshot = try? FinancialSnapshotBuilder.build(
             accounts: [account], events: [], ledgerVersion: 1, now: now
         )
         let input = SafeToSpendInputBuilder.build(
-            transactions: [atNow], accounts: [account], categories: [],
+            transactions: [recent], accounts: [account], categories: [],
             recurring: [], incomeModel: nil, goals: [],
-            bufferMinor: nil, reference: now, currency: .cny, snapshot: snapshot
+            bufferMinor: nil, reference: now, currency: .cny, calendar: cal, snapshot: snapshot
         )
-        // 这笔账正好发生在 reference 时刻：区间含右端点才应算进"本月"
-        XCTAssertNotNil(input.riskAdjustmentMinor,
-                        "装配器的本月区间必须包含此刻（与首页同一实现）")
+        XCTAssertNotNil(input.riskAdjustmentMinor, "窗口内的支出必须计入日常节奏")
+
+        // 40 天前的消费：超出窗口，不计入
+        let old = Transaction(
+            accountID: account.id, type: .expense,
+            amount: Money(unchecked: 9_000, currency: .cny),
+            occurredAt: now.addingTimeInterval(-40 * 86_400), source: .manual
+        )
+        let noRisk = SafeToSpendInputBuilder.build(
+            transactions: [old], accounts: [account], categories: [],
+            recurring: [], incomeModel: nil, goals: [],
+            bufferMinor: nil, reference: now, currency: .cny, calendar: cal, snapshot: snapshot
+        )
+        XCTAssertNil(noRisk.riskAdjustmentMinor, "窗口外的不该影响当前节奏")
     }
 }
 

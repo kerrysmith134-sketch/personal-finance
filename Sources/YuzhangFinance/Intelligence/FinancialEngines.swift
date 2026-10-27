@@ -702,10 +702,9 @@ public enum SafeToSpendInputBuilder {
         calendar: Calendar = .current,
         snapshot: FinancialSnapshot? = nil
     ) -> SafeToSpendInput {
-        // **区间走唯一实现**（B-14）：此前后端各写一套，这里少了 +1 秒，
-        // 于是"本月"在装配器与首页之间差一笔"此刻记的账"。
-        let period = currentMonthToDateInterval(reference: reference, calendar: calendar)
-        let flow = CashflowEngine.cashflow(transactions: transactions, period: period, currency: currency)
+        // B-14 在本轮被"节奏统一"彻底消除：首页的日常支出不再走"本月区间"，
+        // 而是与购买决策共用 `SpendingPace`（最近 30 天固定窗口）。
+        // 于是"装配器少 +1 秒导致漏掉此刻这笔"的分叉不再存在。
 
         // **可用现金只有一个来源：账本重放快照**。
         // 修前这里是 `现金类账户期初余额之和 + 本月净流`——跨月后系统性偏
@@ -755,12 +754,12 @@ public enum SafeToSpendInputBuilder {
             GoalEngine.progress(goal: $0, transactions: transactions, reference: reference).requiredMonthlyMinor
         }.reduce(Int64(0), +)
 
-        // 风险调整：本月剩余天的日常消费（按日均节奏）
-        let daysLeft = max(1, (calendar.range(of: .day, in: .month, for: reference)?.count ?? 30)
-            - calendar.component(.day, from: reference) + 1)
-        let observedDays = max(1.0, period.duration / 86_400)
-        let pace = Double(flow.expenseMinor) / observedDays
-        let risk: Int64? = flow.expenseMinor > 0 ? Int64((pace * Double(daysLeft)).rounded()) : nil
+        // 风险调整：本月剩余天的日常消费。**节奏来源统一**（B-16）：
+        // 用 `SpendingPace`（最近 30 天固定窗口），不再用"本月至今/已过天数"——
+        // 后者在月初会把一天的消费外推成整月。
+        let risk: Int64? = SpendingPace.restOfMonthRisk(
+            transactions: transactions, reference: reference, currency: currency, calendar: calendar
+        )
 
         return SafeToSpendInput(
             availableCashMinor: availableCash,

@@ -183,27 +183,17 @@ public enum DecisionEngine {
             obligations += series.medianAmountMinor
             if days + Double(series.intervalDays) <= 30 { obligations += series.medianAmountMinor }
         }
-        let dailyPace = dailyExpensePace(transactions: transactions, reference: reference, currency: currency)
-        // 日支出 σ（置信度「预测稳定度」维度用）：近 30 天逐日支出的标准差
-        let dailySigma: Double = {
-            let window = DateInterval(start: reference.addingTimeInterval(-30 * 86_400), end: reference)
-            var daily: [Double] = []
-            for offset in 0..<30 {
-                let dayStart = window.start.addingTimeInterval(Double(offset) * 86_400)
-                let dayInterval = DateInterval(start: dayStart, duration: 86_400)
-                let total = transactions.reduce(Double(0)) { sum, t in
-                    guard t.type == .expense, t.countsTowardTotals,
-                          t.amount.currency == currency, containsHalfOpen(t.occurredAt, dayInterval) else { return sum }
-                    return sum + Double(t.amount.minorUnits)
-                }
-                daily.append(total)
-            }
-            let count = Double(daily.count)
-            guard count > 0 else { return 0 }
-            let mean = daily.reduce(0, +) / count
-            return sqrt(daily.reduce(0) { $0 + pow($1 - mean, 2) } / count)
-        }()
-        let routinePace = Int64((dailyPace * 30).rounded())
+        // **节奏与波动都来自统一的 `SpendingPace`**（B-16/C-22）：
+        // 修前"日均"与"σ"各写一套窗口，且首页与决策的均值来源也不同。
+        let dailyPace = SpendingPace.dailyExpense(
+            transactions: transactions, reference: reference, currency: currency
+        )
+        let dailySigma = SpendingPace.dailyExpenseVolatility(
+            transactions: transactions, reference: reference, currency: currency
+        )
+        let routinePace = SpendingPace.nextNDaysRoutine(
+            transactions: transactions, reference: reference, currency: currency, days: 30
+        )
         let buyable = availableCash - buffer - obligations - routinePace - amount.minorUnits
 
         let calculations = [
@@ -252,6 +242,11 @@ public enum DecisionEngine {
         var headline: String
         var whatWouldChange: [String] = []
         var caveats: [String] = ["这是基于你本地账本的计算，不构成消费建议；决定权在你。"]
+        // **未设现金底线 ≠ 底线为 0**（C-18）：nil 表示用户没配置这条约束，
+        // 结论里必须说清"本次没有做缓冲保护"，而不是假装他设了 0。
+        if constitutionBufferMinor == nil {
+            caveats.append("你还没有设置最低现金缓冲，这次判断没有包含缓冲保护；在「我的」里设一个会更准。")
+        }
         if let disclosure = conclusionVerdict.disclosure { caveats.append(disclosure) }
 
         // 硬约束必须控制最终结论（C-07）：此前 buyable >= 0 就直接判"买得起"，
@@ -350,17 +345,6 @@ public enum DecisionEngine {
         var c = Calendar(identifier: .gregorian)
         c.timeZone = timeZone
         return c
-    }
-
-    static func dailyExpensePace(transactions: [Transaction], reference: Date, currency: CurrencyCode) -> Double {
-        let interval = DateInterval(start: reference.addingTimeInterval(-30 * 86_400), end: reference)
-        let total = transactions.reduce(Int64(0)) { sum, t in
-            guard t.countsTowardTotals,
-                  t.amount.currency == currency, t.type == .expense,
-                  containsHalfOpen(t.occurredAt, interval) else { return sum }
-            return sum + t.amount.minorUnits
-        }
-        return Double(total) / 30.0
     }
 
     /// Minimum Cash Path：假设未来 30 天按日均日常消费匀速流出，返回最低点（Scenario 隔离的只读推演）。
