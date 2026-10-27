@@ -188,6 +188,54 @@ Data 的 `IntegrityReport.summary` 负责转换。
   unknown 拒绝给数 / degraded 永不给 exact / complete + 六项齐全给 exact /
   构建器漏传快照 → unknown / 传快照后上月结转计入（修前会得到 100000）
 
+## 阶段 C（第二步）：财务结论发布门（P0-4，2026-10-27 完成）
+
+审计指出的缺口不是"某个公式错了"，而是**同一个不完整账本在不同入口得到互相矛盾的
+"确定性"结论**：Safe-to-Spend 照算、决策引擎照样说"买得起"、Ask 照样回答。
+
+### 新增契约
+
+```text
+FinancialConclusionGate（Sources/YuzhangFinance/FinancialConclusionGate.swift）
+verdict(for: FinancialSnapshot.Completeness)
+  complete → verified     可以给确定结论
+  degraded → provisional  只能给暂定结论（必须标注）
+  unknown  → blocked      禁止发布确定性结论
+
+Verdict.allowsAssertiveNumbers / allowsAnyConclusion / disclosure
+```
+
+### 接线
+
+| 入口 | 行为 |
+| --- | --- |
+| Safe-to-Spend | `compute` 改由门控决定：blocked → `insufficientData`；provisional → 最多 `.approximate`；verified 才可能 `.exact` |
+| DecisionEngine | 新增 `availableCashMinor` + `dataCompleteness`：blocked 时只输出"为什么给不了"（仅 No-Action 选项，无 feasible）；provisional 时 headline 标「暂定」、`现在买` 不再是 `.feasible`、caveats 带解释 |
+| ScenarioEngine | 新增 `availableCashMinor`：What-if 的起点现金也来自快照，不再用"期初 + 本月净流" |
+| App（Ask 路由） | 决策与情景都传快照值；**版本不一致的快照视为不可信**（门控拦成 blocked） |
+
+### 一并收掉 A-02 的其余两个引擎
+
+`DecisionEngine` 与 `ScenarioEngine` 的可用现金此前都是"现金类账户期初余额 + 本月净流"
+（与 Safe-to-Spend 同一个病）。现在三者都优先消费快照现金，旧口径仅作为调用方没传时的兼容回退。
+
+### 关于 C-07（硬门必须控制 verdict）
+
+已把 `hardGate.blocked` 纳入"现在买"的分支：即使 `buyable >= 0`，硬门失败也不会标 `.feasible`。
+但**验证报告指出的可达性同样成立**：按当前公式，`buyable >= 0` 时硬门几乎不可能失败
+（`buyable` 已经扣掉义务与节奏），可达窗口只有 ≤15 minor units 的取整差。
+所以这条是**防御性修正 + 语义正确化**，没有为它编造一个不可达的测试。
+
+### 测试
+
+`Tests/YuzhangFinanceTests/ConclusionGateTests.swift`（7 条）：
+门控映射 / 只有 verified 允许确定数字 / 硬门阻断任意等级 /
+决策在 unknown 时只给解释且无 feasible / degraded 时标"暂定"且无 feasible /
+complete 时正常给 feasible / 情景消费快照现金（与旧口径结果不同）。
+
+> 未完成（下一轮）：Ask 的证据门控（C-12）与 Agent 侧结论发布；C-08 的
+> "确实没有固定支出" vs "义务未知" 的区分。
+
 ## 下一步（阶段 B/C/D 的入口）
 
 按收敛方案与三份核实报告的交叉结论，优先级如下（**每条都要有失败注入或等价证明**）：

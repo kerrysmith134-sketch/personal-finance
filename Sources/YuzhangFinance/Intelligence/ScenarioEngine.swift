@@ -39,7 +39,9 @@ public enum ScenarioEngine {
         goals: [GoalDefinition],
         bufferMinor: Int64,
         reference: Date,
-        currency: CurrencyCode
+        currency: CurrencyCode,
+        /// 可用现金（来自账本重放快照）。不传才回落到旧口径（期初 + 本月净流）。
+        availableCashMinor: Int64? = nil
     ) -> ScenarioResult? {
         let cashLike = accounts
             .filter { $0.type == .cash || $0.type == .bank || $0.type == .eWallet }
@@ -50,7 +52,7 @@ public enum ScenarioEngine {
             period: currentMonthToDateInterval(reference: reference, calendar: .current),
             currency: currency
         )
-        let available = cashLike + flow.netMinor
+        let available = availableCashMinor ?? (cashLike + flow.netMinor)
         let netDailyBase = netDailyPace(transactions: transactions, reference: reference, currency: currency)
 
         let horizon = Double(question.horizonDays)

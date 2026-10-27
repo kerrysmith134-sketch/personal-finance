@@ -216,18 +216,9 @@ public enum SafeToSpendEstimate: Hashable, Sendable {
     case insufficientData
 }
 
-/// 余额与历史的完整程度（来自 `FinancialSnapshot`）。
-///
-/// 为什么输入里必须有它：审计 C-08/C-02 指出的问题不是"算错了"，而是
+/// 为什么输入里必须有完整性：审计 C-08/C-02 指出的问题不是"算错了"，而是
 /// **"用不完整的数据算出了看起来确定的数字"**。
-///   · `.unknown`：没有可信快照（重放失败/版本对不上）→ 不允许给数字；
-///   · `.degraded`：有坏行被隔离 → 只能给"约"，不能给确定值。
-public enum SafeToSpendBalanceCompleteness: String, Sendable, Hashable {
-    case complete
-    case degraded
-    case unknown
-}
-
+/// 类型直接复用 `FinancialSnapshot.Completeness`，全项目只有一套完整性词汇。
 public struct SafeToSpendInput: Sendable {
     public var availableCashMinor: Int64?          // Available Cash（现金类账户余额，来自快照重放）
     public var reliableExpectedIncomeMinor: Int64? // Reliable Expected Income（未来 30 天）
@@ -237,7 +228,7 @@ public struct SafeToSpendInput: Sendable {
     public var riskAdjustmentMinor: Int64?
     /// 余额与历史的完整程度。默认 `.complete` 只为兼容既有的字段级测试；
     /// **生产路径必须由 `SafeToSpendInputBuilder` 按 `FinancialSnapshot` 填写**。
-    public var balanceCompleteness: SafeToSpendBalanceCompleteness = .complete
+    public var balanceCompleteness: FinancialSnapshot.Completeness = .complete
 
     public init(
         availableCashMinor: Int64? = nil,
@@ -246,7 +237,7 @@ public struct SafeToSpendInput: Sendable {
         requiredGoalContributionMinor: Int64? = nil,
         minimumCashBufferMinor: Int64? = nil,
         riskAdjustmentMinor: Int64? = nil,
-        balanceCompleteness: SafeToSpendBalanceCompleteness = .complete
+        balanceCompleteness: FinancialSnapshot.Completeness = .complete
     ) {
         self.availableCashMinor = availableCashMinor
         self.reliableExpectedIncomeMinor = reliableExpectedIncomeMinor
@@ -273,14 +264,9 @@ public enum SafeToSpendEngine {
         let cash = input.availableCashMinor // Available Cash 是必要条件
         guard let cash else { return .insufficientData }
 
-        // **完整性门（P0-3/C-08）**：没有可信快照就不给数字；
-        // 有坏行被隔离时最多给"约"，绝不给确定值。
-        switch input.balanceCompleteness {
-        case .unknown:
-            return .insufficientData
-        case .degraded, .complete:
-            break
-        }
+        // **发布门（P0-4）**：结论等级由统一门控决定，不在这里各自判断。
+        let verdict = FinancialConclusionGate.verdict(for: input.balanceCompleteness)
+        guard verdict.allowsAnyConclusion else { return .insufficientData }
 
         // 溢出安全：任何一步溢出都不能返回一个"看起来正常"的数（审计 P0-5）。
         var raw = cash
@@ -300,7 +286,8 @@ public enum SafeToSpendEngine {
             raw = next.partialValue
         }
 
-        if input.balanceCompleteness == .degraded { return .approximate(raw) }
+        // 暂定结论只能给"约"；确定性结论才允许 exact。
+        if !verdict.allowsAssertiveNumbers { return .approximate(raw) }
         if present.count == values.count { return .exact(raw) }
         // 缺 ≥1 项但现金已知 → 近似（缺省项按 0 处理并展示「约」）
         return .approximate(raw)
@@ -679,19 +666,8 @@ public enum SafeToSpendInputBuilder {
         // （上月结转被丢掉），校准 adjustment 也不进这个口径（越校准越偏）。
         // 没有快照时不自己算一套，而是把完整性标成 `.unknown`，
         // 由 `SafeToSpendEngine.compute` 拒绝给出数字。
-        let availableCash: Int64?
-        let completeness: SafeToSpendBalanceCompleteness
-        if let snapshot {
-            availableCash = snapshot.cashTotalMinor
-            switch snapshot.completeness {
-            case .complete: completeness = .complete
-            case .degraded: completeness = .degraded
-            case .unknown: completeness = .unknown
-            }
-        } else {
-            availableCash = nil
-            completeness = .unknown
-        }
+        let availableCash: Int64? = snapshot?.cashTotalMinor
+        let completeness: FinancialSnapshot.Completeness = snapshot?.completeness ?? .unknown
 
         // 可靠预期收入：30 天内到期且非"不规律"
         let expectedIncome: Int64? = {

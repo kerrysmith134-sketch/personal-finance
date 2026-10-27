@@ -3599,11 +3599,15 @@ final class AppModel: RecordOrchestrationHost {
         askInFlight = true
         defer { askInFlight = false }
 
+        // 快照口径：版本必须与当前账本一致，否则视为不可信（门控会拦成 blocked）。
+        let trustSnapshot = financialSnapshot.flatMap { $0.ledgerVersion == ledgerVersion ? $0 : nil }
         if DecisionEngine.isDecisionQuestion(question) {
             let answer = DecisionEngine.evaluate(
                 question: question, transactions: transactions, accounts: accounts,
                 recurring: recurring, constitutionBufferMinor: bufferMinorValue(),
-                reference: Date(), currency: .cny, timeZone: timeZone
+                reference: Date(), currency: .cny, timeZone: timeZone,
+                availableCashMinor: trustSnapshot?.cashTotalMinor,
+                dataCompleteness: trustSnapshot?.completeness ?? .unknown
             )
             lastAskResult = .decision(answer)
             askHistory.append(AskExchange(question: question, result: .decision(answer), grounded: nil, at: Date()))
@@ -3614,7 +3618,8 @@ final class AppModel: RecordOrchestrationHost {
             let result = ScenarioEngine.simulate(
                 question: questionModel, transactions: transactions, accounts: accounts,
                 goals: goalProgress.map(\.goal), bufferMinor: bufferMinorValue() ?? 0,
-                reference: Date(), currency: .cny
+                reference: Date(), currency: .cny,
+                availableCashMinor: trustSnapshot?.cashTotalMinor
             )
             if let result {
                 lastAskResult = .scenario(result, questionModel)

@@ -106,7 +106,13 @@ public enum DecisionEngine {
         constitutionBufferMinor: Int64?,
         reference: Date,
         currency: CurrencyCode,
-        timeZone: TimeZone
+        timeZone: TimeZone,
+        /// 可用现金（**来自 `FinancialSnapshot` 的账本重放结果**）。
+        /// 不传则回落到旧口径（期初 + 本月净流）——那会漏掉跨月结转与校准，
+        /// 仅用于兼容历史测试；生产调用必须传。
+        availableCashMinor: Int64? = nil,
+        /// 账本完整性：决定这条结论能否作为"确定结论"发布（P0-4 发布门）。
+        dataCompleteness: FinancialSnapshot.Completeness = .complete
     ) -> DecisionAnswer {
         // 意图与金额/物品解析（复用 NL 规则引擎，金额恒正）
         let parsed = ChineseRuleParser.parse(question)
@@ -122,13 +128,32 @@ public enum DecisionEngine {
         }
         let item = parsed.extraction.merchant ?? "该商品"
 
+        // **发布门（P0-4）**：数据不足以支撑"能不能买"时，不输出任何可行/不可行判断，
+        // 只解释为什么给不了——避免用不完整账本给出一个看起来确定的结论。
+        let conclusionVerdict = FinancialConclusionGate.verdict(for: dataCompleteness)
+        guard conclusionVerdict.allowsAnyConclusion else {
+            return DecisionAnswer(
+                question: question, item: item, amountMinor: amount.minorUnits,
+                headline: "账本数据不足或存在损坏，暂时不能判断「能不能买」。修好数据后再问我一次。",
+                options: [DecisionOption(
+                    label: "暂不决定", isNoAction: true, verdict: .neutral,
+                    minimumCashAfterMinor: nil,
+                    impact: conclusionVerdict.disclosure ?? "数据不完整"
+                )],
+                whatWouldChange: ["数据完整后再评估"], calculations: [],
+                caveats: [conclusionVerdict.disclosure ?? "数据不完整"],
+                sufficiency: .d0None
+            )
+        }
+
         // 数据充分性：首笔交易距今 <14 天 → 只能给 D2 以下的保守结论
         let expenseDates = transactions.filter { $0.type == .expense && $0.countsTowardTotals }.map(\.occurredAt).sorted()
         let observedDays = expenseDates.first.map { Int(reference.timeIntervalSince($0) / 86_400) } ?? 0
         let sufficiency: DecisionDataSufficiency = observedDays >= 90 ? .d4Strong : observedDays >= 60 ? .d3Usable : observedDays >= 14 ? .d2Limited : .d1Minimal
 
-        // 可用现金 = 现金类账户余额（含净现金流）——Available Cash
-        let cashLike = accounts
+        // 可用现金 = 快照重放结果。**旧口径（期初 + 本月净流）会漏掉跨月结转与校准**，
+        // 只在调用方没给快照时作为兼容回退（生产路径必须传）。
+        let legacyCashLike = accounts
             .filter { $0.type == .cash || $0.type == .bank || $0.type == .eWallet }
             .reduce(0) { $0 + $1.initialBalanceMinor }
         let monthStart = (calendar(for: timeZone).date(from: calendar(for: timeZone).dateComponents([.year, .month], from: reference)))!
@@ -137,7 +162,7 @@ public enum DecisionEngine {
             period: currentMonthToDateInterval(reference: reference, calendar: calendar(for: timeZone)),
             currency: currency
         )
-        let availableCash = cashLike + flow.netMinor
+        let availableCash = availableCashMinor ?? (legacyCashLike + flow.netMinor)
 
         // 硬约束：宪法缓冲（用户认定绝不可跌破）
         let buffer = constitutionBufferMinor ?? 0
@@ -215,11 +240,16 @@ public enum DecisionEngine {
         var headline: String
         var whatWouldChange: [String] = []
         var caveats: [String] = ["这是基于你本地账本的计算，不构成消费建议；决定权在你。"]
+        if let disclosure = conclusionVerdict.disclosure { caveats.append(disclosure) }
 
-        if buyable >= 0 {
+        // 硬约束必须控制最终结论（C-07）：此前 buyable >= 0 就直接判"买得起"，
+        // 即使 O0–O4 硬门已经失败——那等于"硬约束不可被收益抵消"的规则没生效。
+        let hardBlocked = hardGate.blocked
+        if buyable >= 0, !hardBlocked {
             options.append(DecisionOption(
                 label: "现在买 \(money(amount.minorUnits))",
-                isNoAction: false, verdict: .feasible,
+                isNoAction: false,
+                verdict: conclusionVerdict.allowsAssertiveNumbers ? .feasible : .neutral,
                 minimumCashAfterMinor: buyNowMin,
                 impact: "买后 30 天最低现金约 \(money(buyNowMin))，仍在缓冲线之上。",
                 minimumCashDate: buyNowPath.minimumDate, recoveryDate: buyNowPath.recoveryDate,
@@ -232,7 +262,8 @@ public enum DecisionEngine {
                 impact: "保持现金充裕；30 天后若仍想要，余量会更充足。",
                 minimumCashDate: noActionPath.minimumDate, recoveryDate: noActionPath.recoveryDate
             ))
-            headline = "买得起，但不一定划算。可用余量 \(money(buyable))。"
+            headline = (conclusionVerdict.allowsAssertiveNumbers ? "" : "（暂定）")
+                + "买得起，但不一定划算。可用余量 \(money(buyable))。"
             whatWouldChange = ["若价格降到 \(money(amount.minorUnits - min(amount.minorUnits, buyable / 2))) 以下，余量明显更从容"]
         } else {
             let shortfall = -buyable
@@ -253,7 +284,9 @@ public enum DecisionEngine {
                 impact: daysToAfford > 0 ? "按你一半的日常结余速度，约 \(max(7, daysToAfford)) 天后可达标。" : "需要先减少日常支出。",
                 minimumCashDate: noActionPath.minimumDate, recoveryDate: noActionPath.recoveryDate
             ))
-            headline = "现在不建议买：会击穿你的最低现金缓冲，缺口 \(money(shortfall))。"
+            headline = hardBlocked
+                ? "现在不建议买：\(hardGate.reason ?? "硬约束未满足")"
+                : "现在不建议买：会击穿你的最低现金缓冲，缺口 \(money(shortfall))。"
             whatWouldChange = [
                 "若现金缓冲要求从 \(money(buffer)) 降到 \(money(max(0, buffer - shortfall)))，结论会改变",
                 "若额外存入 \(money(shortfall))，结论会改变",
