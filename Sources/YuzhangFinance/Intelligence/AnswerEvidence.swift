@@ -21,6 +21,36 @@ public struct GroundedAnswer: Hashable, Sendable {
         self.coverage = coverage
     }
 
+    /// 未被证据支持的主张（C-12：这些主张**必须**影响最终发布文本，而不是只挂在数据里）。
+    public var unsupportedClaims: [ClaimVerification] { claims.filter { !$0.supported } }
+
+    /// 这条回答离开引擎前是否需要附加限定说明。
+    public var requiresQualification: Bool { coverage < 1.0 || !unsupportedClaims.isEmpty }
+
+    /// **实际发布给用户的陈述**：优先用每条主张的 `finalStatement`
+    /// （Trust Plane 已把"无法证实的主张"降级成"能确认的是…"的措辞）。
+    ///
+    /// 修前 `finalStatement` 全仓没有消费方——证据链算完就丢，
+    /// 于是"数值主张不被支持"照样原样展示（审计 C-12）。
+    public var publishedStatement: String {
+        let statements = claims.map(\.finalStatement)
+            .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        guard !statements.isEmpty else { return answer.headline }
+        // 去重但保序：同一句在多个主张里出现不要重复说
+        var seen = Set<String>()
+        return statements.filter { seen.insert($0).inserted }.joined(separator: " ")
+    }
+
+    /// 需要挂在回答旁的说明（nil = 无需说明）。
+    public var qualification: String? {
+        guard requiresQualification else { return nil }
+        let unsupported = unsupportedClaims.count
+        if unsupported > 0 {
+            return "有 \(unsupported) 项主张缺少账本证据支持，已降级为说明性表述。"
+        }
+        return "这条回答的证据覆盖不完整（\(Int((coverage * 100).rounded()))%），仅供参考。"
+    }
+
     /// 整条回答的可信度标注（取链上最低权威度）。
     public var authorityLabel: String {
         switch chain.weakestAuthority {

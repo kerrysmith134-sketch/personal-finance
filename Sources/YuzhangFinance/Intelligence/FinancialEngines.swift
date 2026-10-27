@@ -41,16 +41,24 @@ public func currentYearToDateInterval(reference: Date, calendar: Calendar) -> Da
 
 public struct CashflowSummary: Hashable, Sendable {
     public let incomeMinor: Int64
+    /// 支出净额（已扣退款，且不为负）。
     public let expenseMinor: Int64
     public let netMinor: Int64
     public let currency: CurrencyCode
+    /// 区间内退款总额（**不参与扣减**的原始事实，A-07/B-21）。
+    /// 有了它，"当月退得比花得多"这种情形才可被展示层还原。
+    public let refundMinor: Int64
 
-    public init(incomeMinor: Int64, expenseMinor: Int64, currency: CurrencyCode) {
+    public init(incomeMinor: Int64, expenseMinor: Int64, currency: CurrencyCode, refundMinor: Int64 = 0) {
         self.incomeMinor = incomeMinor
         self.expenseMinor = expenseMinor
         self.netMinor = incomeMinor - expenseMinor
         self.currency = currency
+        self.refundMinor = refundMinor
     }
+
+    /// 退款是否超过了当期的原始支出（此时净支出被截为 0，需要另行说明）。
+    public var refundExceedsRawExpense: Bool { refundMinor > expenseMinor }
 }
 
 public enum CashflowEngine {
@@ -62,17 +70,26 @@ public enum CashflowEngine {
     ) -> CashflowSummary {
         var income: Int64 = 0
         var expense: Int64 = 0
+        var refund: Int64 = 0
         for t in transactions where t.countsTowardTotals {
             guard containsHalfOpen(t.occurredAt, period), t.amount.currency == currency, t.type != .transfer else { continue }
             switch t.type {
             case .income: income += t.amount.minorUnits
             case .expense: expense += t.amount.minorUnits
-            case .refund: expense -= t.amount.minorUnits // 退款冲减支出
+            case .refund:
+                // **退款单独计数**（A-07/B-21）：此前只做 `expense -= refund` 再 `max(0, …)`，
+                // 于是"当月退得比花得多"时，净额信息被截断，展示层再也还原不出退了多少。
+                refund += t.amount.minorUnits
             case .transfer: break
             case .adjustment: break // 余额校准改余额，不改现金流（对账不是收支）
             }
         }
-        return CashflowSummary(incomeMinor: max(0, income), expenseMinor: max(0, expense), currency: currency)
+        // 支出净额 = 原始支出 − 退款（下限 0）；退款原始金额单独保留，供展示层还原。
+        let netExpense = max(0, expense - refund)
+        return CashflowSummary(
+            incomeMinor: max(0, income), expenseMinor: netExpense,
+            currency: currency, refundMinor: refund
+        )
     }
 }
 
@@ -677,8 +694,9 @@ public enum SafeToSpendInputBuilder {
         calendar: Calendar = .current,
         snapshot: FinancialSnapshot? = nil
     ) -> SafeToSpendInput {
-        let monthStart = calendar.date(from: calendar.dateComponents([.year, .month], from: reference)) ?? reference
-        let period = DateInterval(start: monthStart, duration: reference.timeIntervalSince(monthStart))
+        // **区间走唯一实现**（B-14）：此前后端各写一套，这里少了 +1 秒，
+        // 于是"本月"在装配器与首页之间差一笔"此刻记的账"。
+        let period = currentMonthToDateInterval(reference: reference, calendar: calendar)
         let flow = CashflowEngine.cashflow(transactions: transactions, period: period, currency: currency)
 
         // **可用现金只有一个来源：账本重放快照**。

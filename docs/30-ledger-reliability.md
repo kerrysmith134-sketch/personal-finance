@@ -550,6 +550,18 @@ App 宿主 `testEventsLoadFailureKeepsPreviousEventsAndFlagsIncomplete`（真实
 > 旧的 Agent 测试构造（`AgentKernelTests`、`AgentToolContractTests`）需要显式声明
 > `dataCompleteness: .complete` 才能推演——**这正是门控生效的证明**：默认值 `unknown` 不会静默放行。
 
+## 阶段 E（第六批）：Ask 证据门、月份区间、退款口径（2026-10-27）
+
+| 编号 | 问题 | 修法 |
+| --- | --- | --- |
+| **C-12** | `ClaimVerification.finalStatement` 全仓无消费方：证据链算完就丢，未被支持的主张照样原样展示 | `GroundedAnswer` 新增 `unsupportedClaims / requiresQualification / publishedStatement / qualification`；`publishedStatement` 用降级后的 `finalStatement` 拼发布文本；App 在回答下展示限定说明（如"有 1 项主张缺少账本证据支持，已降级为说明性表述"） |
+| **B-14** | `SafeToSpendInputBuilder` 的"本月"区间少了 +1 秒，与首页口径差一笔"此刻记的账" | 改用唯一实现 `currentMonthToDateInterval` |
+| **A-07 / B-21** | 退款只做 `expense -= refund` 再 `max(0,…)`：退款超额时净额信息被抹掉 | `CashflowSummary.refundMinor`（原始退款额）+ `refundExceedsRawExpense`；净支出 = `max(0, 原支出 − 退款)` |
+
+**测试**：`AnswerQualificationTests`（3 条：未支持主张必须降级措辞并给限定、全支持无需限定、无主张回退 headline）、
+`MonthIntervalConsistencyTests`（1 条：发生在 reference 时刻的账必须计入本月）、
+`RefundAccountingTests`（2 条：超额退款可还原、正常退款扣减且上报）。
+
 ## 下一步（阶段 B/C/D 的入口）
 
 按收敛方案与三份核实报告的交叉结论，优先级如下（**每条都要有失败注入或等价证明**）：

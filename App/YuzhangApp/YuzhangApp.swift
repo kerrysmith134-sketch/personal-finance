@@ -279,6 +279,8 @@ final class AppModel: RecordOrchestrationHost {
         var degradedReason: String?
         /// 这一轮还在等云端解释（UI 显示进度，避免"看起来没反应"）。
         var isPending = false
+        /// 证据链给出的限定说明（有主张未被支持时非 nil，必须展示——C-12）。
+        var qualification: String?
     }
     private(set) var askHistory: [AskExchange] = []
 
@@ -3768,6 +3770,8 @@ final class AppModel: RecordOrchestrationHost {
             lastGrounded = grounded
             lastAskResult = .analysis(answer)
             var exchange = AskExchange(question: question, result: .analysis(answer), grounded: grounded, at: Date())
+            // 证据链不完整/有主张未支持 → 必须让用户看见（C-12：证据链必须控制输出）
+            exchange.qualification = grounded.qualification
             askHistory.append(exchange)
             // 云端解释（最长 12s）期间把这一轮标成"正在算"——否则屏幕上没有任何进度迹象
             if cloudAIEnabled {
@@ -4616,6 +4620,14 @@ struct RootView: View {
                         .padding(.horizontal, 8).padding(.vertical, 3)
                         .background(authorityTint(grounded.chain.weakestAuthority).opacity(0.15), in: Capsule())
                         .foregroundStyle(authorityTint(grounded.chain.weakestAuthority))
+                }
+            }
+            // 证据链限定说明（有主张未被账本证据支持时）
+            if let qualification = exchange.qualification {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "checkmark.shield").font(YZTypography.meta).foregroundStyle(.orange)
+                    Text(qualification)
+                        .font(YZTypography.meta).foregroundStyle(.secondary)
                 }
             }
             // Agentic 没答上来时如实说明原因（不要含糊成"没学会"）
