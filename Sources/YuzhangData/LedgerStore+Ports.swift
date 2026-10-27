@@ -548,9 +548,31 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory, Benefic
     /// **失败绝不能影响记账**：观察是旁路。所以调用方一律 `try?`，
     /// 而这里只负责"尽力写进去"。丢一条观察最多是学得慢一点，不会让任何账目出错。
     public func recordLearningEvent(_ event: LearningEvent) async throws {
+        do {
+            try insertLearningEventRow(event)
+        } catch {
+            // **写失败不能丢信号**（审计 P1-3）：先尽力落进 outbox 待重试，
+            // 再把原错误抛给调用方（记账本身不受影响，但调用方应当知道学习没写进去）。
+            do {
+                try enqueueLearningOutbox(event, error: error)
+            } catch {
+                // 连 outbox 都写不进（磁盘满/库损坏）——这时只剩日志这一条线索。
+                YuzhangLog.warning("学习事件与 outbox 均写入失败：\(error)")
+            }
+            throw error
+        }
+    }
+
+    /// 实际写 `learning_events` 行（编码失败必须抛错，不能写成空 changes）。
+    private func insertLearningEventRow(_ event: LearningEvent) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
-        let changesJSON = String(data: (try? encoder.encode(event.changes)) ?? Data("[]".utf8), encoding: .utf8) ?? "[]"
+        // 修前这里是 `(try? encoder.encode(...)) ?? Data("[]")`：
+        // 编码失败会被写成"没有任何字段变化"的事件——看起来成功，实际什么都没学到。
+        let changesData = try encoder.encode(event.changes)
+        guard let changesJSON = String(data: changesData, encoding: .utf8) else {
+            throw DatabaseError.executionFailed(sql: "learning_events", message: "changes 编码不是 UTF-8")
+        }
         let (kind, value) = Self.subjectColumns(event.subject)
         try db.run(
             """
@@ -568,6 +590,65 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory, Benefic
                 .text(event.modality.rawValue),
             ]
         )
+    }
+
+    // MARK: - 学习 Outbox（P1-3：失败可重试，不丢信号）
+
+    /// 待重试的学习事件条数（0 = 没有积压）。
+    public func pendingLearningOutboxCount() async throws -> Int {
+        try db.scalarInt("SELECT COUNT(*) AS v FROM learning_outbox").map(Int.init) ?? 0
+    }
+
+    /// 把一条学习事件放进 outbox 待重试（同一 event id 只会有一行）。
+    func enqueueLearningOutbox(_ event: LearningEvent, error: Error? = nil) throws {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let payload = String(data: try encoder.encode(event), encoding: .utf8) ?? "{}"
+        try db.run(
+            """
+            INSERT OR REPLACE INTO learning_outbox (id, payload, created_at, attempts, last_error)
+            VALUES (?,?,?,?,?)
+            """,
+            [
+                .text(event.id.uuidString),
+                .text(payload),
+                .text(ISO8601.string(from: Date())),
+                .int(0),
+                error.map { .text(String(describing: $0)) } ?? .null,
+            ]
+        )
+    }
+
+    /// 重试 outbox：成功写入的学习事件被移除；失败则累加 attempts 并留痕，**保留待下次重试**。
+    /// - Returns: 本次成功写入的条数。
+    @discardableResult
+    public func drainLearningOutbox(limit: Int = 100) async throws -> Int {
+        let rows = try db.rows(
+            "SELECT id, payload FROM learning_outbox ORDER BY created_at LIMIT ?",
+            [.int(Int64(limit))]
+        )
+        guard !rows.isEmpty else { return 0 }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        var applied = 0
+        for row in rows {
+            guard let id = row["id"]?.text, let payload = row["payload"]?.text else { continue }
+            do {
+                guard let data = payload.data(using: .utf8) else {
+                    throw DatabaseError.executionFailed(sql: "learning_outbox", message: "payload 不是 UTF-8")
+                }
+                let event = try decoder.decode(LearningEvent.self, from: data)
+                try insertLearningEventRow(event)
+                try db.run("DELETE FROM learning_outbox WHERE id = ?", [.text(id)])
+                applied += 1
+            } catch {
+                try db.run(
+                    "UPDATE learning_outbox SET attempts = attempts + 1, last_error = ? WHERE id = ?",
+                    [.text(String(describing: error)), .text(id)]
+                )
+            }
+        }
+        return applied
     }
 
     private static func subjectColumns(_ subject: LearningEvent.Subject) -> (String, String?) {
@@ -2094,10 +2175,16 @@ extension LedgerStore {
             ))
         }
         guard !changes.isEmpty else { return }
-        try? await recordLearningEvent(LearningEvent(
-            occurredAt: Date(), subject: .transaction(replacement.id.rawValue),
-            changes: changes, provenance: .observation, modality: .manual
-        ))
+        // 学习写入失败**不阻断**记账（账本是事实、学习是派生），但必须留痕：
+        // recordLearningEvent 内部会把失败事件放进 outbox 待重试，这里再记一条日志。
+        do {
+            try await recordLearningEvent(LearningEvent(
+                occurredAt: Date(), subject: .transaction(replacement.id.rawValue),
+                changes: changes, provenance: .observation, modality: .manual
+            ))
+        } catch {
+            YuzhangLog.warning("编辑更正的学习事件写入失败（已进 outbox 待重试）：\(error)")
+        }
 
         // 学到的词：只有确实改了分类、且商户文本够长时才沉淀（与确认路径同源）。
         guard oldCategory != newCategory, let newCategory, merchantText.count >= 2 else { return }

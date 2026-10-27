@@ -327,6 +327,44 @@ enrichment = notRequested | applied | failed(String)
 - `Tests/YuzhangProductTests/ConfirmEnrichmentTests.swift`（3 条）：归属写入失败（标签已不存在）
   → 账照记但回报 `.failed`；成功 → `.applied` 且库里归属正确；未请求 → `.notRequested`。
 
+## 阶段 D（第三步）：导入可恢复与学习 Outbox（P1-2 / P1-3，2026-10-27 完成）
+
+### P1-2 导入批次恢复
+
+导入本来就是**逐行 + 确定性幂等键**（`row.id` 作交易 ID、`row.idempotencyKey` 作幂等键），
+所以"中断后重跑"在设计上应当收敛。此前**没有被证明过**——而这正是用户不敢点第二次的原因。
+
+新增 `Tests/YuzhangFinanceTests/ImportResumeTests.swift`（2 条）把性质钉住：
+- 只导入前 2 行（模拟进程被杀）→ 再导入完整 5 行文件 → `imported=3, duplicatesSkipped=2`，
+  账本恰好 5 笔，**账本版本恰好推进 5 次**（重复导入不推进）；
+- 坏行（金额 0）不阻断好行：`imported=2`、坏行进 `failed`，账本 2 笔。
+
+结论：P1-2 不需要新机制，需要的是**可验证的承诺**。现在这条承诺有测试背书。
+
+### P1-3 AI 学习 Outbox
+
+修前有两处**静默丢失**：
+1. `recordLearningEvent` 用 `(try? encoder.encode(...)) ?? []` —— 编码失败会被写成
+   "没有任何字段变化"的事件：看起来成功，实际什么都没学到；
+2. 事后纠正的学习写入用 `try?` 包住 —— 失败无痕迹。
+
+修后（迁移 **020** 新增 `learning_outbox` 表）：
+```text
+recordLearningEvent(event)
+  ├─ 成功 → 写入 learning_events
+  └─ 失败 → 事件落 learning_outbox（payload + attempts + last_error）→ 抛出原错误
+App 启动 → pendingLearningOutboxCount() > 0 时 drainLearningOutbox() 补写
+```
+
+- `drainLearningOutbox`：解码成功 → 写学习表 + 删除 outbox 行；解码/写失败 →
+  `attempts += 1`、`last_error` 留痕、**保留待下次重试**（解不开的事件不会被丢掉）；
+- 同一 event id 重复入队只留一行（`INSERT OR REPLACE`），drain 只应用一次；
+- 事后纠正的学习写入失败改为「记日志 + 交给 outbox」，不阻断记账（账本是事实、学习是派生）。
+
+新增 `Tests/YuzhangDataTests/LearningOutboxTests.swift`（4 条）：正常写入零积压 /
+入队后 drain 真的落库且积压清零 / 坏 payload 保留并累计 attempts+last_error /
+同事件重复入队只留一行且只应用一次。
+
 ## 下一步（阶段 B/C/D 的入口）
 
 按收敛方案与三份核实报告的交叉结论，优先级如下（**每条都要有失败注入或等价证明**）：

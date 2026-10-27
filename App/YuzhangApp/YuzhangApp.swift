@@ -1200,6 +1200,13 @@ final class AppModel: RecordOrchestrationHost {
             try await store.seedDefaultCategories()
             LaunchMetrics.mark("categories-seeded")
 
+            // 学习 Outbox 补写：把上次写失败的学习事件重试一次（审计 P1-3）。
+            // 放在启动后台做、失败不影响启动：学习是派生数据，不能拖累账本可用性。
+            if let pending = try? await store.pendingLearningOutboxCount(), pending > 0 {
+                let applied = (try? await store.drainLearningOutbox()) ?? 0
+                YuzhangLog.info("学习 outbox 补写：待 \(pending) 条，成功 \(applied) 条")
+            }
+
             // 冷启动只问主币种一个问题的第一版：若无账户，自动建默认账户（人民币现金）
             if try await store.fetchAccounts().isEmpty {
                 _ = try await store.createAccount(

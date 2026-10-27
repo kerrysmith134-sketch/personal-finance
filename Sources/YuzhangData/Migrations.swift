@@ -4,7 +4,7 @@ import Foundation
 // 001 基线对应 Migrations/001_initial.sql；两处必须同步维护（测试校验一致性）。
 
 enum Migrations {
-    static let latestVersion: Int64 = 19
+    static let latestVersion: Int64 = 20
 
     static let migration001 = """
     -- 语账 Ledger 基线（Truth 表族 + 版本表）
@@ -200,6 +200,14 @@ enum Migrations {
             try applyTableRebuild(db, migration019AdjustmentType, toVersion: 19)
         }
 
+        if current < 20 {
+            // 020：AI 学习事件的 **Outbox**。
+            // 学习写入失败时不能让"用户改了分类"这条信号凭空消失，
+            // 也不能让它拖垮记账本身（账本是事实，学习是派生）。
+            // 失败的事件先落 outbox，之后重试；重试用尽仍失败则**留痕**（attempts/last_error）。
+            try applyStep(db, migration020LearningOutbox, toVersion: 20)
+        }
+
         // **每次打开都对账与校验**（不只升级时）：
         //  · 表重建类迁移会连带丢掉旧索引，而已经升到最新版的库不会重跑迁移——
         //    只靠迁移修不回来（版本号早就是 19 了）。
@@ -219,6 +227,7 @@ enum Migrations {
         "CREATE INDEX IF NOT EXISTS idx_relations_from ON transaction_relations(from_transaction_id)",
         "CREATE INDEX IF NOT EXISTS idx_splits_transaction ON transaction_category_splits(transaction_id)",
         "CREATE INDEX IF NOT EXISTS idx_splits_category ON transaction_category_splits(category_id)",
+        "CREATE INDEX IF NOT EXISTS idx_learning_outbox_created ON learning_outbox(created_at)",
     ]
 
     static func reconcileIndexes(_ db: SQLiteDatabase) throws {
@@ -444,6 +453,22 @@ enum Migrations {
     -- **重建表会连带丢掉旧索引**：015 建的 beneficiary 索引必须在这里补回来，
     -- 否则新装/升级用户的 schema 与版本号不一致（版本 19，索引缺失）。
     CREATE INDEX idx_transactions_beneficiary ON transactions(beneficiary_tag_id);
+    """
+
+    /// 020：AI 学习事件的 Outbox（失败可重试，不丢信号）。
+    ///
+    /// 为什么需要 Outbox 而不是"写失败就算了"：学习数据的价值在于**长期积累**，
+    /// 单条静默丢失不会立刻报错，只会让"哪种输入方式容易出错"的结论慢慢变偏——
+    /// 而这种偏差没有任何报警会触发。落一行待重试记录，是唯一能让它可被发现的方式。
+    static let migration020LearningOutbox = """
+    CREATE TABLE IF NOT EXISTS learning_outbox (
+        id TEXT PRIMARY KEY,
+        payload TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        last_error TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_learning_outbox_created ON learning_outbox(created_at);
     """
 
     /// 010：用户**声明**的重复记账计划（订阅/房贷/房租这类）。
