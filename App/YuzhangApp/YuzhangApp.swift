@@ -1713,8 +1713,14 @@ final class AppModel: RecordOrchestrationHost {
         }
 
         // 分类预算（账本页进度 + 控制塔候选 + Ask 的 get_budgets 工具共用一份输出）
-        let budgetRecords = (try? await store.fetchCategoryBudgets()) ?? []
-        categoryBudgets = budgetRecords
+        // 读取失败**保留上一次成功值**：伪装成"没有预算"会让预算卡片整片消失（B-39）。
+        let budgetRecords: [CategoryBudget]
+        if let loaded = try? await store.fetchCategoryBudgets() {
+            budgetRecords = loaded
+            categoryBudgets = loaded
+        } else {
+            budgetRecords = categoryBudgets
+        }
         budgetSuggestionPlan = BudgetSuggestionEngine.plan(
             transactions: transactions, categories: categories, goals: goals,
             incomeModel: incomeModel, now: Date(), calendar: calendar, currency: .cny
@@ -1855,10 +1861,13 @@ final class AppModel: RecordOrchestrationHost {
         // **待报销**（用户原话："买的东西可报销，我也是要记下来的**不然会忘**"）。
         // 这是"提醒"性质而不只是"统计"性质：所以把它做成首页待关注队列的**一等条目**，
         // 而不是藏在某个报表里。金额与笔数都由账本现算（`ReimbursementEngine`），不额外存状态。
-        let outstandingReimbursements = (try? await store.fetchOutstandingReimbursements()) ?? []
-        reimbursementOutstandingMinor = outstandingReimbursements.reduce(0) { $0 + $1.amount.minorUnits }
-        reimbursementOutstandingCount = outstandingReimbursements.count
-        if let latest = outstandingReimbursements.first, reimbursementOutstandingCount > 0,
+        // 读失败保留上一次的待报销金额/笔数：把它变成 0 会让「不然会忘」这条提醒消失（B-39）。
+        let outstandingReimbursements = (try? await store.fetchOutstandingReimbursements()) ?? nil
+        if let outstandingReimbursements {
+            reimbursementOutstandingMinor = outstandingReimbursements.reduce(0) { $0 + $1.amount.minorUnits }
+            reimbursementOutstandingCount = outstandingReimbursements.count
+        }
+        if let latest = outstandingReimbursements?.first, reimbursementOutstandingCount > 0,
            shouldShowReimbursementCard {
             let total = YZMoney.format(minor: reimbursementOutstandingMinor)
             workQueue.insert(
@@ -2826,8 +2835,24 @@ final class AppModel: RecordOrchestrationHost {
     @MainActor
     func loadEventsIfNeeded() async {
         guard let store, !eventsLoaded else { return }
-        cachedEvents = (try? await store.fetchEvents()) ?? []
-        eventsLoaded = true
+        do {
+            cachedEvents = try await store.fetchEvents()
+            eventsLoaded = true
+            eventsLoadFailed = false
+        } catch {
+            // **读取失败不能变成"没有事件"**（B-39）：资产负债表/净值历史会静默归零。
+            // 保留上一次成功的事件表，并标记失败——界面据此提示"数字不完整"。
+            eventsLoadFailed = true
+            notice("账目明细读取失败，资产负债表暂用上次成功的数据（不是空的）。", isError: true)
+        }
+    }
+
+    /// 账目明细读取是否失败（失败时资产负债表/净值历史不是最新，也可能为空）。
+    private(set) var eventsLoadFailed = false
+
+    /// **仅供 @testable 测试**：强制下次 `loadEventsIfNeeded()` 重新读（模拟"重新进账本页"）。
+    func reloadEventsForTesting() {
+        eventsLoaded = false
     }
 
     /// 资产负债表就绪后计算（首页/我的页共用；事件表是重活，只在需要时加载）。

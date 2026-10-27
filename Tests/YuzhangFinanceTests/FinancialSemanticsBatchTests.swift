@@ -3,6 +3,7 @@ import Foundation
 import YuzhangDomain
 import YuzhangShared
 @testable import YuzhangFinance
+@testable import YuzhangData
 
 /// 第一批"财务口径正确性"修复的回归测试。
 ///
@@ -147,5 +148,70 @@ final class FinancialSemanticsBatchTests: XCTestCase {
         } catch {
             // 期望 fxRateUnavailable
         }
+    }
+}
+
+/// 第二批：报表完整性与导入账户（B-22 / B-23 / B-36）。
+final class ReportIntegrityAndImportTests: XCTestCase {
+    private func account(_ name: String, initial: Int64) -> Account {
+        Account(name: name, type: .bank, currency: .cny, initialBalanceMinor: initial)
+    }
+
+    /// B-23：拿不到重放余额时**必须标记不完整**，不能把期初余额当事实发布。
+    func testMissingBalanceMarksSheetIncomplete() {
+        let cash = account("现金", initial: 500_000)
+        // 只给一个账户的余额，另一个缺失
+        let sheet = BalanceSheetEngine.sheet(
+            accounts: [cash], balances: [:], monthlyAverageExpenseMinor: nil, bufferMinor: nil
+        )
+        XCTAssertTrue(sheet.hasMissingBalances)
+        XCTAssertFalse(sheet.isComplete)
+        XCTAssertTrue(sheet.health.reasons.contains { $0.contains("缺重放余额") },
+                      "不完整必须让用户看见，而不是藏在内部字段里")
+    }
+
+    /// B-22：累计溢出不能静默回绕，要饱和并标记。
+    func testOverflowingTotalsAreFlaggedNotWrapped() {
+        let a = account("A", initial: Int64.max)
+        let b = account("B", initial: Int64.max)
+        let sheet = BalanceSheetEngine.sheet(
+            accounts: [a, b],
+            balances: [
+                a.id: SignedAmount(minorUnits: Int64.max, currency: .cny),
+                b.id: SignedAmount(minorUnits: Int64.max, currency: .cny),
+            ],
+            monthlyAverageExpenseMinor: nil, bufferMinor: nil
+        )
+        XCTAssertTrue(sheet.arithmeticOverflowed, "溢出必须被标记")
+        XCTAssertEqual(sheet.totalAssetsMinor, Int64.max, "饱和到边界而不是回绕成负数")
+        XCTAssertFalse(sheet.isComplete)
+    }
+}
+
+/// B-36：同一份导入文件里重复出现的新账户名，只应创建一次。
+final class ImportAccountDedupTests: XCTestCase {
+    func testSameNewAccountNameIsCreatedOnceWithinOneImport() async throws {
+        let store = try LedgerStore(inMemory: true)
+        try await store.seedDefaultCategories()
+        _ = try await store.createAccount(
+            name: "现金", type: .cash, currency: .cny, initialBalanceMinor: 0, isDefault: true
+        )
+
+        // 账户列是**扩展列**（`account`），导出文件里有、必需列里没有
+        func csvLine(_ index: Int) -> String {
+            "00000000-0000-0000-0000-0000000001\(String(format: "%02d", index)),expense,1000,cny,2026-10-0\(index)T08:00:00Z,,,备注,manual,active,confirmed,支付宝账户"
+        }
+        let header = CSVImporter.header + ",account"
+        let csv = ([header] + (1...2).map(csvLine)).joined(separator: "\n")
+        let preview = CSVImporter.preview(csv)
+        XCTAssertEqual(preview.valid.count, 2)
+
+        let result = try await CSVImporter.confirm(
+            preview, ledger: store, merchants: store, categories: store
+        )
+        XCTAssertEqual(result.imported, 2)
+        XCTAssertEqual(result.accountsCreated, 1, "同一个新账户名只建一次")
+        let accounts = try await store.fetchAccounts()
+        XCTAssertEqual(accounts.filter { $0.name == "支付宝账户" }.count, 1)
     }
 }

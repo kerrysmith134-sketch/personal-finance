@@ -33,6 +33,13 @@ public struct BalanceSheet: Hashable, Sendable {
     /// 负债率 = 负债 / 资产（无资产时 nil）。
     public let debtRatioPercent: Double?
     public let health: FinancialHealth
+    /// 有账户拿不到重放余额（用了期初余额兜底）→ 这张报表**不完整**。
+    /// 审计 B-23：静默回退到期初余额等于把"不知道"当成事实发布。
+    public let hasMissingBalances: Bool
+    /// 金额累计发生溢出（数据异常）→ 报表数字不可当作准确值。
+    public let arithmeticOverflowed: Bool
+
+    public var isComplete: Bool { !hasMissingBalances && !arithmeticOverflowed }
 }
 
 /// 财务健康度（确定性分级 + 逐条理由，禁止单一黑箱分数）。
@@ -62,48 +69,70 @@ public enum BalanceSheetEngine {
         var totalAssets: Int64 = 0
         var totalLiabilities: Int64 = 0
         var liquid: Int64 = 0
+        var hasMissingBalances = false
+        var arithmeticOverflowed = false
+        // 溢出不再静默回绕（B-22）：饱和到边界并**标记**，让上层能说"数字不可信"。
+        func add(_ total: inout Int64, _ value: Int64) {
+            let (next, overflow) = total.addingReportingOverflow(value)
+            if overflow {
+                arithmeticOverflowed = true
+                total = value >= 0 ? Int64.max : Int64.min
+            } else {
+                total = next
+            }
+        }
 
         for account in accounts where account.status == .active {
             // 非主币种账户不并入同一净值口径（避免把日元当人民币相加）
             guard account.currency == .cny else { continue }
-            let balance = balances[account.id]?.minorUnits ?? account.initialBalanceMinor
+            let replayed = balances[account.id]?.minorUnits
+            if replayed == nil { hasMissingBalances = true }
+            // 保留期初兜底是为了界面不出现"账户消失"，但**必须标记不完整**。
+            let balance = replayed ?? account.initialBalanceMinor
             let line = BalanceSheet.Line(
                 accountID: account.id, name: account.name, type: account.type, balanceMinor: balance
             )
             if account.type == .creditCard {
                 if balance < 0 {
                     liabilities.append(line)
-                    totalLiabilities += -balance
+                    add(&totalLiabilities, -balance)
                 } else if balance > 0 {
                     // 卡内正余额 = 溢缴款，计入资产
                     assets.append(line)
-                    totalAssets += balance
+                    add(&totalAssets, balance)
                 }
             } else {
                 if balance >= 0 {
                     assets.append(line)
-                    totalAssets += balance
+                    add(&totalAssets, balance)
                 } else {
                     liabilities.append(line)
-                    totalLiabilities += -balance
+                    add(&totalLiabilities, -balance)
                 }
                 // 负余额已经计入负债（上面分支），这里再加一遍等于**同一笔钱扣两次**：
                 // 既算欠款、又把流动性资产拉低。流动性只累计为正的可用余额。
-                liquid += max(0, balance)
+                add(&liquid, max(0, balance))
             }
         }
 
-        let netWorth = totalAssets - totalLiabilities
+        let (netWorth, netOverflow) = totalAssets.subtractingReportingOverflow(totalLiabilities)
+        if netOverflow { arithmeticOverflowed = true }
         let liquidityDays: Int? = {
             guard let pace = monthlyAverageExpenseMinor, pace > 0 else { return nil }
             return Int(Double(liquid) / (Double(pace) / 30.0))
         }()
         let debtRatio: Double? = totalAssets > 0 ? Double(totalLiabilities) / Double(totalAssets) * 100 : nil
 
-        let health = assess(
-            netWorthMinor: netWorth, liquidMinor: liquid, liabilitiesMinor: totalLiabilities,
+        var health = assess(
+            netWorthMinor: netOverflow ? 0 : netWorth, liquidMinor: liquid,
+            liabilitiesMinor: totalLiabilities,
             liquidityDays: liquidityDays, debtRatioPercent: debtRatio, bufferMinor: bufferMinor
         )
+        // 把"报表不完整"变成用户看得见的一条理由，而不是藏在内部字段里（B-23/B-22）。
+        var reasons = health.reasons
+        if hasMissingBalances { reasons.append("部分账户缺重放余额（显示的是期初余额）") }
+        if arithmeticOverflowed { reasons.append("金额累计溢出（数据异常），数字不可当作准确值") }
+        health = FinancialHealth(level: arithmeticOverflowed ? .unknownLevel : health.level, reasons: reasons)
 
         return BalanceSheet(
             assets: assets.sorted { $0.balanceMinor > $1.balanceMinor },
@@ -114,7 +143,9 @@ public enum BalanceSheetEngine {
             liquidAssetsMinor: liquid,
             liquidityDays: liquidityDays,
             debtRatioPercent: debtRatio,
-            health: health
+            health: health,
+            hasMissingBalances: hasMissingBalances,
+            arithmeticOverflowed: arithmeticOverflowed
         )
     }
 

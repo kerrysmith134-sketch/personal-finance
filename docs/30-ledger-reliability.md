@@ -500,6 +500,19 @@ ok fx=7.15 USD→CNY effect=7150
 **取舍**：`explain()` 里 `safe(v) = v ?? 0` 保留（它是解释文案，不是事实计算）；
 收入缺失按 0 是**保守**方向，不构成高估——B-13 的"缺失即 0"只对**扣减项**有害，已由义务可见度 + 余额完整性门覆盖。
 
+## 阶段 E（第二批）：报表完整性与读取失败（2026-10-27）
+
+| 编号 | 问题 | 修法 |
+| --- | --- | --- |
+| **B-22** | 资产负债表/净值历史用 `+=` 累加，溢出会**静默回绕**成负数 | 饱和到边界 + `BalanceSheet.arithmeticOverflowed` 标记 + 健康度理由；净值历史饱和 + 日志 |
+| **B-23** | 缺重放余额时回退到期初余额并当作事实发布 | 保留兜底但 `hasMissingBalances` 标记，健康度理由里写明"显示的是期初余额" |
+| **B-39** | 旁路读取 `(try? …) ?? []` 失败即变"没有数据" | `cachedEvents` / 分类预算 / 待报销改为**失败保留上一次成功值**，事件表另加 `eventsLoadFailed` 标记 + 提示 |
+| **B-36** | 导入循环用循环前的账户快照查名 → 同文件同名新账户被重复创建 | 新建账户立刻并入本地列表（`accounts` 改 var 并 append） |
+
+**测试**：`ReportIntegrityAndImportTests`（2 条：缺余额标记/溢出饱和）、
+`ImportAccountDedupTests`（1 条：同文件同名账户只建一次）、
+App 宿主 `testEventsLoadFailureKeepsPreviousEventsAndFlagsIncomplete`（真实改名表注入读取失败）。
+
 ## 下一步（阶段 B/C/D 的入口）
 
 按收敛方案与三份核实报告的交叉结论，优先级如下（**每条都要有失败注入或等价证明**）：

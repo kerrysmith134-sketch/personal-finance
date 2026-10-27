@@ -197,7 +197,10 @@ public enum CSVImporter {
         var accountsCreated = 0
         var failed: [ImportError] = []
 
-        let accounts = try await ledger.fetchAccounts()
+        // **可变**：新建账户后要立刻并入本地列表（B-36）。
+        // 修前只在循环前读一次账户，后续行用旧快照查名 → 同一份文件里同名账户会被重复创建，
+        // 或者找到的是"已存在"的误判（列表里没有 → 再建一个）。
+        var accounts = try await ledger.fetchAccounts()
         guard let defaultAccount = accounts.first(where: { $0.isDefault }) ?? accounts.first else {
             throw LedgerError.accountNotFound(AccountID())
         }
@@ -210,7 +213,10 @@ public enum CSVImporter {
                 var account = defaultAccount
                 if let name = row.accountName, !name.isEmpty {
                     account = try await resolveAccount(named: name, currency: row.currency, in: accounts, ledger: ledger)
-                    if !accounts.contains(where: { $0.id == account.id }) { accountsCreated += 1 }
+                    if !accounts.contains(where: { $0.id == account.id }) {
+                        accounts.append(account)
+                        accountsCreated += 1
+                    }
                 }
                 var destinationID: AccountID?
                 if row.type == .transfer {
@@ -218,7 +224,10 @@ public enum CSVImporter {
                         failed.append(ImportError(line: row.sourceLine, reason: "转账行缺少 destination_account（不知道转给谁）")); continue
                     }
                     let destination = try await resolveAccount(named: name, currency: row.currency, in: accounts, ledger: ledger)
-                    if !accounts.contains(where: { $0.id == destination.id }) { accountsCreated += 1 }
+                    if !accounts.contains(where: { $0.id == destination.id }) {
+                        accounts.append(destination)
+                        accountsCreated += 1
+                    }
                     guard destination.id != account.id else {
                         failed.append(ImportError(line: row.sourceLine, reason: "转出与转入是同一个账户")); continue
                     }

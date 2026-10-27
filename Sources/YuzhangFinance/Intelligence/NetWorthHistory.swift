@@ -1,5 +1,6 @@
 import Foundation
 import YuzhangDomain
+import YuzhangShared
 
 // 净值历史（L2 状态量的时间维度）：从账本重放出「每周的净值」，
 // 让「净值是怎么一步步变化的」可见，而不是只有当前截面值。
@@ -48,12 +49,33 @@ public enum NetWorthHistoryEngine {
                         let delta = effect.direction == .increase
                             ? effect.amount.minorUnits
                             : -effect.amount.minorUnits
-                        balances[effect.accountID] = (balances[effect.accountID] ?? 0) + delta
+                        // 溢出不静默回绕（B-22）：饱和到边界并留日志。
+                        // 净值历史是展示数据，宁可显示"到顶了"也不要显示一个回绕后的负数。
+                        let (next, overflow) = (balances[effect.accountID] ?? 0).addingReportingOverflow(delta)
+                        if overflow {
+                            YuzhangLog.warning("净值历史累加溢出（账户 \(effect.accountID)），已饱和到边界")
+                            balances[effect.accountID] = delta >= 0 ? Int64.max : Int64.min
+                        } else {
+                            balances[effect.accountID] = next
+                        }
                     }
                 }
                 cursor += 1
             }
-            let netWorth = balances.values.reduce(Int64(0), +)
+            var netWorth: Int64 = 0
+            var netOverflowed = false
+            for value in balances.values {
+                let (next, overflow) = netWorth.addingReportingOverflow(value)
+                if overflow {
+                    netOverflowed = true
+                    netWorth = value >= 0 ? Int64.max : Int64.min
+                } else {
+                    netWorth = next
+                }
+            }
+            if netOverflowed {
+                YuzhangLog.warning("净值合计溢出（\(boundary)），已饱和到边界")
+            }
             points.append(NetWorthPoint(date: boundary, netWorthMinor: netWorth))
         }
         return points
