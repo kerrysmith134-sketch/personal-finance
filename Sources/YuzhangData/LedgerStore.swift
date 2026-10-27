@@ -33,6 +33,16 @@ public actor LedgerStore {
         public var total: Int {
             skippedAccounts + skippedTransactions + skippedEvents + skippedEffects
         }
+
+        /// 转成 Domain 层的完整性摘要：Finance/Product 不能依赖 Data，
+        /// 但都必须知道"这份数据有没有被隔离过坏行"（审计 P0-3 的传播契约）。
+        public var summary: LedgerIntegritySummary {
+            LedgerIntegritySummary(
+                skippedAccounts: skippedAccounts, skippedTransactions: skippedTransactions,
+                skippedEvents: skippedEvents, skippedEffects: skippedEffects,
+                unknownEventTypes: unknownEventTypes, eventsWithoutEffects: eventsWithoutEffects
+            )
+        }
         public init(
             skippedAccounts: Int = 0, skippedTransactions: Int = 0,
             skippedEvents: Int = 0, skippedEffects: Int = 0,

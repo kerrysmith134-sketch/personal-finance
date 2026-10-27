@@ -680,6 +680,13 @@ final class AppModel: RecordOrchestrationHost {
     private(set) var refreshState: RefreshState = .idle
     private(set) var lastSuccessfulRefreshAt: Date?
 
+    /// 最近一次成功构建的财务快照（余额的唯一来源）。
+    ///
+    /// 为什么必须有它：审计 P0-3 要求"每份财务状态都能追溯到一个确定的账本版本、
+    /// 并携带完整性"。此前各引擎各自用"期初余额 + 本月净流"重算现金类余额——
+    /// 跨月会漏掉上月结转、校准 adjustment 也不进这个口径（越校准越偏）。
+    private(set) var financialSnapshot: FinancialSnapshot?
+
     enum RefreshState: Equatable {
         case idle
         case ready
@@ -1628,6 +1635,22 @@ final class AppModel: RecordOrchestrationHost {
         ledgerVersion = version
         refreshState = .ready
         lastSuccessfulRefreshAt = Date()
+
+        // 构建财务快照（余额唯一来源 + 完整性传播）。
+        // 失败时**不保留旧快照**：旧版本的余额用在新版本的数据上比"没有数字"更危险
+        // （Safe-to-Spend 会因 completeness=.unknown 拒绝给数，而不是给出一个错的数）。
+        do {
+            let events = try await store.fetchEvents()
+            let integrity = await store.integrityReport().summary
+            financialSnapshot = try FinancialSnapshotBuilder.build(
+                accounts: loadedAccounts, events: events,
+                ledgerVersion: version, integrity: integrity
+            )
+        } catch {
+            financialSnapshot = nil
+            YuzhangLog.warning("财务快照构建失败：\(error)")
+        }
+
         await buildIntelligenceSnapshot()
         homeState = makeHomeState(version: version)
         // 小组件共享快照：**每次刷新后写一次**（此前这份写入从未被调用过，
@@ -1926,10 +1949,13 @@ final class AppModel: RecordOrchestrationHost {
         let flow = CashflowEngine.cashflow(transactions: transactions, period: period, currency: .cny)
 
         // Safe-to-Spend 输入装配走共享构建器（全项目唯一口径；首页/Siri/Agent 三处共用）
+        // 余额来自快照（版本必须与本次发布一致；不一致视为不可信，交给引擎拒绝给数）
+        let usableSnapshot = financialSnapshot.flatMap { $0.ledgerVersion == version ? $0 : nil }
         let input = SafeToSpendInputBuilder.build(
             transactions: transactions, accounts: accounts, categories: categories,
             recurring: recurring, incomeModel: incomeModel, goals: goalProgress.map(\.goal),
-            bufferMinor: bufferMinor, reference: Date(), currency: .cny, calendar: calendar
+            bufferMinor: bufferMinor, reference: Date(), currency: .cny, calendar: calendar,
+            snapshot: usableSnapshot
         )
         let estimate = SafeToSpendEngine.compute(input)
         let display: HomeState.EstimateDisplay

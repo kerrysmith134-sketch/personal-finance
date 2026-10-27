@@ -126,6 +126,68 @@ func advanceLedgerVersionLocked() throws -> Int64
   与删除 effects → `fetchEvents()` 不含该事件、**不出现 `.adjustment`**、计数分到对应类别；
   干净数据零隔离）
 
+## 阶段 C（第一步）：财务状态快照与完整性传播（P0-3，2026-10-27 完成）
+
+审计主张：**每份财务状态都必须能追溯到确定的账本版本，并携带"是否完整"**；
+上层不得把"重放时静默跳过了几条"藏起来，再当成确定事实发布。
+
+### 新增契约
+
+```text
+FinancialSnapshot（Sources/YuzhangFinance/FinancialSnapshot.swift）
+├── id / ledgerVersion / computedAt
+├── balances: [AccountID: Int64]        ← 唯一来源：FinancialStateEngine.replay
+├── cashTotalMinor                      ← 本位币、在用（非归档）现金类账户合计
+├── completeness: complete | degraded | unknown
+├── integrity: LedgerIntegritySummary   ← 从 Data 层 IntegrityReport 传播过来
+└── findings: [String]                  ← 给用户/日志的人话
+```
+
+`LedgerIntegritySummary` 放在 **Domain**（`Sources/YuzhangDomain/LedgerIntegritySummary.swift`）：
+Finance 与 Product 都需要知道"有没有隔离过坏行"，但都不能依赖 Data。
+Data 的 `IntegrityReport.summary` 负责转换。
+
+### 修掉了什么（A-02 的一半）
+
+`SafeToSpendInputBuilder` 此前的可用现金是：
+
+```text
+现金类账户「期初余额」之和 + 本月净现金流
+```
+
+**跨月必然偏**（上月结转被丢掉），**校准 adjustment 不进这个口径**（越校准越偏）。
+现在改为消费快照的 `cashTotalMinor`（逐事件重放，含全部历史与校准方向）。
+
+### 完整性门（P0-3 + C-08 的前半）
+
+`SafeToSpendEngine.compute` 新增三条规则：
+
+| 完整性 | 行为 |
+| --- | --- |
+| `.unknown`（没有可信快照 / 版本对不上 / 重放失败） | 返回 `.insufficientData`——**宁可不答，也不给错数** |
+| `.degraded`（有坏行被隔离） | 最多 `.approximate`，**永不 `.exact`** |
+| `.complete` | 沿用原口径（六项齐全才 `.exact`） |
+
+同时把求和改成 `multipliedReportingOverflow` + `addingReportingOverflow`，
+任何一步溢出都返回 `.insufficientData`，不再出现"看起来正常的溢出数字"（审计 P0-5 的一部分）。
+
+### 接线
+
+- `AppModel.refresh()`：读全核心数据后构建快照（`fetchEvents` + `integrityReport().summary`）；
+  构建失败 → `financialSnapshot = nil`（**不保留旧快照**：旧版本余额用在新数据上比没有数字更危险）；
+- `makeHomeState`：只有 `snapshot.ledgerVersion == 本次 version` 才交给构建器；
+- `QuickRecordIntent`（Siri）：同一口径构建快照，读不到事件/构建失败 → 引擎拒绝给数；
+- 归档账户不再计入"可用现金"（审计 C-03），但其余额仍保留在 `balances` 里供重放。
+
+### 测试
+
+- `Tests/YuzhangFinanceTests/FinancialSnapshotTests.swift`（4 条）：
+  跨月结转 + 校准方向正确（100k+50k−12k+300=138.3k）/ 完整性传播为 degraded /
+  多币种与归档账户不计入合计 / 合计溢出抛 `amountOverflow`
+- `Tests/YuzhangFinanceTests/SafeToSpendCompletenessTests.swift`（5 条）：
+  unknown 拒绝给数 / degraded 永不给 exact / complete + 六项齐全给 exact /
+  构建器漏传快照 → unknown / 传快照后上月结转计入（修前会得到 100000）
+
 ## 下一步（阶段 B/C/D 的入口）
 
 按收敛方案与三份核实报告的交叉结论，优先级如下（**每条都要有失败注入或等价证明**）：

@@ -303,10 +303,14 @@ extension IntelligenceTests {
         }
         let goal = GoalDefinition(name: "旅行", targetMinor: 1_000_000, currency: cny,
                                   deadline: nil, createdAt: Date().addingTimeInterval(-30 * 86_400))
+        // 可用现金来自账本重放快照（P0-3）：这里给一份只含期初余额的快照
+        let snapshot = try? FinancialSnapshotBuilder.build(
+            accounts: [cash], events: [], ledgerVersion: 0
+        )
         let input = SafeToSpendInputBuilder.build(
             transactions: txs, accounts: [cash], categories: [],
             recurring: [], incomeModel: nil, goals: [goal],
-            bufferMinor: 500_000, reference: Date(), currency: cny
+            bufferMinor: 500_000, reference: Date(), currency: cny, snapshot: snapshot
         )
         XCTAssertGreaterThan(input.availableCashMinor ?? 0, Int64(0), "可用现金（现金类账户 + 本月净流）")
         XCTAssertEqual(input.minimumCashBufferMinor ?? 0, Int64(500_000), "现金缓冲来自宪法")
@@ -324,10 +328,13 @@ extension IntelligenceTests {
             deadline: Date().addingTimeInterval(90 * 86_400),
             createdAt: Date().addingTimeInterval(-30 * 86_400)
         )
+        let snapshot = try? FinancialSnapshotBuilder.build(
+            accounts: [cash], events: [], ledgerVersion: 0
+        )
         let input = SafeToSpendInputBuilder.build(
             transactions: [], accounts: [cash], categories: [],
             recurring: [], incomeModel: nil, goals: [goal],
-            bufferMinor: nil, reference: Date(), currency: cny
+            bufferMinor: nil, reference: Date(), currency: cny, snapshot: snapshot
         )
         let monthly = try XCTUnwrap(input.requiredGoalContributionMinor)
         XCTAssertGreaterThan(monthly, 0, "有期限 → 月供为正")

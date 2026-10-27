@@ -111,10 +111,24 @@ final class AppServices: @unchecked Sendable {
         let incomeModel = IncomeModelEngine.model(transactions: transactions, currency: .cny, reference: Date())
         let buffer = (UserDefaults.standard.object(forKey: "yuzhang.cashBufferMinor") as? Int).map(Int64.init)
 
+        // 与 App 同一口径：余额来自账本重放快照，而不是"期初 + 本月净流"。
+        // 读不到事件/构建失败 → 快照为 nil → 引擎拒绝给数（宁可不答，也不给错数）。
+        let snapshotEvents = try? await store.fetchEvents()
+        let snapshotVersion = try? await store.currentLedgerVersion()
+        var snapshot: FinancialSnapshot?
+        if let snapshotEvents, let snapshotVersion {
+            let integrity = await store.integrityReport().summary
+            snapshot = try? FinancialSnapshotBuilder.build(
+                accounts: accounts, events: snapshotEvents,
+                ledgerVersion: snapshotVersion, integrity: integrity
+            )
+        }
+
         let input = SafeToSpendInputBuilder.build(
             transactions: transactions, accounts: accounts, categories: categories,
             recurring: recurring, incomeModel: incomeModel, goals: goals,
-            bufferMinor: buffer, reference: Date(), currency: .cny
+            bufferMinor: buffer, reference: Date(), currency: .cny,
+            snapshot: snapshot
         )
         switch SafeToSpendEngine.compute(input) {
         // 金额直接走 MoneyText（自带 ¥）——**调用点不要再补 ¥**。
