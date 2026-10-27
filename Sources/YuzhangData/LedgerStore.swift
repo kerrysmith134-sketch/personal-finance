@@ -30,6 +30,12 @@ public actor LedgerStore {
         public var unknownEventTypes = 0
         /// 因**没有任何经济效应**被隔离的事件数（事件存在却不动余额 = 静默错账）。
         public var eventsWithoutEffects = 0
+        /// 因**交易类型未知**被隔离的交易数。
+        /// 单独计数：schema 的 type 已无 CHECK（019 为 adjustment 去掉），
+        /// 静默当成 expense 会让支出虚高、方向全反（审计 C-47）。
+        public var unknownTransactionTypes = 0
+        /// 因**部分效应损坏**被整体隔离的事件数（审计 C-42）。
+        public var eventsWithPartialEffects = 0
         public var total: Int {
             skippedAccounts + skippedTransactions + skippedEvents + skippedEffects
         }
@@ -40,13 +46,16 @@ public actor LedgerStore {
             LedgerIntegritySummary(
                 skippedAccounts: skippedAccounts, skippedTransactions: skippedTransactions,
                 skippedEvents: skippedEvents, skippedEffects: skippedEffects,
-                unknownEventTypes: unknownEventTypes, eventsWithoutEffects: eventsWithoutEffects
+                unknownEventTypes: unknownEventTypes, eventsWithoutEffects: eventsWithoutEffects,
+                unknownTransactionTypes: unknownTransactionTypes,
+                eventsWithPartialEffects: eventsWithPartialEffects
             )
         }
         public init(
             skippedAccounts: Int = 0, skippedTransactions: Int = 0,
             skippedEvents: Int = 0, skippedEffects: Int = 0,
-            unknownEventTypes: Int = 0, eventsWithoutEffects: Int = 0
+            unknownEventTypes: Int = 0, eventsWithoutEffects: Int = 0,
+            unknownTransactionTypes: Int = 0, eventsWithPartialEffects: Int = 0
         ) {
             self.skippedAccounts = skippedAccounts
             self.skippedTransactions = skippedTransactions
@@ -54,6 +63,8 @@ public actor LedgerStore {
             self.skippedEffects = skippedEffects
             self.unknownEventTypes = unknownEventTypes
             self.eventsWithoutEffects = eventsWithoutEffects
+            self.unknownTransactionTypes = unknownTransactionTypes
+            self.eventsWithPartialEffects = eventsWithPartialEffects
         }
     }
 
@@ -70,6 +81,8 @@ public actor LedgerStore {
         integrity.skippedEffects += report.skippedEffects
         integrity.unknownEventTypes += report.unknownEventTypes
         integrity.eventsWithoutEffects += report.eventsWithoutEffects
+        integrity.unknownTransactionTypes += report.unknownTransactionTypes
+        integrity.eventsWithPartialEffects += report.eventsWithPartialEffects
         YuzhangLog.warning("数据完整性：隔离坏行 \(report.total) 条"
             + "（账户 \(report.skippedAccounts)/交易 \(report.skippedTransactions)"
             + "/事件 \(report.skippedEvents)/效应 \(report.skippedEffects)）")
@@ -287,18 +300,30 @@ public actor LedgerStore {
     public func fetchTransaction(_ id: TransactionID) async throws -> Transaction? {
         let rows = try db.rows("SELECT * FROM transactions WHERE id = ?", [.text(id.rawValue.uuidString)])
         guard let row = rows.first else { return nil }
-        guard let transaction = Self.transaction(from: row) else {
+        guard let parsed = Self.transaction(from: row) else {
             recordSkips(IntegrityReport(skippedTransactions: 1))
             return nil
         }
-        return transaction
+        if parsed.unknownType {
+            recordSkips(IntegrityReport(skippedTransactions: 1, unknownTransactionTypes: 1))
+            return nil
+        }
+        return parsed.value
     }
 
     public func fetchTransactions() async throws -> [Transaction] {
         let rows = try db.rows("SELECT * FROM transactions ORDER BY occurred_at")
-        let mapped = rows.compactMap(Self.transaction(from:))
+        var unknownTypes = 0
+        let mapped = rows.compactMap { row -> Transaction? in
+            guard let parsed = Self.transaction(from: row) else { return nil }
+            if parsed.unknownType { unknownTypes += 1; return nil }
+            return parsed.value
+        }
         if mapped.count != rows.count {
-            recordSkips(IntegrityReport(skippedTransactions: rows.count - mapped.count))
+            recordSkips(IntegrityReport(
+                skippedTransactions: rows.count - mapped.count,
+                unknownTransactionTypes: unknownTypes
+            ))
         }
         return mapped
     }
@@ -313,18 +338,25 @@ public actor LedgerStore {
         var skippedEvents = 0
         var unknownEventTypes = 0
         var eventsWithoutEffects = 0
+        var eventsWithPartialEffects = 0
+        // 有坏效应的那条事件：**整条隔离**，不能带着"少了一边"的效应参与重放
+        // （审计 C-42：转账少一边会让两个账户余额同时错，而账本看起来完全正常）。
+        var partialEffectEventIDs = Set<String>()
         defer {
             recordSkips(IntegrityReport(
                 skippedEvents: skippedEvents, skippedEffects: skippedEffects,
-                unknownEventTypes: unknownEventTypes, eventsWithoutEffects: eventsWithoutEffects
+                unknownEventTypes: unknownEventTypes, eventsWithoutEffects: eventsWithoutEffects,
+                eventsWithPartialEffects: eventsWithPartialEffects
             ))
         }
         var effectsByEvent: [String: [EconomicEffect]] = [:]
         effectsByEvent.reserveCapacity(eventRows.count)
         for effectRow in effectRows {
+            // 先把 event_id 拿出来：效应坏了要能定位到"哪条事件少了效应"。
+            let owningEventID = effectRow["event_id"]?.text
             guard let effectIDText = effectRow["id"]?.text,
                   let effectID = UUID(uuidString: effectIDText),
-                  let eventIDText = effectRow["event_id"]?.text,
+                  let eventIDText = owningEventID,
                   let accountText = effectRow["account_id"]?.text,
                   let accountID = UUID(uuidString: accountText),
                   let directionText = effectRow["effect_direction"]?.text,
@@ -332,6 +364,7 @@ public actor LedgerStore {
                   let amountMinor = effectRow["amount_minor"]?.int,
                   let currencyText = effectRow["currency_code"]?.text else {
                 skippedEffects += 1
+                if let owningEventID { partialEffectEventIDs.insert(owningEventID) }
                 continue
             }
             effectsByEvent[eventIDText, default: []].append(EconomicEffect(
@@ -358,22 +391,34 @@ public actor LedgerStore {
             // **历史坏数据：隔离并分类上报，绝不静默改写成 `.adjustment`**
             // （那是"把读不懂的交易变成一笔改余额的校准"，账会静默变错）。
             // 与写入路径的严格拒绝分开：历史数据只能被识别，不能因为今天变严就读不出来。
-            if EconomicEventValidator.readRejectionReason(
-                rawType: typeText, hasEffects: !(effectsByEvent[eventIDText] ?? []).isEmpty
-            ) != nil {
+            // 部分效应损坏 → 整条隔离（少一边的效应重放出来的余额是错的）
+            let eventEffects = effectsByEvent[eventIDText] ?? []
+            if partialEffectEventIDs.contains(eventIDText) {
+                skippedEvents += 1
+                eventsWithPartialEffects += 1
+                continue
+            }
+            if let reason = EconomicEventValidator.readRejectionReason(
+                rawType: typeText, hasEffects: !eventEffects.isEmpty,
+                effectCount: eventEffects.count
+            ) {
                 skippedEvents += 1
                 if EconomicEventType(rawValue: typeText) == nil {
                     unknownEventTypes += 1
-                } else {
+                } else if eventEffects.isEmpty {
                     eventsWithoutEffects += 1
+                } else {
+                    // 形状不合法（例如转账只剩一边）——这是"部分损坏"，不是"没有效应"
+                    eventsWithPartialEffects += 1
                 }
+                YuzhangLog.warning("隔离事件 \(eventIDText)：\(reason)")
                 continue
             }
             events.append(EconomicEvent(
                 id: EconomicEventID(eventID),
                 transactionID: TransactionID(txID),
                 type: EconomicEventType(rawValue: typeText)!,   // 上面已确认非 nil
-                effects: effectsByEvent[eventIDText] ?? [],
+                effects: eventEffects,
                 occurredAt: occurred,
                 isVoided: (row["voided"]?.int ?? 0) == 1
             ))
@@ -504,11 +549,15 @@ public actor LedgerStore {
     func fetchTransactionLocked(_ id: TransactionID) throws -> Transaction? {
         let rows = try db.rows("SELECT * FROM transactions WHERE id = ?", [.text(id.rawValue.uuidString)])
         guard let row = rows.first else { return nil }
-        guard let transaction = Self.transaction(from: row) else {
+        guard let parsed = Self.transaction(from: row) else {
             recordSkips(IntegrityReport(skippedTransactions: 1))
             return nil
         }
-        return transaction
+        if parsed.unknownType {
+            recordSkips(IntegrityReport(skippedTransactions: 1, unknownTransactionTypes: 1))
+            return nil
+        }
+        return parsed.value
     }
 
     private func insertTransaction(_ t: Transaction, idempotencyKey: IdempotencyKey) throws {
@@ -580,17 +629,24 @@ public actor LedgerStore {
 
     /// 同上。`occurredAt` 是身份级字段：解不出来绝不能落成 `Date()`（今天）——
     /// 那会把一笔历史账悄悄挪进本月（外部审阅抓到的核心问题）。
-    private static func transaction(from row: [String: SQLiteValue]) -> Transaction? {
+    private static func transaction(from row: [String: SQLiteValue]) -> (value: Transaction?, unknownType: Bool)? {
         guard let idText = row["id"]?.text, let id = UUID(uuidString: idText),
               let accountText = row["account_id"]?.text, let accountID = UUID(uuidString: accountText),
               let occurredText = row["occurred_at"]?.text,
               let occurredAt = ISO8601.date(from: occurredText) else { return nil }
-        return Transaction(
+        // **未知类型不许静默当成 `.expense`**（审计 C-47）：schema 里 type 已无 CHECK
+        // （019 为了 adjustment 去掉了），于是坏数据/未来枚举会以"支出"身份进入所有统计与重放——
+        // 这是最难发现的一类错账（支出虚高、方向全反）。
+        guard let typeText = row["type"]?.text,
+              let type = TransactionType(rawValue: typeText) else {
+            return (nil, true)
+        }
+        return (Transaction(
             id: TransactionID(id),
             accountID: AccountID(accountID),
             destinationAccountID: row["destination_account_id"]?.text
                 .flatMap(UUID.init(uuidString:)).map(AccountID.init),
-            type: TransactionType(rawValue: row["type"]?.text ?? "") ?? .expense,
+            type: type,
             amount: Money(
                 unchecked: row["amount_minor"]?.int ?? 0,
                 currency: CurrencyCode(unchecked: row["currency_code"]?.text ?? "CNY")
@@ -610,7 +666,7 @@ public actor LedgerStore {
                 .flatMap(UUID.init(uuidString:)).map(BeneficiaryTagID.init),
             createdAt: ISO8601.date(from: row["created_at"]?.text ?? "") ?? Date(),
             updatedAt: ISO8601.date(from: row["updated_at"]?.text ?? "") ?? Date()
-        )
+        ), false)
     }
 }
 

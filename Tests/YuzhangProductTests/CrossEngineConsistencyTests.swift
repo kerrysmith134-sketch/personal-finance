@@ -113,9 +113,15 @@ final class CrossEngineConsistencyTests: XCTestCase {
         let lowSnapshot = try FinancialSnapshotBuilder.build(
             accounts: accounts, events: [], ledgerVersion: 1
         )
+        // 只给构建器一段"历史"，让 C-08 的义务可见度判定认为历史足够（不影响快照与 MTD 现金流）
+        let historyOnly = [Transaction(
+            accountID: accounts[0].id, type: .expense,
+            amount: Money(unchecked: 100, currency: .cny),
+            occurredAt: Date().addingTimeInterval(-100 * 86_400), source: .manual
+        )]
         func safeToSpend(_ snapshot: FinancialSnapshot) -> Int64 {
             let input = SafeToSpendInputBuilder.build(
-                transactions: [], accounts: accounts, categories: [],
+                transactions: historyOnly, accounts: accounts, categories: [],
                 recurring: [], incomeModel: nil, goals: [],
                 bufferMinor: nil, reference: Date(), currency: .cny, snapshot: snapshot
             )

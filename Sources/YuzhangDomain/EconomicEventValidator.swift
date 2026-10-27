@@ -162,12 +162,19 @@ public enum EconomicEventValidator {
     ///
     /// 与 `writeIssues` 分开是因为两者的处理方式不同：
     /// 写入要**拒绝**，读取只能**隔离并上报**（历史坏数据不能因为今天变严就全部读不出来）。
-    public static func readRejectionReason(rawType: String, hasEffects: Bool) -> String? {
-        guard EconomicEventType(rawValue: rawType) != nil else {
+    public static func readRejectionReason(
+        rawType: String, hasEffects: Bool, effectCount: Int? = nil
+    ) -> String? {
+        guard let type = EconomicEventType(rawValue: rawType) else {
             return "未知事件类型「\(rawType)」（不能当成 adjustment 参与重放）"
         }
         guard hasEffects else {
             return "事件没有任何经济效应（不能当成零效应事件参与重放）"
+        }
+        // **形状也是不变量**：转账必须双边。效应行被删/写坏后只剩一边时，
+        // 重放会把两个账户的余额同时算错——而账本看起来完全正常。
+        if let effectCount, type == .transfer, effectCount != 2 {
+            return "转账事件应有 2 条效应（实际 \(effectCount)）"
         }
         return nil
     }

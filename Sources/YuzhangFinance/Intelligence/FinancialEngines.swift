@@ -226,6 +226,20 @@ public struct SafeToSpendInput: Sendable {
     public var requiredGoalContributionMinor: Int64?
     public var minimumCashBufferMinor: Int64?      // Constitution（用户认定绝不可跌破）
     public var riskAdjustmentMinor: Int64?
+    /// 未来 30 天固定支出**是否已知**。
+    ///
+    /// 审计 C-08：`expectedObligationsMinor == nil` 被当成 0 参与公式并降级为"约"——
+    /// 于是**最该保守的用户**（还没录房租/还款/保险）反而拿到偏高的"可放心花"。
+    /// 必须区分两件事：
+    ///   · `known` + 金额 0 = 我们确实知道他没有固定支出（用了两个月且没有周期项）；
+    ///   · `unknown` = 不知道（新用户/历史太短）→ **不许给数字**。
+    public var obligationsAvailability: InputAvailability = .known
+
+    public enum InputAvailability: String, Sendable, Hashable {
+        case known
+        case unknown
+    }
+
     /// 余额与历史的完整程度。默认 `.complete` 只为兼容既有的字段级测试；
     /// **生产路径必须由 `SafeToSpendInputBuilder` 按 `FinancialSnapshot` 填写**。
     public var balanceCompleteness: FinancialSnapshot.Completeness = .complete
@@ -237,7 +251,8 @@ public struct SafeToSpendInput: Sendable {
         requiredGoalContributionMinor: Int64? = nil,
         minimumCashBufferMinor: Int64? = nil,
         riskAdjustmentMinor: Int64? = nil,
-        balanceCompleteness: FinancialSnapshot.Completeness = .complete
+        balanceCompleteness: FinancialSnapshot.Completeness = .complete,
+        obligationsAvailability: InputAvailability = .known
     ) {
         self.availableCashMinor = availableCashMinor
         self.reliableExpectedIncomeMinor = reliableExpectedIncomeMinor
@@ -246,6 +261,7 @@ public struct SafeToSpendInput: Sendable {
         self.minimumCashBufferMinor = minimumCashBufferMinor
         self.riskAdjustmentMinor = riskAdjustmentMinor
         self.balanceCompleteness = balanceCompleteness
+        self.obligationsAvailability = obligationsAvailability
     }
 }
 
@@ -267,6 +283,10 @@ public enum SafeToSpendEngine {
         // **发布门（P0-4）**：结论等级由统一门控决定，不在这里各自判断。
         let verdict = FinancialConclusionGate.verdict(for: input.balanceCompleteness)
         guard verdict.allowsAnyConclusion else { return .insufficientData }
+
+        // **义务未知就不给数字**（C-08）：把"不知道"当成"没有"会把额度算高，
+        // 而这类用户恰恰最需要保守估计。
+        guard input.obligationsAvailability == .known else { return .insufficientData }
 
         // 溢出安全：任何一步溢出都不能返回一个"看起来正常"的数（审计 P0-5）。
         var raw = cash
@@ -688,6 +708,18 @@ public enum SafeToSpendInputBuilder {
             }
         }
 
+        // **义务"未知"不等于"没有"**（C-08）：
+        // 用户用了 ≥60 天且没识别到周期项 → 我们认为他确实没有固定支出（记 0，可给确定结论）；
+        // 否则（新用户/历史太短）→ unknown，引擎拒绝给数字，而不是拿 0 算一个偏高的"可放心花"。
+        let historyDays: Double = {
+            guard let earliest = transactions.map(\.occurredAt).min() else { return 0 }
+            return max(0, reference.timeIntervalSince(earliest) / 86_400)
+        }()
+        let obligationsAvailability: SafeToSpendInput.InputAvailability =
+            (obligationCount > 0 || historyDays >= 60) ? .known : .unknown
+        // 已知为零时用 0 而不是 nil：nil 会走"缺项按 0 + 约"，等于把两件事混成一件。
+        let expectedObligations: Int64? = obligationsAvailability == .known ? obligations : nil
+
         let goalMonthly = goals.compactMap {
             GoalEngine.progress(goal: $0, transactions: transactions, reference: reference).requiredMonthlyMinor
         }.reduce(Int64(0), +)
@@ -702,11 +734,12 @@ public enum SafeToSpendInputBuilder {
         return SafeToSpendInput(
             availableCashMinor: availableCash,
             reliableExpectedIncomeMinor: expectedIncome,
-            expectedObligationsMinor: obligationCount > 0 ? obligations : nil,
+            expectedObligationsMinor: expectedObligations,
             requiredGoalContributionMinor: goalMonthly > 0 ? goalMonthly : nil,
             minimumCashBufferMinor: bufferMinor,
             riskAdjustmentMinor: risk,
-            balanceCompleteness: completeness
+            balanceCompleteness: completeness,
+            obligationsAvailability: obligationsAvailability
         )
     }
 }

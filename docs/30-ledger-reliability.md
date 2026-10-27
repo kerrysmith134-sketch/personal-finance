@@ -437,6 +437,46 @@ ok fx=7.15 USD→CNY effect=7150
 测试：`Tests/YuzhangDataTests/FXSnapshotAuditTests.swift`（3 条）：
 跨币种记录后审计链含汇率/方向/折算金额；同币种无汇率噪声；`resolveEffect` 返回所用汇率。
 
+## 阶段 D（收尾）：复核遗留的三类静默错账（2026-10-27）
+
+三个只读代理按当前代码复核了 102 条"仍存在"（[recheck-a/b/c](reviews/recheck-a.md)），
+挑出三类**完全没人碰过**的静默错账，本轮修掉：
+
+### C-47：未知交易类型不得静默当成 `.expense`
+
+019 迁移为支持 `adjustment` 去掉了 `transactions.type` 的 CHECK（这是对的：不该每次加枚举都重建表），
+但**读取侧**留了 `TransactionType(rawValue:) ?? .expense`：坏数据/未来类型会以"支出"身份
+进入所有统计与重放（支出虚高、方向全反），而且不计入完整性报告。
+
+→ 读取时隔离 + `IntegrityReport.unknownTransactionTypes` 分类上报。
+
+### C-42：少一边的效应必须整条隔离
+
+效应解析失败此前只跳过该行，事件带着"少一边"的效应仍参与重放——转账会让**两个账户余额同时错**，
+而账本看起来完全正常。除了"解析失败"，**效应行被删/写坏**同样会产生这种形状。
+
+→ `EconomicEventValidator.readRejectionReason` 增加形状规则（转账必须 2 条效应）；
+读取时整条隔离并计入 `eventsWithPartialEffects`。
+
+### A-17：恢复不能留下"幽灵账"
+
+交易插进去了、事件却没恢复 → 这笔账永远无法参与余额重放（界面看得见、余额里没有）。
+→ 恢复结束前清理：**没有可用事件（事件 + 效应）的交易整笔回滚删除**并如实报告；
+恢复后自检从"用入参检查"改为**查库检查**。
+
+### 同时收尾
+
+- **A-25**：两处确认入口（逐笔 / 全部确认）改用 `confirmDetailed`，归属失败不再静默；
+- **B-19**：第 4 个引擎（30 天现金流轨迹）接受快照现金，App 传入；
+- **A-24**：新增 `readLedgerSnapshot()`（`BEGIN DEFERRED` 一致读），
+  修掉"分五次读、版本最后读 → 内容旧而版本新"的偏差；
+- **A-12/A-22**：结构/内容真变化处（改名 / 默认账户 / 删分类）推进版本；
+  **分类 / 备注 / 报销状态按既有契约不推进**（`GapCloseTests.testR14` 守卫），
+  已在代码与测试两侧写明理由——这是审计建议与既有设计契约的冲突点，取既有契约。
+
+测试：`IntegrityQuarantineAndVersionTests`（4 条，含未知类型/部分效应/版本/幽灵账）+
+`AtomicReadSnapshotTests`（1 条）+ `CashTimelineSnapshotTests`（1 条）。
+
 ## 下一步（阶段 B/C/D 的入口）
 
 按收敛方案与三份核实报告的交叉结论，优先级如下（**每条都要有失败注入或等价证明**）：

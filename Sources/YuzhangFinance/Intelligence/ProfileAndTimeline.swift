@@ -37,18 +37,22 @@ public enum CashFlowTimelineEngine {
         days: Int = 30,
         reference: Date,
         currency: CurrencyCode,
-        calendar: Calendar = .current
+        calendar: Calendar = .current,
+        /// 起点现金（来自账本重放快照）。不传才回落到旧口径（期初 + 本月净流）。
+        ///
+        /// 这是审计 B-19 点到的"第 4 个引擎"：首页 30 天现金流轨迹此前自己算一套，
+        /// 跨月会漏掉上月结转、校准也不进这个口径。
+        availableCashMinor: Int64? = nil
     ) -> CashFlowTimeline {
         let cashLike = accounts
             .filter { $0.type == .cash || $0.type == .bank || $0.type == .eWallet }
             .reduce(Int64(0)) { $0 + $1.initialBalanceMinor }
-        let monthStart = calendar.date(from: calendar.dateComponents([.year, .month], from: reference)) ?? reference
         let flow = CashflowEngine.cashflow(
             transactions: transactions,
             period: currentMonthToDateInterval(reference: reference, calendar: calendar),
             currency: currency
         )
-        var balance = cashLike + flow.netMinor
+        var balance = availableCashMinor ?? (cashLike + flow.netMinor)
         let netDaily = ScenarioEngine.netDailyPace(transactions: transactions, reference: reference, currency: currency)
 
         // 未来义务按日展开

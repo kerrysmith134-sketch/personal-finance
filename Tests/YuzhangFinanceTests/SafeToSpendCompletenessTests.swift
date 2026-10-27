@@ -78,3 +78,69 @@ final class SafeToSpendCompletenessTests: XCTestCase {
         XCTAssertEqual(input.balanceCompleteness, .complete)
     }
 }
+
+/// C-08 剩余部分：**"义务未知"不能当成"义务为零"**。
+///
+/// 审计原话：最该保守的用户（还没录房租/还款/保险）反而拿到偏高的"可放心花"，
+/// 而且只标了一个"约"字。区分两件事：
+///   · 用了 ≥60 天且没有周期项 → 确实没有固定支出（记 0，可给确定结论）；
+///   · 新用户/历史太短 → 义务未知 → **拒绝给数字**。
+final class SafeToSpendObligationsAvailabilityTests: XCTestCase {
+    private let tz = TimeZone(identifier: "Asia/Shanghai")!
+    private func account(initial: Int64 = 3_000_000) -> Account {
+        Account(name: "现金", type: .cash, currency: .cny, initialBalanceMinor: initial)
+    }
+    private func expense(daysAgo: Double, at now: Date) -> Transaction {
+        Transaction(
+            accountID: AccountID(), type: .expense,
+            amount: Money(unchecked: 10_000, currency: .cny),
+            occurredAt: now.addingTimeInterval(-daysAgo * 86_400), source: .manual
+        )
+    }
+    private func snapshot(_ account: Account) throws -> FinancialSnapshot {
+        try FinancialSnapshotBuilder.build(accounts: [account], events: [], ledgerVersion: 1)
+    }
+
+    /// 新用户（只有几天历史、没有周期项）→ 义务未知 → 不给数字。
+    func testNewUserWithUnknownObligationsGetsNoNumber() throws {
+        let now = Date()
+        let cash = account()
+        let input = SafeToSpendInputBuilder.build(
+            transactions: [expense(daysAgo: 3, at: now)], accounts: [cash], categories: [],
+            recurring: [], incomeModel: nil, goals: [],
+            bufferMinor: nil, reference: now, currency: .cny, snapshot: try snapshot(cash)
+        )
+        XCTAssertEqual(input.obligationsAvailability, .unknown)
+        XCTAssertNil(input.expectedObligationsMinor)
+        XCTAssertEqual(SafeToSpendEngine.compute(input), .insufficientData,
+                       "义务未知时不许给出可放心花（会把额度算高）")
+    }
+
+    /// 用了 ≥60 天且没有周期项 → 认为确实没有固定支出 → 可以给确定结论。
+    func testEstablishedUserWithNoRecurringIsTreatedAsKnownZero() throws {
+        let now = Date()
+        let cash = account()
+        let input = SafeToSpendInputBuilder.build(
+            transactions: [expense(daysAgo: 90, at: now), expense(daysAgo: 2, at: now)],
+            accounts: [cash], categories: [],
+            recurring: [], incomeModel: nil, goals: [],
+            bufferMinor: nil, reference: now, currency: .cny, snapshot: try snapshot(cash)
+        )
+        XCTAssertEqual(input.obligationsAvailability, .known)
+        XCTAssertEqual(input.expectedObligationsMinor, 0, "已知为零要记 0，而不是留 nil")
+        // 这里收入/目标/缓冲仍是未知（nil），所以结果会是「约」——那是**其它项**缺，
+        // 与义务无关；关键是不能因为义务而拒绝给数。
+        XCTAssertNotEqual(SafeToSpendEngine.compute(input), .insufficientData)
+
+        // 六项齐全 + 义务已知为零 → 才允许"确定值"
+        var full = SafeToSpendInput(
+            availableCashMinor: 3_000_000, reliableExpectedIncomeMinor: 0,
+            expectedObligationsMinor: 0, requiredGoalContributionMinor: 0,
+            minimumCashBufferMinor: 0, riskAdjustmentMinor: 0
+        )
+        XCTAssertEqual(SafeToSpendEngine.compute(full), .exact(3_000_000))
+        // 同一份输入，只把义务改成"未知" → 必须拒绝给数
+        full.obligationsAvailability = .unknown
+        XCTAssertEqual(SafeToSpendEngine.compute(full), .insufficientData)
+    }
+}

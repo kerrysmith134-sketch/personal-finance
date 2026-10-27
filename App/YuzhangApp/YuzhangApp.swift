@@ -1626,11 +1626,14 @@ final class AppModel: RecordOrchestrationHost {
         let loadedTags: [BeneficiaryTag]
         let version: Int64
         do {
-            loadedAccounts = try await store.fetchAccounts()
-            loadedTransactions = try await store.fetchTransactions()
-            loadedCategories = try await store.fetchCategories()
-            loadedTags = try await store.fetchBeneficiaryTags()
-            version = try await store.currentLedgerVersion()
+            // **一次一致读**（A-24）：分五次读时若期间有写入，
+            // 会出现"内容旧、版本新"或"内容新、版本旧"，缓存/Widget 就会用错版本判定数据。
+            let snapshot = try await store.readLedgerSnapshot()
+            loadedAccounts = snapshot.accounts
+            loadedTransactions = snapshot.transactions
+            loadedCategories = snapshot.categories
+            loadedTags = snapshot.beneficiaryTags
+            version = snapshot.ledgerVersion
         } catch {
             refreshState = .failed(String(describing: error))
             notice("读账本失败（\(error.localizedDescription)）。界面上是上一次成功读取的数据，不是最新。", isError: true)
@@ -1740,10 +1743,15 @@ final class AppModel: RecordOrchestrationHost {
             let days = model.nextExpectedAt.timeIntervalSince(Date()) / 86_400
             return (days >= -7 && days <= 30) ? model.nextExpectedAt : nil
         }
+        // 起点现金来自快照（与首页/决策/情景同一口径；版本不符视为不可信 → 回退旧口径并在快照里已标记降级）
+        let timelineCash = financialSnapshot.flatMap {
+            $0.ledgerVersion == ledgerVersion ? $0.cashTotalMinor : nil
+        }
         cashTimeline = CashFlowTimelineEngine.project(
             accounts: accounts, transactions: transactions, recurring: recurring,
             expectedIncomeMinor: expectedIncome30d(), incomeDueDate: expectedIncomeDue,
-            bufferMinor: bufferMinor, days: 30, reference: Date(), currency: .cny, calendar: calendar
+            bufferMinor: bufferMinor, days: 30, reference: Date(), currency: .cny, calendar: calendar,
+            availableCashMinor: timelineCash
         )
 
         // 控制塔候选（全部来自确定性产物，按优先级分级；P0 只在真危险时出现）
@@ -3321,7 +3329,7 @@ final class AppModel: RecordOrchestrationHost {
             return
         }
         do {
-            let recorded = try await api.confirm(
+            let outcome = try await api.confirmDetailed(
                 entry.draft, rawInput: entry.raw, source: entry.source, receiptPath: entry.receiptPath,
                 // 用户去掉了标签 → 明确告诉管线"这笔不归属"，否则它会从原话再认一次
                 beneficiary: {
@@ -3331,6 +3339,11 @@ final class AppModel: RecordOrchestrationHost {
                     return entry.suppressBeneficiary ? .cleared : .auto
                 }()
             )
+            let recorded = outcome.transaction
+            // 账记下了，但用户手选的归属没写进去 → 不能静默（审计 A-25）。
+            if case .failed = outcome.enrichment {
+                notice("账已记下，但这笔的「归属」没保存。可以再点一次归属重试。", isError: true)
+            }
             // 旁路动作（拆分落库 / 明细对不上的提示 / 归属写回计划）走**共用清单**——
             // 与「全部确认」同一处实现，避免两个入口行为不一致。
             await applyConfirmSideEffects(for: entry, recorded: recorded)
@@ -3401,13 +3414,18 @@ final class AppModel: RecordOrchestrationHost {
         var reasons: [String] = []
         for entry in pendingDrafts {
             do {
-                let recorded = try await api.confirm(
+                let outcome = try await api.confirmDetailed(
                     entry.draft, rawInput: entry.raw, source: entry.source, receiptPath: entry.receiptPath,
                     beneficiary: {
                         if let chosen = entry.beneficiaryTagID { return .assign(chosen) }
                         return entry.suppressBeneficiary ? .cleared : .auto
                     }()
                 )
+                let recorded = outcome.transaction
+                if case .failed = outcome.enrichment {
+                    // 归属失败不阻断整批，但不能静默：混进失败原因里一起告诉用户。
+                    reasons.append("有一笔的「归属」没保存（账已记下），可以再点一次归属重试")
+                }
                 // 与逐笔确认走**同一套旁路**：否则"全部确认"会漏掉拆分落库、
                 // 归属写回计划、明细对不上的提示（此前就是这样漏的）。
                 await applyConfirmSideEffects(for: entry, recorded: recorded)

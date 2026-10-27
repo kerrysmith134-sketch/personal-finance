@@ -304,6 +304,9 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory, Benefic
                        [.text(id.rawValue.uuidString)])
             try db.run("DELETE FROM categories WHERE id = ?",
                        [.text(id.rawValue.uuidString)])
+            // 分类删除会改写交易的 category_id → 内容变了，版本必须推进
+            // （否则以版本为键的缓存/报表继续用旧判定；审计 A-12/A-22）。
+            _ = try advanceLedgerVersionLocked()
             try db.execute("COMMIT")
         } catch {
             try? db.execute("ROLLBACK")
@@ -319,6 +322,7 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory, Benefic
             try db.run("UPDATE accounts SET is_default = 0")
             try db.run("UPDATE accounts SET is_default = 1, updated_at = ? WHERE id = ?",
                        [.text(ISO8601.string(from: Date())), .text(id.rawValue.uuidString)])
+            _ = try advanceLedgerVersionLocked()
             try db.execute("COMMIT")
         } catch {
             try? db.execute("ROLLBACK")
@@ -328,8 +332,16 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory, Benefic
 
     /// 重命名账户。
     public func renameAccount(_ id: AccountID, to newName: String) async throws {
-        try db.run("UPDATE accounts SET name = ?, updated_at = ? WHERE id = ?",
-                   [.text(newName), .text(ISO8601.string(from: Date())), .text(id.rawValue.uuidString)])
+        try db.execute("BEGIN IMMEDIATE")
+        do {
+            try db.run("UPDATE accounts SET name = ?, updated_at = ? WHERE id = ?",
+                       [.text(newName), .text(ISO8601.string(from: Date())), .text(id.rawValue.uuidString)])
+            if db.changes > 0 { _ = try advanceLedgerVersionLocked() }
+            try db.execute("COMMIT")
+        } catch {
+            try? db.execute("ROLLBACK")
+            throw error
+        }
     }
 
     /// 单笔交易元数据修正（分类/备注——金额与方向不可就地改：改金额 = 删除重记，
@@ -346,6 +358,10 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory, Benefic
                     .text(id.rawValue.uuidString),
                 ]
             )
+            // **刻意不推进 Ledger 版本**：版本表示"金融事实"（金额/方向/账户），
+            // 分类与备注是描述性元数据，不动余额也不动重放结果。
+            // 既有契约（GapCloseTests.testR14）明确守卫了这一点；缓存若依赖版本，
+            // 应在读取时刷新元数据，而不是让每次改备注都推进金融版本。
             try db.execute("COMMIT")
         } catch {
             try? db.execute("ROLLBACK")
@@ -367,6 +383,8 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory, Benefic
                     .text(transactionID.rawValue.uuidString),
                 ]
             )
+            // 报销状态同样是**属性**（不产生事件、不动余额）→ 不推进金融版本，
+            // 与 updateTransactionMetadata 同一契约。
             try db.execute("COMMIT")
         } catch {
             try? db.execute("ROLLBACK")
@@ -448,6 +466,36 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory, Benefic
             _ = try advanceLedgerVersionLocked()
             try db.execute("COMMIT")
             return lockedTarget.id
+        } catch {
+            try? db.execute("ROLLBACK")
+            throw error
+        }
+    }
+
+    // MARK: - 原子读快照（A-24）
+
+    /// 一次**一致读**：账户 / 交易 / 分类 / 标签 / 版本来自同一个读事务。
+    ///
+    /// 为什么不能各读各的（审计 A-24）：此前 refresh 分五次读，**版本最后读**。
+    /// 若期间有一次写入，就会出现"内容还是旧的、版本已经是新的"——
+    /// 于是以版本为键的缓存/Widget 认为"数据已更新"，拿旧内容当新内容用。
+    /// 反过来（先读版本）则会"版本旧、内容新"，同样错。
+    ///
+    /// 现在整体包在 `BEGIN DEFERRED` 里：WAL 模式下获得一个一致的读快照，
+    /// 内容与版本必然对应同一次提交状态。
+    public func readLedgerSnapshot() async throws -> LedgerReadSnapshot {
+        try db.execute("BEGIN DEFERRED")
+        do {
+            let accounts = try await fetchAccounts()
+            let transactions = try await fetchTransactions()
+            let categories = try await fetchCategories()
+            let tags = try await fetchBeneficiaryTags()
+            let version = try await currentLedgerVersion()
+            try db.execute("COMMIT")
+            return LedgerReadSnapshot(
+                accounts: accounts, transactions: transactions,
+                categories: categories, beneficiaryTags: tags, ledgerVersion: version
+            )
         } catch {
             try? db.execute("ROLLBACK")
             throw error
@@ -1384,6 +1432,27 @@ extension LedgerStore {
 // MARK: - 备份恢复（换手机 / 重装不丢数据）
 
 /// 恢复结果。诚实计数：新增 / 已存在 / 跳过，不谎报"全部恢复"。
+/// 一次一致读的结果（内容与版本必然对应同一次提交）。
+public struct LedgerReadSnapshot: Sendable {
+    public let accounts: [Account]
+    public let transactions: [Transaction]
+    public let categories: [CategoryRecord]
+    public let beneficiaryTags: [BeneficiaryTag]
+    public let ledgerVersion: Int64
+
+    public init(
+        accounts: [Account], transactions: [Transaction],
+        categories: [CategoryRecord], beneficiaryTags: [BeneficiaryTag],
+        ledgerVersion: Int64
+    ) {
+        self.accounts = accounts
+        self.transactions = transactions
+        self.categories = categories
+        self.beneficiaryTags = beneficiaryTags
+        self.ledgerVersion = ledgerVersion
+    }
+}
+
 public struct RestoreReport: Hashable, Sendable {
     public var accountsInserted = 0
     public var accountsExisting = 0
@@ -1504,6 +1573,8 @@ extension LedgerStore {
                 }
             }
 
+            /// 本次恢复真正插入的交易 ID（事件失败时要连带回滚，见下方"幽灵账"处理）。
+            var insertedTransactionIDs: [String] = []
             for t in transactions {
                 // 旧 ID → 本机 ID；既不在本机、又没有名字可对（v1 备份）时**清空该列**：
                 // 留悬空值会被外键拒绝（整批恢复失败），留 0 值同样是坏数据。
@@ -1543,6 +1614,7 @@ extension LedgerStore {
                     }
                     try Self.insertTransactionRow(db, restored, category: categoryResolution, merchant: merchantResolution)
                     report.transactionsInserted += 1
+                    insertedTransactionIDs.append(t.id.rawValue.uuidString)
                 } else {
                     report.transactionsExisting += 1
                 }
@@ -1565,6 +1637,31 @@ extension LedgerStore {
                     report.eventsExisting += 1
                 }
             }
+            // **幽灵账清理（A-17）**：交易插进去了、但它的事件没能恢复（外键拒绝/坏记录），
+            // 这笔账就**永远无法参与余额重放**——界面上看得见，余额里没有。
+            // 事件失败可以容忍（坏记录不该毁掉整次恢复），但**不能留下半笔账**：
+            // 把没有事件的交易回滚掉，并在报告里说明。
+            for transactionID in insertedTransactionIDs {
+                // 判定"可用"的标准是**有事件且有效应**：
+                // 只有事件行、没有效应，重放时这笔钱依然不会动（同样是幽灵账）。
+                let usable = try db.rows(
+                    """
+                    SELECT COUNT(*) AS v FROM economic_events e
+                    JOIN economic_effects f ON f.event_id = e.id
+                    WHERE e.transaction_id = ? AND e.voided = 0
+                    """,
+                    [.text(transactionID)]
+                ).first?["v"]?.int ?? 0
+                guard usable == 0 else { continue }
+                // 连可能残留的半写事件一起清掉（事件行插进去了、效应插失败的情况）
+                try db.run("DELETE FROM economic_events WHERE transaction_id = ?", [.text(transactionID)])
+                try db.run("DELETE FROM transactions WHERE id = ?", [.text(transactionID)])
+                report.transactionsInserted = max(0, report.transactionsInserted - 1)
+                report.inconsistencies.append(
+                    "交易 \(transactionID) 的事件无法恢复，已跳过该笔（不留下无法参与余额的幽灵账）"
+                )
+            }
+
             // **个人化数据**（标签 / 学到的词 / 小票拆分）：必须在同一事务里恢复。
             // 它们是"账本之外的个人化内容"，丢了不会有任何金额报警——
             // 所以要么一起成功，要么一起回滚，不能半途而废。
@@ -1590,15 +1687,35 @@ extension LedgerStore {
             throw error
         }
 
-        // 恢复后自检：交易都有对应事件、事件效应都能落到已知账户（不一致只报告不隐藏）
-        let accountIDs = Set(accounts.map { $0.id.rawValue.uuidString })
-        let transactionIDs = Set(transactions.map { $0.id.rawValue.uuidString })
-        for event in events where !transactionIDs.contains(event.transactionID.rawValue.uuidString) {
-            report.inconsistencies.append("事件 \(event.id.rawValue.uuidString) 缺少对应交易")
+        // 恢复后自检：**以库里的实际内容为准**（A-17）。
+        // 用入参做自检会骗人：被跳过/回滚的行不在库里，但入参里还在——检查"通过"了却没意义。
+        let dbTransactionIDs = Set(
+            try db.rows("SELECT id FROM transactions").compactMap { $0["id"]?.text }
+        )
+        let dbAccountIDs = Set(
+            try db.rows("SELECT id FROM accounts").compactMap { $0["id"]?.text }
+        )
+        let dbEvents = try db.rows("SELECT id, transaction_id FROM economic_events")
+        for row in dbEvents {
+            if let transactionID = row["transaction_id"]?.text,
+               !dbTransactionIDs.contains(transactionID) {
+                report.inconsistencies.append("事件 \(row["id"]?.text ?? "?") 指向不存在的交易")
+            }
         }
-        for event in events {
-            for effect in event.effects where !accountIDs.contains(effect.accountID.rawValue.uuidString) {
-                report.inconsistencies.append("事件 \(event.id.rawValue.uuidString) 引用了备份中不存在的账户")
+        let dbEffects = try db.rows("SELECT event_id, account_id FROM economic_effects")
+        for row in dbEffects {
+            if let accountID = row["account_id"]?.text, !dbAccountIDs.contains(accountID) {
+                report.inconsistencies.append("事件 \(row["event_id"]?.text ?? "?") 引用了不存在的账户")
+            }
+        }
+        // 库里存活的交易必须有事件（否则是幽灵账）
+        for transactionID in dbTransactionIDs where report.transactionsInserted > 0 {
+            let hasEvent = try db.rows(
+                "SELECT 1 AS v FROM economic_events WHERE transaction_id = ? AND voided = 0 LIMIT 1",
+                [.text(transactionID)]
+            )
+            if hasEvent.isEmpty {
+                report.inconsistencies.append("交易 \(transactionID) 没有任何有效事件（无法参与余额重放）")
             }
         }
         // 分类悬空提示（备份只含账本，换机后分类设置不会跟过来）

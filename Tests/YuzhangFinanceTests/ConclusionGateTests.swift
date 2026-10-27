@@ -92,3 +92,31 @@ final class ConclusionGateTests: XCTestCase {
                           "情景必须消费快照现金，而不是自己用期初余额重算")
     }
 }
+
+/// B-19：**第 4 个引擎**（30 天现金流轨迹）也必须消费快照现金。
+///
+/// 前三个（Safe-to-Spend / 决策 / 情景）已改；这个此前仍用"期初 + 本月净流"，
+/// 于是首页的现金流曲线与首卡数字会指向两份不同的"当前财务事实"。
+final class CashTimelineSnapshotTests: XCTestCase {
+    private let now = Date(timeIntervalSince1970: 1_760_000_000)
+
+    func testTimelineStartsFromSnapshotCashWhenProvided() {
+        let account = Account(name: "现金", type: .cash, currency: .cny, initialBalanceMinor: 100_000)
+        let legacy = CashFlowTimelineEngine.project(
+            accounts: [account], transactions: [], recurring: [],
+            expectedIncomeMinor: nil, incomeDueDate: nil, bufferMinor: nil,
+            days: 30, reference: now, currency: .cny
+        )
+        let withSnapshot = CashFlowTimelineEngine.project(
+            accounts: [account], transactions: [], recurring: [],
+            expectedIncomeMinor: nil, incomeDueDate: nil, bufferMinor: nil,
+            days: 30, reference: now, currency: .cny,
+            availableCashMinor: 138_000
+        )
+        XCTAssertEqual(
+            withSnapshot.endBalanceMinor - legacy.endBalanceMinor, 38_000,
+            "轨迹起点必须就是快照现金（差额=上月结转）"
+        )
+        XCTAssertEqual(withSnapshot.points.first?.balanceMinor, 138_000)
+    }
+}
