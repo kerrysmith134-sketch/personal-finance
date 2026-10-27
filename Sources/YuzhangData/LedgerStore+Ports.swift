@@ -1880,6 +1880,18 @@ extension LedgerStore {
                 createdAt: now, updatedAt: now
             )
 
+            // 与记账同一道语义校验（编辑产生的也是**新事件**，不能绕过）
+            var accountFacts: [AccountID: Account] = [account.id: account]
+            if let destination { accountFacts[destination.id] = destination }
+            let eventIssues = EconomicEventValidator.writeIssues(
+                for: event, transaction: replacement, accounts: accountFacts
+            )
+            guard eventIssues.isEmpty else {
+                throw LedgerError.invariantViolation(
+                    "编辑事件语义校验失败：" + eventIssues.map(\.description).joined(separator: "；")
+                )
+            }
+
             // 原记录 → 冲销 + 作废事件（历史保留）
             try db.run(
                 "UPDATE transactions SET financial_status = ?, updated_at = ? WHERE id = ?",

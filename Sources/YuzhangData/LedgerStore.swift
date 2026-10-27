@@ -25,13 +25,25 @@ public actor LedgerStore {
         public var skippedTransactions = 0
         public var skippedEvents = 0
         public var skippedEffects = 0
-        public var total: Int { skippedAccounts + skippedTransactions + skippedEvents + skippedEffects }
-        public init(skippedAccounts: Int = 0, skippedTransactions: Int = 0,
-                    skippedEvents: Int = 0, skippedEffects: Int = 0) {
+        /// 因**事件类型未知**被隔离的事件数。
+        /// 单独计数：这类事件若被当成 `.adjustment` 会直接改余额，必须能一眼看出来。
+        public var unknownEventTypes = 0
+        /// 因**没有任何经济效应**被隔离的事件数（事件存在却不动余额 = 静默错账）。
+        public var eventsWithoutEffects = 0
+        public var total: Int {
+            skippedAccounts + skippedTransactions + skippedEvents + skippedEffects
+        }
+        public init(
+            skippedAccounts: Int = 0, skippedTransactions: Int = 0,
+            skippedEvents: Int = 0, skippedEffects: Int = 0,
+            unknownEventTypes: Int = 0, eventsWithoutEffects: Int = 0
+        ) {
             self.skippedAccounts = skippedAccounts
             self.skippedTransactions = skippedTransactions
             self.skippedEvents = skippedEvents
             self.skippedEffects = skippedEffects
+            self.unknownEventTypes = unknownEventTypes
+            self.eventsWithoutEffects = eventsWithoutEffects
         }
     }
 
@@ -46,6 +58,8 @@ public actor LedgerStore {
         integrity.skippedTransactions += report.skippedTransactions
         integrity.skippedEvents += report.skippedEvents
         integrity.skippedEffects += report.skippedEffects
+        integrity.unknownEventTypes += report.unknownEventTypes
+        integrity.eventsWithoutEffects += report.eventsWithoutEffects
         YuzhangLog.warning("数据完整性：隔离坏行 \(report.total) 条"
             + "（账户 \(report.skippedAccounts)/交易 \(report.skippedTransactions)"
             + "/事件 \(report.skippedEvents)/效应 \(report.skippedEffects)）")
@@ -218,6 +232,18 @@ public actor LedgerStore {
                 createdAt: now,
                 updatedAt: now
             )
+            // **写入前语义校验**（P0-2）：事件形状/方向/币种/账户必须成套。
+            // 这是新数据的最后一道门：宁可这笔记不上，也不要写出一条"看起来正常"的坏事件。
+            var accountFacts: [AccountID: Account] = [account.id: account]
+            if let destination { accountFacts[destination.id] = destination }
+            let eventIssues = EconomicEventValidator.writeIssues(
+                for: event, transaction: transaction, accounts: accountFacts
+            )
+            guard eventIssues.isEmpty else {
+                throw LedgerError.invariantViolation(
+                    "事件语义校验失败：" + eventIssues.map(\.description).joined(separator: "；")
+                )
+            }
             try insertTransaction(transaction, idempotencyKey: command.idempotencyKey)
             try insertEvent(event, createdAt: now)
             // 10. LedgerVersion 原子递增（必须恰好推进 1 行，否则抛错回滚）
@@ -268,7 +294,14 @@ public actor LedgerStore {
 
         var skippedEffects = 0
         var skippedEvents = 0
-        defer { recordSkips(IntegrityReport(skippedEvents: skippedEvents, skippedEffects: skippedEffects)) }
+        var unknownEventTypes = 0
+        var eventsWithoutEffects = 0
+        defer {
+            recordSkips(IntegrityReport(
+                skippedEvents: skippedEvents, skippedEffects: skippedEffects,
+                unknownEventTypes: unknownEventTypes, eventsWithoutEffects: eventsWithoutEffects
+            ))
+        }
         var effectsByEvent: [String: [EconomicEffect]] = [:]
         effectsByEvent.reserveCapacity(eventRows.count)
         for effectRow in effectRows {
@@ -305,10 +338,24 @@ public actor LedgerStore {
                 skippedEvents += 1
                 continue
             }
+            // **历史坏数据：隔离并分类上报，绝不静默改写成 `.adjustment`**
+            // （那是"把读不懂的交易变成一笔改余额的校准"，账会静默变错）。
+            // 与写入路径的严格拒绝分开：历史数据只能被识别，不能因为今天变严就读不出来。
+            if EconomicEventValidator.readRejectionReason(
+                rawType: typeText, hasEffects: !(effectsByEvent[eventIDText] ?? []).isEmpty
+            ) != nil {
+                skippedEvents += 1
+                if EconomicEventType(rawValue: typeText) == nil {
+                    unknownEventTypes += 1
+                } else {
+                    eventsWithoutEffects += 1
+                }
+                continue
+            }
             events.append(EconomicEvent(
                 id: EconomicEventID(eventID),
                 transactionID: TransactionID(txID),
-                type: EconomicEventType(rawValue: typeText) ?? .adjustment,
+                type: EconomicEventType(rawValue: typeText)!,   // 上面已确认非 nil
                 effects: effectsByEvent[eventIDText] ?? [],
                 occurredAt: occurred,
                 isVoided: (row["voided"]?.int ?? 0) == 1
@@ -343,8 +390,8 @@ public actor LedgerStore {
 
     /// **仅供测试**在账本连接上执行维护/故障注入 SQL（例如建一个必定失败的触发器，
     /// 验证"失败必须整笔回滚"）。生产代码不要调用：它会绕过所有业务约束。
-    func executeForTesting(_ sql: String) throws {
-        try db.execute(sql)
+    func executeForTesting(_ sql: String, _ binds: [SQLiteValue] = []) throws {
+        try db.run(sql, binds)
     }
 
     /// **仅供测试**的只读查询（用来核对事务提交后的行数与字段）。

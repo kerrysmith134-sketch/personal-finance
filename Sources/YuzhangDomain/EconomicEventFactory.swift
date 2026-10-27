@@ -35,9 +35,17 @@ public enum EconomicEventFactory {
             effects.append(.init(accountID: account.id, direction: direction, amount: effectAmount))
         }
 
+        // **未知类型不许静默降级成 `.adjustment`**：那会把"读不懂的交易"变成
+        // "一笔改余额的校准"，是最难发现的一类财务错误。今天是 1:1 映射，
+        // 但两套枚举一旦分叉，这行就是防线。
+        guard let eventType = EconomicEventType(rawValue: command.type.rawValue) else {
+            throw LedgerError.invariantViolation(
+                "交易类型 \(command.type.rawValue) 无法映射为经济事件类型（不降级）"
+            )
+        }
         return EconomicEvent(
             transactionID: command.id,
-            type: EconomicEventType(rawValue: command.type.rawValue) ?? .adjustment,
+            type: eventType,
             effects: effects,
             occurredAt: command.occurredAt
         )

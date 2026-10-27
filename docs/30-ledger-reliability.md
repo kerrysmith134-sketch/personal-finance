@@ -98,6 +98,34 @@ func advanceLedgerVersionLocked() throws -> Int64
 为注入读取失败，`AppModel` 增加一个 **internal（仅 `@testable` 可见）** `ledgerStoreForTesting()`；
 与阶段 A 的 `executeForTesting/rowsForTesting` 同一原则：测试能力不进入公开 API。
 
+## 阶段 B（第一步）：统一经济事件语义（P0-2，2026-10-27 完成）
+
+审计的核心主张：**同一套领域规则必须贯穿手动记账 / AI 记账 / 导入 / 恢复 / 迁移**，
+不能各写一套。此前有三种"安静的降级"，全部不报错、只让账本看起来正常而事实是错的：
+
+| 降级 | 修前 | 修后 |
+| --- | --- | --- |
+| 未知事件类型 → `.adjustment` | 工厂 `?? .adjustment`；**读取路径**同样 `?? .adjustment`（读进来变成一笔改余额的校准） | 工厂：映射失败抛 `invariantViolation`；读取：**隔离 + 分类上报**（`IntegrityReport.unknownEventTypes`），绝不改写 |
+| 缺失效应 → 空数组 | 读取时 `effectsByEvent[...] ?? []` 直接放行（事件存在却不动余额） | 读取：`eventsWithoutEffects` 隔离上报；写入：`noEffects` 直接拒绝 |
+| 形状/方向/币种无统一断言 | 校验散落在工厂与各调用点 | `EconomicEventValidator.writeIssues`：效应非空、金额 >0、账户已知、币种匹配、方向与类型一致、转账双边（金额相等/账户不同）、事件↔交易引用一致 |
+
+**新增类型**：`Sources/YuzhangDomain/EconomicEventValidator.swift`
+（`writeIssues` 供写入路径严格拒绝；`readRejectionReason` 供读取路径隔离上报——两者刻意分开：
+新数据不许带病进入账本，历史坏数据不能因为今天变严就读不出来）。
+
+**接线**：
+- `LedgerStore.recordDetailed`：工厂产出事件后、写库前校验，任何 issue → `invariantViolation` + 回滚；
+- `LedgerStore.amend`：编辑产生的新事件走同一道校验；
+- `LedgerStore.fetchEvents`：未知类型/空效应隔离，`IntegrityReport` 分类计数（供 P0-3 的完整性传播消费）。
+
+**测试**：
+- `Tests/YuzhangDomainTests/EconomicEventValidatorTests.swift`（11 条：合法支出/转账不误杀，
+  空效应、方向错、转账单边、转账双边不等、币种不符、非正金额、交易引用不一致各被拒绝；
+  读取路径的未知类型/空效应判定）
+- `Tests/YuzhangDataTests/EventIntegrityIsolationTests.swift`（3 条：真实注入 `event_type='mystery'`
+  与删除 effects → `fetchEvents()` 不含该事件、**不出现 `.adjustment`**、计数分到对应类别；
+  干净数据零隔离）
+
 ## 下一步（阶段 B/C/D 的入口）
 
 按收敛方案与三份核实报告的交叉结论，优先级如下（**每条都要有失败注入或等价证明**）：
