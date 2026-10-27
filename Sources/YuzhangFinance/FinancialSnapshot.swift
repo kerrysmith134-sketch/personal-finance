@@ -27,6 +27,9 @@ public struct FinancialSnapshot: Hashable, Sendable {
 
     public let id: UUID
     public let ledgerVersion: Int64
+    /// 账本世代（擦除时 +1，C-05）。版本在擦除后归 0，
+    /// 只有"版本 + 世代"一起才能判定这份快照是否还属于当前账本。
+    public let ledgerGeneration: Int64
     /// 账户 → 余额（账户币种 minor units，可负）。
     public let balances: [AccountID: Int64]
     /// 现金类账户合计（.cash / .bank / .eWallet，仅同一币种；当前口径 CNY）。
@@ -39,6 +42,7 @@ public struct FinancialSnapshot: Hashable, Sendable {
     public init(
         id: UUID = UUID(),
         ledgerVersion: Int64,
+        ledgerGeneration: Int64 = 0,
         balances: [AccountID: Int64],
         cashTotalMinor: Int64,
         completeness: Completeness,
@@ -48,6 +52,7 @@ public struct FinancialSnapshot: Hashable, Sendable {
     ) {
         self.id = id
         self.ledgerVersion = ledgerVersion
+        self.ledgerGeneration = ledgerGeneration
         self.balances = balances
         self.cashTotalMinor = cashTotalMinor
         self.completeness = completeness
@@ -73,6 +78,7 @@ public enum FinancialSnapshotBuilder {
         accounts: [Account],
         events: [EconomicEvent],
         ledgerVersion: Int64,
+        ledgerGeneration: Int64 = 0,
         integrity: LedgerIntegritySummary = .clean,
         now: Date = Date()
     ) throws -> FinancialSnapshot {
@@ -113,6 +119,7 @@ public enum FinancialSnapshotBuilder {
 
         return FinancialSnapshot(
             ledgerVersion: ledgerVersion,
+            ledgerGeneration: ledgerGeneration,
             balances: balances,
             cashTotalMinor: total,
             completeness: integrity.isClean ? .complete : .degraded,

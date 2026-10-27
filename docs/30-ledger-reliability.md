@@ -513,6 +513,18 @@ ok fx=7.15 USD→CNY effect=7150
 `ImportAccountDedupTests`（1 条：同文件同名账户只建一次）、
 App 宿主 `testEventsLoadFailureKeepsPreviousEventsAndFlagsIncomplete`（真实改名表注入读取失败）。
 
+## 阶段 E（第三批）：恢复事务、导出一致性、账本世代（2026-10-27）
+
+| 编号 | 问题 | 修法 |
+| --- | --- | --- |
+| **A-16 / B-11** | `restoreBackup` 在 `BEGIN IMMEDIATE` 与 `COMMIT` 之间有 6 处 `await`（标签/分类/商户/个人化数据）→ 写锁跨挂起点长期占用，同连接其它写调用可能落进未提交事务 | 全部前置：标签、分类、商户、个人化数据用到的分类 ID 都在**事务前**解析/创建；`restorePersonalizationLocked` 只做同步 SQL。代价：主事务失败时预建元数据会留下（无害、下次复用） |
+| **A-18** | 导出重试 3 次仍撕裂却照常出文件；个人化数据 `try?` 失败被当"没有个人化数据" | 不一致就**拒绝产文件**并明确提示；个人化数据改为 `try`（读失败 → 导出失败，而不是给一个看起来完整的备份） |
+| **C-05 / A-08** | `wipeAllData` 把版本归 0，清空后的新账本与"从未用过的账本"版本完全相同 | 迁移 **021** 增加 `ledger_metadata.ledger_generation`；擦除时**世代 +1**；`WipeReport` / `LedgerReadSnapshot` / `FinancialSnapshot` 都携带世代；App 的快照可信判定改为"版本 + 世代都对上" |
+
+**测试**：`WipeGenerationTests`（2 条：擦除推进世代且版本归零、重复擦除继续递增；一致读带世代）、
+`SnapshotGenerationTests`（1 条）；`BackupRestoreTests`/`BackupPersonalizationTests` 全部保持通过
+（证明 A-16 重构没有破坏恢复语义）。
+
 ## 下一步（阶段 B/C/D 的入口）
 
 按收敛方案与三份核实报告的交叉结论，优先级如下（**每条都要有失败注入或等价证明**）：

@@ -4,7 +4,7 @@ import Foundation
 // 001 基线对应 Migrations/001_initial.sql；两处必须同步维护（测试校验一致性）。
 
 enum Migrations {
-    static let latestVersion: Int64 = 20
+    static let latestVersion: Int64 = 21
 
     static let migration001 = """
     -- 语账 Ledger 基线（Truth 表族 + 版本表）
@@ -208,6 +208,16 @@ enum Migrations {
             try applyStep(db, migration020LearningOutbox, toVersion: 20)
         }
 
+        if current < 21 {
+            // 021：账本世代（generation）。
+            // 为什么需要它（C-05）：wipe 之后版本归 0，于是"擦除后的新账本"与"从未用过的账本"
+            // 版本号完全相同——任何以版本为键的快照/缓存/证据 ID 都可能把清空前的东西
+            // 当成"当前账本"复用。世代号在擦除时 +1，让两段账本历史**永不混淆**。
+            try applyAddColumn(db, migration021LedgerGeneration, toVersion: 21, guardedColumns: [
+                (table: "ledger_metadata", column: "ledger_generation"),
+            ])
+        }
+
         // **每次打开都对账与校验**（不只升级时）：
         //  · 表重建类迁移会连带丢掉旧索引，而已经升到最新版的库不会重跑迁移——
         //    只靠迁移修不回来（版本号早就是 19 了）。
@@ -259,6 +269,7 @@ enum Migrations {
             ("transactions", "beneficiary_tag_id"),
             ("learning_applications", "measured_modality"),
             ("recurring_plans", "beneficiary_tag_id"),
+            ("ledger_metadata", "ledger_generation"),
         ]
         for expected in columns {
             let rows = try db.rows(
@@ -453,6 +464,11 @@ enum Migrations {
     -- **重建表会连带丢掉旧索引**：015 建的 beneficiary 索引必须在这里补回来，
     -- 否则新装/升级用户的 schema 与版本号不一致（版本 19，索引缺失）。
     CREATE INDEX idx_transactions_beneficiary ON transactions(beneficiary_tag_id);
+    """
+
+    /// 021：账本世代号（擦除时 +1，见 C-05）。
+    static let migration021LedgerGeneration = """
+    ALTER TABLE ledger_metadata ADD COLUMN ledger_generation INTEGER NOT NULL DEFAULT 0;
     """
 
     /// 020：AI 学习事件的 Outbox（失败可重试，不丢信号）。

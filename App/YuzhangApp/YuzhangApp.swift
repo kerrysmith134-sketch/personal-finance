@@ -686,6 +686,8 @@ final class AppModel: RecordOrchestrationHost {
     /// 并携带完整性"。此前各引擎各自用"期初余额 + 本月净流"重算现金类余额——
     /// 跨月会漏掉上月结转、校准 adjustment 也不进这个口径（越校准越偏）。
     private(set) var financialSnapshot: FinancialSnapshot?
+    /// 当前账本世代（擦除时 +1）。快照只有在"版本 + 世代"都对上时才可信（C-05）。
+    private(set) var ledgerGeneration: Int64 = 0
 
     enum RefreshState: Equatable {
         case idle
@@ -1625,6 +1627,7 @@ final class AppModel: RecordOrchestrationHost {
         let loadedCategories: [CategoryRecord]
         let loadedTags: [BeneficiaryTag]
         let version: Int64
+        let generation: Int64
         do {
             // **一次一致读**（A-24）：分五次读时若期间有写入，
             // 会出现"内容旧、版本新"或"内容新、版本旧"，缓存/Widget 就会用错版本判定数据。
@@ -1634,6 +1637,7 @@ final class AppModel: RecordOrchestrationHost {
             loadedCategories = snapshot.categories
             loadedTags = snapshot.beneficiaryTags
             version = snapshot.ledgerVersion
+            generation = snapshot.ledgerGeneration
         } catch {
             refreshState = .failed(String(describing: error))
             notice("读账本失败（\(error.localizedDescription)）。界面上是上一次成功读取的数据，不是最新。", isError: true)
@@ -1646,6 +1650,7 @@ final class AppModel: RecordOrchestrationHost {
         beneficiaryTags = loadedTags
         categoryNameByID = TransactionListBuilder.categoryNames(loadedCategories)
         ledgerVersion = version
+        ledgerGeneration = generation
         refreshState = .ready
         lastSuccessfulRefreshAt = Date()
 
@@ -1657,7 +1662,7 @@ final class AppModel: RecordOrchestrationHost {
             let integrity = await store.integrityReport().summary
             financialSnapshot = try FinancialSnapshotBuilder.build(
                 accounts: loadedAccounts, events: events,
-                ledgerVersion: version, integrity: integrity
+                ledgerVersion: version, ledgerGeneration: generation, integrity: integrity
             )
         } catch {
             financialSnapshot = nil
@@ -1751,7 +1756,8 @@ final class AppModel: RecordOrchestrationHost {
         }
         // 起点现金来自快照（与首页/决策/情景同一口径；版本不符视为不可信 → 回退旧口径并在快照里已标记降级）
         let timelineCash = financialSnapshot.flatMap {
-            $0.ledgerVersion == ledgerVersion ? $0.cashTotalMinor : nil
+            ($0.ledgerVersion == ledgerVersion && $0.ledgerGeneration == ledgerGeneration)
+                ? $0.cashTotalMinor : nil
         }
         cashTimeline = CashFlowTimelineEngine.project(
             accounts: accounts, transactions: transactions, recurring: recurring,
@@ -1977,7 +1983,9 @@ final class AppModel: RecordOrchestrationHost {
 
         // Safe-to-Spend 输入装配走共享构建器（全项目唯一口径；首页/Siri/Agent 三处共用）
         // 余额来自快照（版本必须与本次发布一致；不一致视为不可信，交给引擎拒绝给数）
-        let usableSnapshot = financialSnapshot.flatMap { $0.ledgerVersion == version ? $0 : nil }
+        let usableSnapshot = financialSnapshot.flatMap {
+            ($0.ledgerVersion == version && $0.ledgerGeneration == ledgerGeneration) ? $0 : nil
+        }
         let input = SafeToSpendInputBuilder.build(
             transactions: transactions, accounts: accounts, categories: categories,
             recurring: recurring, incomeModel: incomeModel, goals: goalProgress.map(\.goal),
@@ -3167,6 +3175,7 @@ final class AppModel: RecordOrchestrationHost {
                 var transactionRows: [YuzhangDomain.Transaction] = []
                 var events: [EconomicEvent] = []
                 var version: Int64 = 0
+                var consistent = false
                 while true {
                     attempt += 1
                     let before = try await store.currentLedgerVersion()
@@ -3175,7 +3184,15 @@ final class AppModel: RecordOrchestrationHost {
                     events = try await store.fetchEvents()
                     let after = try await store.currentLedgerVersion()
                     version = after
-                    if before == after || attempt >= 3 { break }
+                    consistent = (before == after)
+                    if consistent || attempt >= 3 { break }
+                }
+                // **三次仍不一致就不产文件**（A-18）：
+                // 修前这里会继续走校验，校验只查引用完整性，抓不到"账户/分类/个人化数据来自不同版本"
+                // 的撕裂——用户拿到一个"看起来完整、恢复后不对"的备份，比没有备份更糟。
+                guard consistent else {
+                    notice("备份未生成：账本一直在变化（导出需要一份一致的快照）。等手头操作结束再试。", isError: true)
+                    return
                 }
                 // 自洽性校验：宁可不产出文件，也不给用户一个"看起来完整、恢复后不对"的备份
                 let problems = LedgerExporter.validateBackup(
@@ -3194,7 +3211,8 @@ final class AppModel: RecordOrchestrationHost {
                     ledgerVersion: version,
                     // **个人化数据也要备份**：标签、学到的词、小票拆分。
                     // 不带它们，换机后这些会**静默丢失**（账目却看起来完好）。
-                    personalization: try? await store.personalizationPayload()
+                    // 读失败不能静默成"没有个人化数据"（A-18）——那会让备份看起来完整。
+                    personalization: try await store.personalizationPayload()
                 )
                 exportFileURL = try ExportNaming.write(data, kind: .fullBackup, date: clock.now())
             } catch {
@@ -3659,7 +3677,9 @@ final class AppModel: RecordOrchestrationHost {
         defer { askInFlight = false }
 
         // 快照口径：版本必须与当前账本一致，否则视为不可信（门控会拦成 blocked）。
-        let trustSnapshot = financialSnapshot.flatMap { $0.ledgerVersion == ledgerVersion ? $0 : nil }
+        let trustSnapshot = financialSnapshot.flatMap {
+            ($0.ledgerVersion == ledgerVersion && $0.ledgerGeneration == ledgerGeneration) ? $0 : nil
+        }
         if DecisionEngine.isDecisionQuestion(question) {
             let answer = DecisionEngine.evaluate(
                 question: question, transactions: transactions, accounts: accounts,

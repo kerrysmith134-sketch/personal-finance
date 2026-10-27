@@ -492,10 +492,14 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory, Benefic
             let categories = try await fetchCategories()
             let tags = try await fetchBeneficiaryTags()
             let version = try await currentLedgerVersion()
+            let generation = try db.scalarInt(
+                "SELECT ledger_generation AS v FROM ledger_metadata WHERE id = 1"
+            ) ?? 0
             try db.execute("COMMIT")
             return LedgerReadSnapshot(
                 accounts: accounts, transactions: transactions,
-                categories: categories, beneficiaryTags: tags, ledgerVersion: version
+                categories: categories, beneficiaryTags: tags,
+                ledgerVersion: version, ledgerGeneration: generation
             )
         } catch {
             try? db.execute("ROLLBACK")
@@ -932,13 +936,17 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory, Benefic
     /// 三类都按**名字**重连：备份里的分类/标签 ID 是旧设备的随机 UUID，本机不可能相同。
     /// 单条失败**不中断整体**（记进报告由调用方呈现），因为"恢复 2 个标签失败"
     /// 不该阻止"另外 20 条学到的词"回来。
-    private func restorePersonalization(_ payload: BackupPersonalization) async throws -> Int {
+    /// **同步**恢复个人化数据（A-16）：分类 ID 已由调用方在写事务**之前**解析好，
+    /// 这里只做 SQL。写事务内一旦出现 `await`，同一连接上的其它写调用就可能落进未提交事务。
+    private func restorePersonalizationLocked(
+        _ payload: BackupPersonalization, categoryIDs: [String: CategoryID]
+    ) throws -> Int {
         var restored = 0
         // 1) 标签在**调用方**已提前建好（必须早于交易插入，见 `restoreBackup`），这里只计数。
         restored += payload.beneficiaryTags.count
-        // 2) 学到的词（分类按名字找或建，再落映射）
+        // 2) 学到的词（分类 ID 已解析好）
         for keyword in payload.learnedKeywords {
-            guard let category = try? await ensureCategory(named: keyword.categoryName) else { continue }
+            guard let categoryID = categoryIDs[keyword.categoryName] else { continue }
             try db.run(
                 """
                 INSERT INTO learned_category_keywords (keyword, category_id, source_merchant, learned_at, hit_count)
@@ -946,7 +954,7 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory, Benefic
                 ON CONFLICT(keyword) DO UPDATE SET category_id = excluded.category_id
                 """,
                 [
-                    .text(keyword.keyword), .text(category.id.rawValue.uuidString),
+                    .text(keyword.keyword), .text(categoryID.rawValue.uuidString),
                     keyword.sourceMerchant.map { .text($0) } ?? .null,
                     .text(ISO8601.string(from: Date())),
                 ]
@@ -960,9 +968,8 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory, Benefic
             let transactionID = TransactionID(split.transactionID)
             guard !(try db.rows("SELECT 1 FROM transactions WHERE id = ?",
                                  [.text(transactionID.rawValue.uuidString)])).isEmpty,
-                  let categoryRecord = try? await ensureCategory(named: split.categoryName)
+                  let categoryID = categoryIDs[split.categoryName]
             else { continue }
-            let categoryID = categoryRecord.id
             try db.run(
                 """
                 INSERT INTO transaction_category_splits
@@ -1440,17 +1447,20 @@ public struct LedgerReadSnapshot: Sendable {
     public let categories: [CategoryRecord]
     public let beneficiaryTags: [BeneficiaryTag]
     public let ledgerVersion: Int64
+    /// 账本世代（擦除时 +1）。快照/证据用它与版本共同判断"是否还是同一段账本"。
+    public let ledgerGeneration: Int64
 
     public init(
         accounts: [Account], transactions: [Transaction],
         categories: [CategoryRecord], beneficiaryTags: [BeneficiaryTag],
-        ledgerVersion: Int64
+        ledgerVersion: Int64, ledgerGeneration: Int64 = 0
     ) {
         self.accounts = accounts
         self.transactions = transactions
         self.categories = categories
         self.beneficiaryTags = beneficiaryTags
         self.ledgerVersion = ledgerVersion
+        self.ledgerGeneration = ledgerGeneration
     }
 }
 
@@ -1506,18 +1516,63 @@ extension LedgerStore {
         personalization: BackupPersonalization? = nil
     ) async throws -> RestoreReport {
         var report = RestoreReport()
-        try db.execute("BEGIN IMMEDIATE")
-        do {
-            // **标签必须在交易之前建**：备份里的交易带着源设备的 `beneficiary_tag_id`，
-            // 本机没有那个 ID 时插入会**外键失败**，整次恢复回滚（连账目都恢复不了）。
-            var beneficiaryRemap: [String: String] = [:]
-            if let personalization {
-                for tag in personalization.beneficiaryTags {
-                    if let created = try? await ensureBeneficiaryTag(named: tag.name) {
-                        beneficiaryRemap[tag.id.uuidString] = created.id.rawValue.uuidString
-                    }
+
+        // **A-16：所有需要 await 的准备都在写事务之前完成。**
+        // 写事务内一旦出现 `await`（即便只是同一个 actor 上的其它方法），写锁会被跨挂起点
+        // 长时间占用，而同一连接上的其它写调用可能落进这个**尚未提交**的事务。
+        // 代价：若主事务随后失败，预建的分类/商户/标签会留下——它们是不被账本引用的元数据行，
+        // 无害且下次恢复会复用；这比"写事务里挂起"安全得多。
+        var beneficiaryRemap: [String: String] = [:]
+        if let personalization {
+            for tag in personalization.beneficiaryTags {
+                if let created = try? await ensureBeneficiaryTag(named: tag.name) {
+                    beneficiaryRemap[tag.id.uuidString] = created.id.rawValue.uuidString
                 }
             }
+        }
+        var localCategoryIDs = Set(
+            try db.rows("SELECT id FROM categories").compactMap { $0["id"]?.text }
+        )
+        var remap: [String: CategoryID] = [:]
+        for (oldID, name) in categoryNames where !localCategoryIDs.contains(oldID) {
+            if let existing = try? await findCategory(named: name) {
+                remap[oldID] = existing.id
+                report.categoriesReused += 1
+            } else if let created = try? await createCategory(name: name, kind: .expense) {
+                remap[oldID] = created.id
+                localCategoryIDs.insert(created.id.rawValue.uuidString)
+                report.categoriesCreated += 1
+            }
+        }
+        var localMerchantIDs = Set(
+            try db.rows("SELECT id FROM merchants").compactMap { $0["id"]?.text }
+        )
+        var merchantRemap: [String: MerchantID] = [:]
+        for (oldID, name) in merchantNames where !localMerchantIDs.contains(oldID) {
+            if let existing = try? await findMerchant(normalizedName: MerchantNormalizer.normalize(name)) {
+                merchantRemap[oldID] = existing.id
+                report.merchantsReused += 1
+            } else if let created = try? await upsertMerchant(name: name, categoryID: nil) {
+                merchantRemap[oldID] = created.id
+                localMerchantIDs.insert(created.id.rawValue.uuidString)
+                report.merchantsCreated += 1
+            }
+        }
+        // 个人化数据（学习关键词 / 小票拆分）按分类名引用 → 事务前先解析成 ID
+        var personalizationCategoryIDs: [String: CategoryID] = [:]
+        if let personalization {
+            var names = Set(personalization.learnedKeywords.map(\.categoryName))
+            names.formUnion(personalization.categorySplits.map(\.categoryName))
+            for name in names {
+                if let category = try? await ensureCategory(named: name) {
+                    personalizationCategoryIDs[name] = category.id
+                }
+            }
+        }
+
+        try db.execute("BEGIN IMMEDIATE")
+        do {
+            // 标签已在事务前建好（见上方 A-16 说明），这里直接用映射。
             for account in accounts {
                 let before = try db.rows("SELECT 1 FROM accounts WHERE id = ?", [.text(account.id.rawValue.uuidString)])
                 if before.isEmpty {
@@ -1538,41 +1593,9 @@ extension LedgerStore {
                     report.accountsExisting += 1
                 }
             }
-            // 分类引用重连（v2 备份带分类名）：
-            // 备份里的分类 ID 是**旧设备的随机 UUID**，新库不可能相同。
-            // 名字是唯一能跨设备对齐的键——按名字找到/新建本机分类，再把交易指过去。
-            // 没有名字（v1 备份）时只能计数报告，不静默。
-            var remap: [String: CategoryID] = [:]
-            var localCategoryIDs = Set(
-                try db.rows("SELECT id FROM categories").compactMap { $0["id"]?.text }
-            )
-            for (oldID, name) in categoryNames {
-                if localCategoryIDs.contains(oldID) { continue }        // 同一台设备：ID 就是对的
-                if let existing = try? await findCategory(named: name) {
-                    remap[oldID] = existing.id
-                    report.categoriesReused += 1
-                } else if let created = try? await createCategory(name: name, kind: .expense) {
-                    remap[oldID] = created.id
-                    localCategoryIDs.insert(created.id.rawValue.uuidString)
-                    report.categoriesCreated += 1
-                }
-            }
-            // 商户同理：备份带名字就按名字重建（否则外键会直接拒绝整批插入）
-            var merchantRemap: [String: MerchantID] = [:]
-            var localMerchantIDs = Set(
-                try db.rows("SELECT id FROM merchants").compactMap { $0["id"]?.text }
-            )
-            for (oldID, name) in merchantNames {
-                if localMerchantIDs.contains(oldID) { continue }
-                if let existing = try? await findMerchant(normalizedName: MerchantNormalizer.normalize(name)) {
-                    merchantRemap[oldID] = existing.id
-                    report.merchantsReused += 1
-                } else if let created = try? await upsertMerchant(name: name, categoryID: nil) {
-                    merchantRemap[oldID] = created.id
-                    localMerchantIDs.insert(created.id.rawValue.uuidString)
-                    report.merchantsCreated += 1
-                }
-            }
+            // 分类重连映射已在上方（事务前）算好：
+            // 备份里的分类 ID 是旧设备的随机 UUID，名字是唯一能跨设备对齐的键。
+            // 商户映射同样已在事务前算好（否则外键会直接拒绝整批插入）。
 
             /// 本次恢复真正插入的交易 ID（事件失败时要连带回滚，见下方"幽灵账"处理）。
             var insertedTransactionIDs: [String] = []
@@ -1667,7 +1690,9 @@ extension LedgerStore {
             // 它们是"账本之外的个人化内容"，丢了不会有任何金额报警——
             // 所以要么一起成功，要么一起回滚，不能半途而废。
             if let personalization {
-                report.personalizationRestored += try await restorePersonalization(personalization)
+                report.personalizationRestored += try restorePersonalizationLocked(
+                    personalization, categoryIDs: personalizationCategoryIDs
+                )
             }
             // **恢复的真实内容变了，版本就必须推进**（A-15）。
             // 此前恢复全程不更新 `current_version`：恢复成功但版本不变，
@@ -2491,7 +2516,14 @@ extension LedgerStore: RecurringPlanPort {
 
 public struct WipeReport: Sendable {
     public let deletedRows: [String: Int]
+    /// 擦除后的账本世代（C-05）。清空前的快照/证据世代号更小 → 可据此判定"不是当前账本"。
+    public let ledgerGeneration: Int64
     public var total: Int { deletedRows.values.reduce(0, +) }
+
+    public init(deletedRows: [String: Int], ledgerGeneration: Int64 = 0) {
+        self.deletedRows = deletedRows
+        self.ledgerGeneration = ledgerGeneration
+    }
 }
 
 public protocol DataWipingPort: Sendable {
@@ -2508,6 +2540,11 @@ extension LedgerStore: DataWipingPort {
     /// 连接保持有效、失败可整回滚，清空后 App 立刻可用。
     ///
     /// 顺序按外键依赖从叶子到根，避免外键拒绝。
+    /// 当前账本世代（擦除时 +1）。版本在擦除后归 0，世代保证两段历史不混淆。
+    public func ledgerGeneration() async throws -> Int64 {
+        try db.scalarInt("SELECT ledger_generation AS v FROM ledger_metadata WHERE id = 1") ?? 0
+    }
+
     public func wipeAllData() async throws -> WipeReport {
         let tables = [
             "economic_effects", "economic_events",          // 事件与效应（余额重放的来源）
@@ -2529,10 +2566,17 @@ extension LedgerStore: DataWipingPort {
                 try db.execute("DELETE FROM \(table)")
                 if before > 0 { deleted[table] = Int(before) }
             }
-            // 账本版本归零：重放从一个干净的起点开始（不归零会让版本号虚高）
-            try db.execute("UPDATE ledger_metadata SET current_version = 0 WHERE id = 1")
+            // 账本版本归零 + **世代 +1**（C-05）：
+            // 只归零会让"擦除后的新账本"与"从未用过的账本"版本完全相同，
+            // 于是清空前的快照/缓存/证据可能被当成当前账本复用。世代号让两段历史永不混淆。
+            try db.execute(
+                "UPDATE ledger_metadata SET current_version = 0, ledger_generation = ledger_generation + 1 WHERE id = 1"
+            )
+            let generation = try db.scalarInt(
+                "SELECT ledger_generation AS v FROM ledger_metadata WHERE id = 1"
+            ) ?? 0
             try db.execute("COMMIT")
-            report = WipeReport(deletedRows: deleted)
+            report = WipeReport(deletedRows: deleted, ledgerGeneration: generation)
         } catch {
             try? db.execute("ROLLBACK")
             throw error
