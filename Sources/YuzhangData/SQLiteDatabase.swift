@@ -70,6 +70,15 @@ final class SQLiteDatabase: @unchecked Sendable {
         try queryRow(sql)?[column].flatMap { if case let .int(i) = $0 { return i } else { return nil } }
     }
 
+    /// 最近一条 `INSERT/UPDATE/DELETE` 实际影响的行数。
+    ///
+    /// 为什么必须有：`UPDATE ledger_metadata SET current_version = current_version + 1 WHERE id = 1`
+    /// 在**影响 0 行时并不报错**——于是"版本没推进"会被当成成功提交，
+    /// 缓存/快照/Widget 就会拿着旧版本当新版本用。版本推进必须校验 affected==1。
+    var changes: Int {
+        Int(sqlite3_changes(handle))
+    }
+
     func run(_ sql: String, _ binds: [SQLiteValue] = []) throws {
         let statement = try prepare(sql)
         defer { sqlite3_finalize(statement) }

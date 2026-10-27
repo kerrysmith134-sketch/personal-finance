@@ -36,6 +36,13 @@ public enum LedgerError: Error, Equatable, Sendable {
     /// 这是**拒绝写入**而不是警告：明细合计与交易金额一旦不等，
     /// 分类报表与账本总额就成了两套对不上的数字。宁可不拆（退回单一分类）。
     case splitTotalMismatch(expected: Int64, actual: Int64)
+
+    /// 提交前的业务不变量被破坏（事务已回滚）。
+    ///
+    /// 为什么需要这个 case：有些错误**不会自己报错**——`UPDATE … WHERE id = 1`
+    /// 影响 0 行、事件行写丢了、效应条数不对，都会"安静地成功"。
+    /// 这类问题必须在 COMMIT 之前抓住，否则账本会以"看起来完整"的形态落库。
+    case invariantViolation(String)
 }
 
 /// 用户编辑分类时的参数错误。

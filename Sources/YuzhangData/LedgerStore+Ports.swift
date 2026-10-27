@@ -1604,16 +1604,19 @@ extension LedgerStore {
         reason: String?,
         clock: YuzhangClock = SystemClock()
     ) async throws -> CorrectionOutcome {
-        let existing = try await fetchTransactions().first { $0.id == transactionID }
-        guard let transaction = existing else { throw LedgerError.unknownTransaction(transactionID.rawValue) }
-        // 已是终态的不能重复更正（幂等语义：第二次调用明确拒绝，而不是静默成功）
-        guard transaction.financialStatus == .active else {
-            throw LedgerError.correctionNotAllowed(status: transaction.financialStatus.rawValue)
-        }
         let now = clock.now()
 
         try db.execute("BEGIN IMMEDIATE")
         do {
+            // 状态必须**在事务内**重新确认：事务外的预检查只能当快速失败，
+            // 它与 BEGIN 之间可能被另一次并发操作改掉（并发冲销会写出两条关系链）。
+            guard let transaction = try fetchTransactionLocked(transactionID) else {
+                throw LedgerError.unknownTransaction(transactionID.rawValue)
+            }
+            guard transaction.financialStatus == .active else {
+                throw LedgerError.correctionNotAllowed(status: transaction.financialStatus.rawValue)
+            }
+
             try db.run(
                 "UPDATE transactions SET financial_status = ?, updated_at = ? WHERE id = ?",
                 [
@@ -1644,36 +1647,67 @@ extension LedgerStore {
                     .text(reason ?? ""), .text(ISO8601.string(from: now)),
                 ]
             )
-            try db.execute("UPDATE ledger_metadata SET current_version = current_version + 1 WHERE id = 1")
+
+            // 冲销关系链**写在事务内**：此前它在 COMMIT 之后插入，
+            // 插入失败就会留下"已冲销、但没有关系链"的半成品——而且不会回滚。
+            var relation: TransactionRelation?
+            if mode == .reverse {
+                let record = TransactionRelation(
+                    fromTransactionID: transactionID,
+                    toTransactionID: transactionID,   // 自关联：本条被冲销，等待用户重记
+                    type: .reversal,
+                    reason: reason,
+                    createdAt: now
+                )
+                try db.run(
+                    "INSERT INTO transaction_relations (id,from_transaction_id,to_transaction_id,relation_type,reason,created_at) VALUES (?,?,?,?,?,?)",
+                    [
+                        .text(record.id.uuidString), .text(transactionID.rawValue.uuidString),
+                        .text(transactionID.rawValue.uuidString), .text(TransactionRelationType.reversal.rawValue),
+                        reason.map { .text($0) } ?? .null, .text(ISO8601.string(from: now)),
+                    ]
+                )
+                relation = record
+            }
+
+            let version = try advanceLedgerVersionLocked()
+            try assertCorrectionInvariants(transactionID: transactionID, mode: mode, version: version)
             try db.execute("COMMIT")
+            return CorrectionOutcome(
+                mode: mode, transactionID: transactionID, relation: relation, newLedgerVersion: version
+            )
         } catch {
             try? db.execute("ROLLBACK")
             throw error
         }
+    }
 
-        // 冲销额外留关系链（delete 代表"从未发生"，不留业务关系）
-        var relation: TransactionRelation?
-        if mode == .reverse {
-            let record = TransactionRelation(
-                fromTransactionID: transactionID,
-                toTransactionID: transactionID,   // 自关联：本条被冲销，等待用户重记
-                type: .reversal,
-                reason: reason,
-                createdAt: now
-            )
-            try db.run(
-                "INSERT INTO transaction_relations (id,from_transaction_id,to_transaction_id,relation_type,reason,created_at) VALUES (?,?,?,?,?,?)",
-                [
-                    .text(record.id.uuidString), .text(transactionID.rawValue.uuidString),
-                    .text(transactionID.rawValue.uuidString), .text(TransactionRelationType.reversal.rawValue),
-                    reason.map { .text($0) } ?? .null, .text(ISO8601.string(from: now)),
-                ]
-            )
-            relation = record
+    /// 冲销/删除提交前的不变量：状态、事件作废、关系链、版本必须一致。
+    func assertCorrectionInvariants(transactionID: TransactionID, mode: CorrectionMode, version: Int64) throws {
+        let id = transactionID.rawValue.uuidString
+        let expected = mode == .delete ? FinancialStatus.deleted.rawValue : FinancialStatus.reversed.rawValue
+        guard let status = try db.rows("SELECT financial_status AS v FROM transactions WHERE id = ?", [.text(id)])
+            .first?["v"]?.text, status == expected else {
+            throw LedgerError.invariantViolation("更正后状态不对（期望 \(expected)）")
         }
-
-        let version = try await currentLedgerVersion()
-        return CorrectionOutcome(mode: mode, transactionID: transactionID, relation: relation, newLedgerVersion: version)
+        let liveEvents = try countLocked(
+            "SELECT COUNT(*) AS v FROM economic_events WHERE transaction_id = ? AND voided = 0", [.text(id)]
+        )
+        guard liveEvents == 0 else {
+            throw LedgerError.invariantViolation("更正后仍有未作废的事件（count=\(liveEvents)）")
+        }
+        if mode == .reverse {
+            let relations = try countLocked(
+                "SELECT COUNT(*) AS v FROM transaction_relations WHERE from_transaction_id = ? AND relation_type = ?",
+                [.text(id), .text(TransactionRelationType.reversal.rawValue)]
+            )
+            guard relations == 1 else {
+                throw LedgerError.invariantViolation("冲销关系链缺失或重复（count=\(relations)）")
+            }
+        }
+        guard try db.scalarInt("SELECT current_version AS v FROM ledger_metadata WHERE id = 1") == version else {
+            throw LedgerError.invariantViolation("版本未随之推进")
+        }
     }
 
     /// 清理孤儿的 AI 运行记录：进程被杀会留下永久 `running` 的行，
@@ -1745,42 +1779,61 @@ extension LedgerStore {
         clock: YuzhangClock = SystemClock()
     ) async throws -> Transaction {
         guard amendment.amountMinor > 0 else { throw LedgerError.invalidAmount }
+        let now = clock.now()
+
+        // **事务之前**读完所需数据：此前 `amend()` 在 `BEGIN IMMEDIATE` 之后
+        // 调用 `await fetchAccounts()` —— 写锁会被一次 actor 跳转拖住，
+        // 与"事务内不挂起"的契约冲突，也给并发写入留下了交错窗口。
         guard let original = try await fetchTransaction(transactionID) else {
             throw LedgerError.unknownTransaction(transactionID.rawValue)
         }
+
+        // **幂等查找必须早于状态检查**：重试时原记录已经是 reversed，
+        // 若先检查状态就会被 `correctionNotAllowed` 挡掉——于是"重试"变成报错，
+        // 调用方只能看到失败，而实际上第一次已经成功了。
+        let amendKey = amendIdempotencyKey(transactionID: transactionID, amendment: amendment)
+        if let existing = try existingTransaction(for: amendKey) {
+            try assertSameAmendment(existing, amendment)
+            return existing
+        }
+
         guard original.financialStatus == .active else {
             throw LedgerError.correctionNotAllowed(status: original.financialStatus.rawValue)
         }
-        let now = clock.now()
+        let allAccounts = try await fetchAccounts()
+        guard let account = allAccounts.first(where: { $0.id == amendment.accountID }) else {
+            throw LedgerError.accountNotFound(amendment.accountID)
+        }
+        guard account.status == .active else { throw LedgerError.accountArchived(account.id) }
+        var destination: Account?
+        if let destID = amendment.destinationAccountID {
+            guard let dest = allAccounts.first(where: { $0.id == destID }) else {
+                throw LedgerError.accountNotFound(destID)
+            }
+            destination = dest
+        }
+
         // 提交之后要拿它去做学习记录；块内局部变量在块外不可见，所以在这里先声明。
         var replacementForLearning: Transaction?
 
         try db.execute("BEGIN IMMEDIATE")
         do {
-            // 校验（与 record 同口径；用公开读取接口，账户数量级很小）
-            let allAccounts = try await fetchAccounts()
-            guard let account = allAccounts.first(where: { $0.id == amendment.accountID }) else {
-                throw LedgerError.accountNotFound(amendment.accountID)
+            // 事务内复核：预检查到 BEGIN 之间可能已被并发的第二次编辑改掉。
+            guard let lockedOriginal = try fetchTransactionLocked(transactionID) else {
+                throw LedgerError.unknownTransaction(transactionID.rawValue)
             }
-            guard account.status == .active else { throw LedgerError.accountArchived(account.id) }
-            var destination: Account?
-            if let destID = amendment.destinationAccountID {
-                guard let dest = allAccounts.first(where: { $0.id == destID }) else {
-                    throw LedgerError.accountNotFound(destID)
-                }
-                destination = dest
+            guard lockedOriginal.financialStatus == .active else {
+                throw LedgerError.correctionNotAllowed(status: lockedOriginal.financialStatus.rawValue)
             }
 
             // 新交易（新 ID；金额按账户币种同币种处理，差额由用户重新录入承担）
             let newID = TransactionID()
             // **商户不传就保留原值**：`TransactionAmendment.merchantID` 默认 nil，
             // 于是"只想改金额"的调用方会**静默清掉商户**。
-            // 这与"编辑丢归属"是同一类错误：不属于本次修改意图的属性不该被顺手抹掉。
-            // （当前没有"清空商户"这个用户意图，所以保留是安全的一侧。）
             let resolvedMerchantID = amendment.merchantID ?? original.merchantID
             let command = LedgerRecordCommand(
                 id: newID,
-                idempotencyKey: IdempotencyKey("amend-\(transactionID.rawValue.uuidString)-\(Int(now.timeIntervalSince1970))"),
+                idempotencyKey: amendKey,
                 type: amendment.type,
                 amount: Money(unchecked: amendment.amountMinor, currency: amendment.currency),
                 accountID: amendment.accountID,
@@ -1792,9 +1845,6 @@ extension LedgerStore {
                 source: .manual
             )
             let event = try EconomicEventFactory.makeEvent(for: command, account: account, destination: destination)
-            // **继承那些"不属于金额"的属性**：编辑是"冲销 + 重记一笔"，
-            // 而归属与报销状态不是用户这次要改的东西——丢了就是**静默**丢失
-            // （金额变了，这些"看起来"当然该保留，所以用户根本不会去检查）。
             let replacement = Transaction(
                 id: newID, accountID: amendment.accountID,
                 destinationAccountID: amendment.destinationAccountID, type: amendment.type,
@@ -1819,14 +1869,19 @@ extension LedgerStore {
                        [.text(transactionID.rawValue.uuidString)])
             // 原记录的**分类拆分**要清掉：它是按交易 ID 直查的，没有 `countsTowardTotals`
             // 那层保护。留着就会把已作废的金额重复算进分类报表。
-            // （新记录**不继承**拆分：金额可能已经改了，而拆分合计必须等于金额——
-            //   继承一份对不上的拆分会被写入路径的硬规则拒绝。用户若需要，重新拆一次。）
             try db.run("DELETE FROM transaction_category_splits WHERE transaction_id = ?",
                        [.text(transactionID.rawValue.uuidString)])
 
-            // 新记录 + 事件 + 关系链 + 版本 + 审计
+            // 新记录 + 事件 + 幂等记录 + 关系链
             try Self.insertTransactionRow(db, replacement)
             try Self.insertEventRow(db, event, createdAt: now)
+            try db.run(
+                "INSERT INTO transaction_operations (id,idempotency_key,operation_type,transaction_id,created_at) VALUES (?,?,?,?,?)",
+                [
+                    .text(UUID().uuidString), .text(amendKey.rawValue), .text("amend"),
+                    .text(newID.rawValue.uuidString), .text(ISO8601.string(from: now)),
+                ]
+            )
             try db.run(
                 "INSERT INTO transaction_relations (id,from_transaction_id,to_transaction_id,relation_type,reason,created_at) VALUES (?,?,?,?,?,?)",
                 [
@@ -1835,12 +1890,15 @@ extension LedgerStore {
                     .text(reason ?? "编辑更正"), .text(ISO8601.string(from: now)),
                 ]
             )
-            try db.execute("UPDATE ledger_metadata SET current_version = current_version + 1 WHERE id = 1")
+            let version = try advanceLedgerVersionLocked()
             try Self.insertAuditRow(db, AuditEvent(
                 actorType: .user, actorID: nil, actionType: .amendTransaction,
                 targetType: "transaction", targetID: newID.rawValue.uuidString,
                 result: reason ?? "编辑更正", createdAt: now
             ))
+            try assertAmendInvariants(
+                originalID: transactionID, replacementID: newID, event: event, version: version
+            )
             replacementForLearning = replacement
             try db.execute("COMMIT")
         } catch {
@@ -1848,16 +1906,84 @@ extension LedgerStore {
             throw error
         }
         // **事后纠正也要学**（事务提交之后做，失败不影响账目）。
-        //
-        // 用户的原话是"手动调整之后，AI 就应该学习并记住"——他说的"手动调整"
-        // **既包括确认卡上改，也包括事后在详情里改**。此前只有前者会学习，
-        // 于是"我先随便记、回头再改"这条最自然的用法**完全白费**
-        // （改了分类，系统装作没看见）。
         if let replacementForLearning {
             await learnFromAmendment(original: original, replacement: replacementForLearning)
             return replacementForLearning
         }
         throw LedgerError.unknownTransaction(transactionID.rawValue)
+    }
+
+    /// 编辑更正的幂等键：由**内容**决定（不是时间戳）。
+    ///
+    /// 约束：同样的交易 + 同样的编辑内容 → 同样的键 → 重试回到同一笔；
+    /// 不同内容 → 不同的键 → 不会把两次不同编辑错误合并。
+    func amendIdempotencyKey(transactionID: TransactionID, amendment: TransactionAmendment) -> IdempotencyKey {
+        let fields = [
+            transactionID.rawValue.uuidString,
+            amendment.type.rawValue,
+            String(amendment.amountMinor),
+            amendment.currency.rawValue,
+            amendment.accountID.rawValue.uuidString,
+            amendment.destinationAccountID?.rawValue.uuidString ?? "-",
+            ISO8601.string(from: amendment.occurredAt),
+            amendment.merchantID?.rawValue.uuidString ?? "-",
+            amendment.categoryID?.rawValue.uuidString ?? "-",
+            amendment.note ?? "-",
+        ]
+        return IdempotencyKey("amend-" + fields.joined(separator: "|"))
+    }
+
+    /// 同键的编辑必须同内容（否则是冲突，不是重试）。
+    func assertSameAmendment(_ existing: Transaction, _ amendment: TransactionAmendment) throws {
+        func sameInstant(_ a: Date, _ b: Date) -> Bool { abs(a.timeIntervalSince(b)) < 1 }
+        let same =
+            existing.type == amendment.type
+            && existing.amount.minorUnits == amendment.amountMinor
+            && existing.amount.currency == amendment.currency
+            && existing.accountID == amendment.accountID
+            && existing.destinationAccountID == amendment.destinationAccountID
+            && sameInstant(existing.occurredAt, amendment.occurredAt)
+            && existing.note == amendment.note
+            && (amendment.merchantID == nil || existing.merchantID == amendment.merchantID)
+            && existing.categoryID == amendment.categoryID
+        guard same else {
+            throw LedgerError.idempotencyConflict(existingTransactionID: existing.id)
+        }
+    }
+
+    /// 编辑更正提交前的不变量：原记录已冲销、新记录与事件成套、关系链唯一、版本已推进。
+    func assertAmendInvariants(
+        originalID: TransactionID, replacementID: TransactionID, event: EconomicEvent, version: Int64
+    ) throws {
+        let original = originalID.rawValue.uuidString
+        let replacement = replacementID.rawValue.uuidString
+        guard try db.rows("SELECT financial_status AS v FROM transactions WHERE id = ?", [.text(original)])
+            .first?["v"]?.text == FinancialStatus.reversed.rawValue else {
+            throw LedgerError.invariantViolation("编辑后原记录未冲销")
+        }
+        let liveOriginalEvents = try countLocked(
+            "SELECT COUNT(*) AS v FROM economic_events WHERE transaction_id = ? AND voided = 0", [.text(original)]
+        )
+        guard liveOriginalEvents == 0 else {
+            throw LedgerError.invariantViolation("原记录仍有未作废事件（count=\(liveOriginalEvents)）")
+        }
+        guard try countLocked("SELECT COUNT(*) AS v FROM transactions WHERE id = ?", [.text(replacement)]) == 1 else {
+            throw LedgerError.invariantViolation("替代交易缺失")
+        }
+        guard try countLocked(
+            "SELECT COUNT(*) AS v FROM economic_effects WHERE event_id = ?", [.text(event.id.rawValue.uuidString)]
+        ) >= 1 else {
+            throw LedgerError.invariantViolation("替代交易的效应缺失")
+        }
+        guard try countLocked(
+            "SELECT COUNT(*) AS v FROM transaction_relations WHERE from_transaction_id = ? AND to_transaction_id = ?",
+            [.text(original), .text(replacement)]
+        ) == 1 else {
+            throw LedgerError.invariantViolation("编辑关系链缺失或重复")
+        }
+        guard try db.scalarInt("SELECT current_version AS v FROM ledger_metadata WHERE id = 1") == version else {
+            throw LedgerError.invariantViolation("版本未随之推进")
+        }
     }
 
     /// 把一次事后纠正变成学习信号。

@@ -182,6 +182,8 @@ public actor LedgerStore {
         do {
             // 1. Idempotency check（返回第一次结果）
             if let existing = try existingTransaction(for: command.idempotencyKey) {
+                // 同键**不同请求**不能被当成重试返回旧结果（会静默吞掉第二笔）。
+                try assertSameRequest(existing, command)
                 try db.execute("ROLLBACK")
                 return (existing, false)
             }
@@ -218,10 +220,12 @@ public actor LedgerStore {
             )
             try insertTransaction(transaction, idempotencyKey: command.idempotencyKey)
             try insertEvent(event, createdAt: now)
-            // 10. LedgerVersion 原子递增
-            try db.run("UPDATE ledger_metadata SET current_version = current_version + 1 WHERE id = 1")
+            // 10. LedgerVersion 原子递增（必须恰好推进 1 行，否则抛错回滚）
+            let version = try advanceLedgerVersionLocked()
             // 11. Audit
             try insertAudit(.init(actorType: .user, actorID: command.principal.rawValue, actionType: .recordTransaction, targetType: "transaction", targetID: command.id.rawValue.uuidString, result: "ok", createdAt: now))
+            // 11.5 **提交前不变量**：交易/事件/效应/版本必须成套存在
+            try assertRecordInvariants(transaction, event: event, version: version)
             // 12. COMMIT
             try db.execute("COMMIT")
             return (transaction, true)
@@ -325,7 +329,7 @@ public actor LedgerStore {
         return account
     }
 
-    private func existingTransaction(for key: IdempotencyKey) throws -> Transaction? {
+    func existingTransaction(for key: IdempotencyKey) throws -> Transaction? {
         let rows = try db.rows(
             "SELECT transaction_id FROM transaction_operations WHERE idempotency_key = ?",
             [.text(key.rawValue)]
@@ -335,7 +339,105 @@ public actor LedgerStore {
         return try fetchTransactionLocked(TransactionID(txID))
     }
 
-    private func fetchTransactionLocked(_ id: TransactionID) throws -> Transaction? {
+    // MARK: - 仅测试入口（internal，@testable 才能看见）
+
+    /// **仅供测试**在账本连接上执行维护/故障注入 SQL（例如建一个必定失败的触发器，
+    /// 验证"失败必须整笔回滚"）。生产代码不要调用：它会绕过所有业务约束。
+    func executeForTesting(_ sql: String) throws {
+        try db.execute(sql)
+    }
+
+    /// **仅供测试**的只读查询（用来核对事务提交后的行数与字段）。
+    func rowsForTesting(_ sql: String, _ binds: [SQLiteValue] = []) throws -> [[String: SQLiteValue]] {
+        try db.rows(sql, binds)
+    }
+
+    // MARK: - 事务内不变量（阶段 A：账本原子性）
+
+    /// **事务内唯一的版本推进点**：必须恰好影响 1 行。
+    ///
+    /// 为什么不能直接写 `UPDATE … + 1`：SQLite 在**影响 0 行时不报错**，
+    /// 于是"版本没推进"会被静默当成成功提交——缓存、快照与 Widget 随后
+    /// 就会拿旧版本当新版本用，而且没有任何日志能看出问题。
+    @discardableResult
+    func advanceLedgerVersionLocked() throws -> Int64 {
+        try db.run("UPDATE ledger_metadata SET current_version = current_version + 1 WHERE id = 1")
+        let affected = db.changes
+        guard affected == 1 else {
+            throw LedgerError.invariantViolation("账本版本未推进（affected=\(affected)）")
+        }
+        guard let version = try db.scalarInt("SELECT current_version AS v FROM ledger_metadata WHERE id = 1") else {
+            throw LedgerError.invariantViolation("读不到账本版本")
+        }
+        return version
+    }
+
+    /// 同一个幂等键必须对应**同一个请求**。
+    ///
+    /// 同键不同内容 = 用户改了金额/账户后又点了一次（或调用方复用了键）。
+    /// 此时若按"重试"返回旧交易，第二次录入会被**静默吞掉**——账对不上，
+    /// 而且用户以为自己记了两笔。宁可明确报冲突。
+    func assertSameRequest(_ existing: Transaction, _ command: LedgerRecordCommand) throws {
+        func sameInstant(_ a: Date, _ b: Date) -> Bool { abs(a.timeIntervalSince(b)) < 1 }
+        let sameContent =
+            existing.type == command.type
+            && existing.amount.minorUnits == command.amount.minorUnits
+            && existing.amount.currency == command.amount.currency
+            && existing.accountID == command.accountID
+            && existing.destinationAccountID == command.destinationAccountID
+            && sameInstant(existing.occurredAt, command.occurredAt)
+            && existing.merchantID == command.merchantID
+            && existing.categoryID == command.categoryID
+            && existing.note == command.note
+            // **故意不比较 `source`**：它是"从哪个入口记的"（App/Siri/文字/语音/小票），
+            // 不是财务内容。同一句话从两个入口进来必须去重（跨进程写入测试就是这条），
+            // 把它算进指纹会让合法的重试变成"冲突"。
+            // 但金额/币种/账户/时间/商户/分类/备注不同 = 不同请求，必须报冲突。
+        guard sameContent else {
+            throw LedgerError.idempotencyConflict(existingTransactionID: existing.id)
+        }
+    }
+
+    /// 提交前的记账不变量：交易、事件、效应、版本必须**成套**存在。
+    ///
+    /// 这些检查之所以不冗余：每一行都是"不写也不会报错"的写入。
+    /// 只要有一行悄悄没落库，账本就会以"看起来完整"的形态提交。
+    func assertRecordInvariants(_ transaction: Transaction, event: EconomicEvent, version: Int64) throws {
+        let id = transaction.id.rawValue.uuidString
+        let txCount = try countLocked("SELECT COUNT(*) AS v FROM transactions WHERE id = ?", [.text(id)])
+        guard txCount == 1 else {
+            throw LedgerError.invariantViolation("交易行缺失（count=\(txCount)）")
+        }
+        let eventCount = try countLocked(
+            "SELECT COUNT(*) AS v FROM economic_events WHERE transaction_id = ? AND voided = 0",
+            [.text(id)]
+        )
+        guard eventCount == 1 else {
+            throw LedgerError.invariantViolation("经济事件缺失（count=\(eventCount)）")
+        }
+        let effectCount = try countLocked(
+            "SELECT COUNT(*) AS v FROM economic_effects WHERE event_id = ?",
+            [.text(event.id.rawValue.uuidString)]
+        )
+        guard effectCount >= 1 else {
+            throw LedgerError.invariantViolation("经济效应缺失")
+        }
+        if transaction.type == .transfer, effectCount != 2 {
+            throw LedgerError.invariantViolation("转账应有 2 条效应（actual=\(effectCount)）")
+        }
+        let stored = try db.scalarInt("SELECT current_version AS v FROM ledger_metadata WHERE id = 1")
+        guard stored == version else {
+            throw LedgerError.invariantViolation("版本不一致（db=\(String(describing: stored)) expected=\(version)）")
+        }
+    }
+
+    /// 事务内计数（只用于不变量断言）。
+    func countLocked(_ sql: String, _ binds: [SQLiteValue]) throws -> Int {
+        guard let row = try db.rows(sql, binds).first, case .int(let n)? = row["v"] else { return 0 }
+        return Int(n)
+    }
+
+    func fetchTransactionLocked(_ id: TransactionID) throws -> Transaction? {
         let rows = try db.rows("SELECT * FROM transactions WHERE id = ?", [.text(id.rawValue.uuidString)])
         guard let row = rows.first else { return nil }
         guard let transaction = Self.transaction(from: row) else {
