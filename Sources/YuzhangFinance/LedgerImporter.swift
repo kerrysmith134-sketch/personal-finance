@@ -146,7 +146,10 @@ public enum CSVImporter {
                 skippedInactive += 1; continue
             }
             // Normalize：金额 → minor units（恒正）；超 Int64 的巨额行报错而非 trap（R10 发现）
-            let scaled = amount * 100
+            // **按币种的最小单位换算**（C-35）：日元/韩元没有小数位，一律 ×100 会放大 100 倍。
+            let scale = currency.minorUnitScale
+            var scaled = amount
+            for _ in 0..<scale { scaled *= 10 }
             guard scaled <= Decimal(Int64.max) else {
                 errors.append(ImportError(line: lineNo, reason: "amount 超出可表示范围")); continue
             }
@@ -282,7 +285,11 @@ public enum CSVImporter {
     static func resolveAccount(
         named name: String, currency: CurrencyCode, in accounts: [Account], ledger: any LedgerPort
     ) async throws -> Account {
-        if let existing = accounts.first(where: { $0.name == name }) { return existing }
+        // **名字 + 币种**才匹配（C-34）：只按名字会把日元行塞进人民币账户，
+        // 随后被 `currencyMismatch` 拒绝，整行导入失败。
+        if let existing = accounts.first(where: { $0.name == name && $0.currency == currency }) {
+            return existing
+        }
         return try await ledger.ensureAccount(name: name, type: .cash, currency: currency)
     }
 

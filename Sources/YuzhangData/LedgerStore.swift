@@ -186,7 +186,11 @@ public actor LedgerStore {
     /// LedgerPort：转账对方占位账户（同名单一账户）。
     @discardableResult
     public func ensureAccount(name: String, type: AccountType, currency: CurrencyCode) async throws -> Account {
-        if let existing = try await fetchAccounts().first(where: { $0.name == name }) {
+        // **名字 + 币种**才算同一个账户（C-34）：只看名字时，
+        // 「现金(CNY)」会被日元行复用 → 外币金额被记进人民币账户。
+        if let existing = try await fetchAccounts().first(where: {
+            $0.name == name && $0.currency == currency
+        }) {
             return existing
         }
         return try await createAccount(name: name, type: type, currency: currency)

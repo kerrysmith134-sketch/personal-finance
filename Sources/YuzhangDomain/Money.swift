@@ -18,6 +18,23 @@ public struct CurrencyCode: Hashable, Codable, Sendable, RawRepresentable, Custo
     public static let eur = CurrencyCode(unchecked: "EUR")
 
     public var description: String { rawValue }
+
+    /// 该币种的**最小单位指数**（C-35）：1 元 = 10^scale 个最小单位。
+    ///
+    /// 修前导入对所有币种一律 ×100：日元没有小数位，JPY 账单的 ¥1000 会被记成
+    /// 1000×100 minor units（放大 100 倍），而且不会报错。
+    /// 只列**确定**的无小数币种；未列出的按 2 位（绝大多数 ISO 4217 币种）。
+    public var minorUnitScale: Int {
+        switch rawValue.uppercased() {
+        case "JPY", "KRW", "VND", "CLP", "ISK", "XAF", "XOF", "XPF", "BIF", "DJF",
+             "GNF", "KMF", "MGA", "PYG", "RWF", "UGX", "VUV", "XAG", "XAU":
+            return 0
+        case "BHD", "IQD", "JOD", "KWD", "LYD", "OMR", "TND":
+            return 3
+        default:
+            return 2
+        }
+    }
 }
 
 // Money（INV-01 真值语义）：minorUnits 恒正，方向由 TransactionType/EconomicEffect 决定。
