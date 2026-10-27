@@ -61,9 +61,16 @@ public enum ScenarioEngine {
         let horizon = Double(question.horizonDays)
         let deltaDaily = (Double(question.monthlyExpenseDeltaMinor) - Double(question.monthlyIncomeDeltaMinor)) / 30.0
 
-        let baseEnd = Int64((Double(available) + netDailyBase * horizon).rounded())
-        let scenarioEnd = Int64((Double(available) + (netDailyBase - deltaDaily) * horizon).rounded())
-        let baseMin = Int64((Double(available) + netDailyBase * horizon).rounded()) // 匀速假设下最低点=终点
+        // `Int64(Double)` 越界会 **trap**（不是抛错）：先用 clamping 兜住（C-23）。
+        func toMinor(_ value: Double) -> Int64 {
+            guard value.isFinite else { return value.sign == .minus ? Int64.min : Int64.max }
+            if value >= Double(Int64.max) { return Int64.max }
+            if value <= Double(Int64.min) { return Int64.min }
+            return Int64(value.rounded())
+        }
+        let baseEnd = toMinor(Double(available) + netDailyBase * horizon)
+        let scenarioEnd = toMinor(Double(available) + (netDailyBase - deltaDaily) * horizon)
+        let baseMin = baseEnd   // 匀速假设下最低点=终点（C-10 仍未改；此处只保证不溢出）
         let scenarioMin = scenarioEnd
 
         var breach: Date?
@@ -97,6 +104,9 @@ public enum ScenarioEngine {
             guard t.amount.currency == currency, t.type != .transfer, containsHalfOpen(t.occurredAt, interval) else { continue }
             if t.type == .income { income += Double(t.amount.minorUnits) }
             if t.type == .expense { expense += Double(t.amount.minorUnits) }
+            // **退款冲减支出**（C-21）：修前 `.refund` 两个分支都不进，情景推演里
+            // 退款对净节奏贡献 0——与现金流口径（`.refund: expense -= …`）不一致。
+            if t.type == .refund { expense -= Double(t.amount.minorUnits) }
         }
         return (income - expense) / 30.0
     }

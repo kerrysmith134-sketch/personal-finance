@@ -263,7 +263,9 @@ public enum ClaimVerifier {
 
     /// 证据覆盖率 = 被支持的主张 / 全部主张。Release Gate 要求 100%。
     public static func coverage(of claims: [Claim]) -> Double {
-        guard !claims.isEmpty else { return 1 }
+        // **没有主张 ≠ 100% 覆盖**（C-13）：空集合既没有可验证对象，也没有证据，
+        // 记为"满覆盖"会让 Gate 在"什么都没验证"时通过。0 才是诚实的。
+        guard !claims.isEmpty else { return 0 }
         let supported = claims.filter { verify($0).supported }.count
         return Double(supported) / Double(claims.count)
     }

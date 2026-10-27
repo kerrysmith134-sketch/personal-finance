@@ -1,5 +1,6 @@
 import Foundation
 import YuzhangDomain
+import YuzhangShared
 
 // Financial OS 级能力（本轮）：
 // 1) CashFlowTimelineEngine —— 30 天现金流轨迹（曲线/最低点/击穿日），不再只给一个数字
@@ -79,13 +80,34 @@ public enum CashFlowTimelineEngine {
         let startOfToday = calendar.startOfDay(for: reference)
 
         for offset in 1...days {
-            balance += Int64(netDaily.rounded())
+            // 溢出保护（C-23）：Double→Int64 与累加都可能越界；饱和并留日志，
+            // 绝不回绕成一个"看起来正常"的负数。
+            let daily = Int64(clamping: Int64(netDaily.rounded()))
+            let (nextBalance, overflowed) = balance.addingReportingOverflow(daily)
+            if overflowed {
+                YuzhangLog.warning("现金流轨迹累加溢出，已饱和到边界")
+                balance = daily >= 0 ? Int64.max : Int64.min
+            } else {
+                balance = nextBalance
+            }
             if let obligations = obligationsByDay[offset] {
-                balance -= obligations
+                let (next, overflowed) = balance.subtractingReportingOverflow(obligations)
+                if overflowed {
+                    YuzhangLog.warning("现金流轨迹扣减义务溢出，已饱和到边界")
+                    balance = Int64.min
+                } else {
+                    balance = next
+                }
             }
             if let income = expectedIncomeMinor, let due = incomeDueDate,
                calendar.startOfDay(for: due) == calendar.date(byAdding: .day, value: offset, to: startOfToday) {
-                balance += income
+                let (next, overflowed) = balance.addingReportingOverflow(income)
+                if overflowed {
+                    YuzhangLog.warning("现金流轨迹加收入溢出，已饱和到边界")
+                    balance = Int64.max
+                } else {
+                    balance = next
+                }
             }
             let date = calendar.date(byAdding: .day, value: offset, to: reference) ?? reference
             let point = CashFlowPoint(date: date, balanceMinor: balance)

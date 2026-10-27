@@ -102,7 +102,9 @@ final class TrustPlaneTests: XCTestCase {
         let bad = Claim(statement: "你该少花点", kind: .numeric, evidence: [])
         XCTAssertEqual(ClaimVerifier.coverage(of: [good]), 1.0, accuracy: 0.0001)
         XCTAssertEqual(ClaimVerifier.coverage(of: [good, bad]), 0.5, accuracy: 0.0001)
-        XCTAssertEqual(ClaimVerifier.coverage(of: []), 1.0, accuracy: 0.0001, "无主张视为无缺口")
+        // **空主张不是满覆盖**（C-13）：没有可验证主张 = 没有证据，
+        // 记为 1.0 会让 Gate 在"什么都没验证"时通过。
+        XCTAssertEqual(ClaimVerifier.coverage(of: []), 0.0, accuracy: 0.0001, "无主张即无覆盖")
     }
 
     // MARK: 策略注册表

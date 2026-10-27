@@ -2805,11 +2805,18 @@ final class AppModel: RecordOrchestrationHost {
     func writeWidgetSnapshot() {
         guard let state = homeState else { return }
         let safeText: String
+        var safeIsApproximate: Bool?
         switch state.safeToSpend {
-        case .exact(let minor), .approximate(let minor):
+        case .exact(let minor):
+            // 确定值**不加"约"**（C-04）：估算与事实在小组件上必须可区分。
+            safeText = YZMoney.format(minor: minor, approximate: false)
+            safeIsApproximate = false
+        case .approximate(let minor):
             safeText = YZMoney.format(minor: minor, approximate: true)
+            safeIsApproximate = true
         case .unavailable:
             safeText = "—"
+            safeIsApproximate = nil
         }
         // 预算预警：超支优先于偏快（小组件上最有行动价值的一句话）
         let alert: String? = {
@@ -2837,7 +2844,10 @@ final class AppModel: RecordOrchestrationHost {
             healthText: sheet == nil ? "数据不足" : "净值 " + YZMoney.format(minor: sheet!.netWorthMinor),
             updatedAt: clock.now(),
             budgetAlert: alert,
-            dataCompleteness: widgetTrustSnapshot?.completeness.rawValue
+            dataCompleteness: widgetTrustSnapshot?.completeness.rawValue,
+            safeToSpendIsApproximate: safeIsApproximate,
+            ledgerVersion: ledgerVersion,
+            ledgerGeneration: ledgerGeneration
         )
         WidgetSnapshotStore.write(snapshot)
     }

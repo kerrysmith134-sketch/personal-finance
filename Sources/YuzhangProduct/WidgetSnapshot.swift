@@ -24,6 +24,14 @@ public struct WidgetSnapshot: Codable, Sendable, Equatable {
     public let updatedAt: Date
     /// 预算偏快/超支的一句话（无则 nil）——小组件上最有行动价值的信息
     public let budgetAlert: String?
+    /// "可放心使用"这个数字是不是近似值（C-04）。
+    /// 修前 `.exact` 与 `.approximate` 走同一个格式化分支、都按"约"展示——
+    /// 确定值与估算值在小组件上 indistinguishable，等于把估算当事实。
+    public let safeToSpendIsApproximate: Bool?
+    /// 写入这份快照时的账本版本与世代（C-03）。
+    /// 小组件据此判断快照是否落后于账本（此前只有 `updatedAt`，无法与账本对齐）。
+    public let ledgerVersion: Int64?
+    public let ledgerGeneration: Int64?
     /// 写入这份快照时账本的完整性（B-43）。
     /// 小组件据此在数字旁标注"暂定/数据不完整"，而不是把不完整数据当确定值展示。
     /// 旧快照没有这个字段 → 解码为 nil（显示时按 unknown 处理）。
@@ -35,6 +43,9 @@ public struct WidgetSnapshot: Codable, Sendable, Equatable {
         safeToSpendText: String, monthSpentText: String, monthProgressPercent: Int,
         healthText: String, updatedAt: Date, budgetAlert: String?,
         dataCompleteness: String? = nil,
+        safeToSpendIsApproximate: Bool? = nil,
+        ledgerVersion: Int64? = nil,
+        ledgerGeneration: Int64? = nil,
         schemaVersion: Int = WidgetSnapshot.currentSchemaVersion
     ) {
         self.schemaVersion = schemaVersion
@@ -45,6 +56,9 @@ public struct WidgetSnapshot: Codable, Sendable, Equatable {
         self.updatedAt = updatedAt
         self.budgetAlert = budgetAlert
         self.dataCompleteness = dataCompleteness
+        self.safeToSpendIsApproximate = safeToSpendIsApproximate
+        self.ledgerVersion = ledgerVersion
+        self.ledgerGeneration = ledgerGeneration
     }
 
     /// **向前兼容**：缺 `schemaVersion` 的旧快照按 1 处理；
@@ -59,6 +73,9 @@ public struct WidgetSnapshot: Codable, Sendable, Equatable {
         updatedAt = try container.decode(Date.self, forKey: .updatedAt)
         budgetAlert = try container.decodeIfPresent(String.self, forKey: .budgetAlert)
         dataCompleteness = try container.decodeIfPresent(String.self, forKey: .dataCompleteness)
+        safeToSpendIsApproximate = try container.decodeIfPresent(Bool.self, forKey: .safeToSpendIsApproximate)
+        ledgerVersion = try container.decodeIfPresent(Int64.self, forKey: .ledgerVersion)
+        ledgerGeneration = try container.decodeIfPresent(Int64.self, forKey: .ledgerGeneration)
     }
 }
 

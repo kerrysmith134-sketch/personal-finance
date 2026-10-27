@@ -575,6 +575,19 @@ App 宿主 `testEventsLoadFailureKeepsPreviousEventsAndFlagsIncomplete`（真实
 > 一个细节：键里的日期用**天粒度**而不是秒——按秒会把"手抖两秒内两次提交"当成不同内容，
 > 反而放行了重复提交（这个回归被 `IdempotencySemanticsTests` 当场抓到）。
 
+## 阶段 E（第八批）：小组件版本/精确度、覆盖率语义、情景口径（2026-10-27）
+
+| 编号 | 问题 | 修法 |
+| --- | --- | --- |
+| **C-03** | Widget 快照不保存账本版本 → 无法判断是否落后于账本 | `WidgetSnapshot` 增加 `ledgerVersion`/`ledgerGeneration`（旧快照解码为 nil）；App 写入时带上 |
+| **C-04** | Widget 把 `.exact` 与 `.approximate` 都按"约"格式化，确定值与估算值不可区分 | 增加 `safeToSpendIsApproximate`；`exact` 不再加"约" |
+| **C-13** | 空主张集合覆盖率为 1.0（什么都没验证却算满覆盖） | 改为 0.0，并更新既有测试断言 + 注释说明理由 |
+| **C-21** | 情景引擎的净节奏不计退款（与现金流口径不一致） | `.refund` 冲减支出，与 `CashflowEngine` 同口径 |
+| **C-23** | 现金流轨迹/情景的 Double→Int64 与累加可能 trap/回绕 | 轨迹用 `reportingOverflow` 饱和 + 日志；情景用 `clamping` 转换 |
+
+**测试**：`WidgetSnapshotVersionAndPrecisionTests`（2 条：字段透传、旧快照解码为 nil）、
+`TrustPlaneTests.testCoverageReport`（空集合=0 的新断言）。
+
 ## 下一步（阶段 B/C/D 的入口）
 
 按收敛方案与三份核实报告的交叉结论，优先级如下（**每条都要有失败注入或等价证明**）：
