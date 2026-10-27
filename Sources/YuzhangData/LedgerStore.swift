@@ -310,8 +310,17 @@ public actor LedgerStore {
 
     // MARK: - Reads
 
+    /// 当前账本版本。
+    ///
+    /// **元数据行缺失不是"版本 0"**（C-51）：那会把"账本结构异常"伪装成"全新账本"，
+    /// 上层会照常发布结论。缺失即抛错，由调用方按"读不到"处理（refresh 会标记失败）。
     public func currentLedgerVersion() async throws -> Int64 {
-        try db.scalarInt("SELECT current_version AS v FROM ledger_metadata WHERE id = 1") ?? 0
+        guard let version = try db.scalarInt(
+            "SELECT current_version AS v FROM ledger_metadata WHERE id = 1"
+        ) else {
+            throw LedgerError.invariantViolation("账本元数据行缺失，无法读取版本")
+        }
+        return version
     }
 
     public func fetchTransaction(_ id: TransactionID) async throws -> Transaction? {
@@ -487,6 +496,12 @@ public actor LedgerStore {
     /// 就会拿旧版本当新版本用，而且没有任何日志能看出问题。
     @discardableResult
     func advanceLedgerVersionLocked() throws -> Int64 {
+        // 上限检查（C-51）：Int64.max + 1 会回绕成负数，版本单调性被破坏。
+        // 真实使用到不了，但"不可能"不该是唯一防线。
+        if let current = try db.scalarInt("SELECT current_version AS v FROM ledger_metadata WHERE id = 1"),
+           current >= Int64.max {
+            throw LedgerError.invariantViolation("账本版本已达上限，拒绝继续推进")
+        }
         try db.run("UPDATE ledger_metadata SET current_version = current_version + 1 WHERE id = 1")
         let affected = db.changes
         guard affected == 1 else {

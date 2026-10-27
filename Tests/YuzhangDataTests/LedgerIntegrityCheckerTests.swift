@@ -112,3 +112,45 @@ final class LedgerIntegrityCheckerTests: XCTestCase {
         XCTAssertTrue(report.issues.contains { $0.kind == .effectWithoutAccount }, "\(report.issues)")
     }
 }
+
+/// C-51：版本推进的上限与"元数据缺失不伪装 0"。
+final class LedgerVersionBoundsTests: XCTestCase {
+    func testMissingMetadataRowIsAnErrorNotVersionZero() async throws {
+        let store = try LedgerStore(inMemory: true)
+        try await store.executeForTesting("DELETE FROM ledger_metadata WHERE id = 1")
+        do {
+            _ = try await store.currentLedgerVersion()
+            XCTFail("元数据缺失必须报错，而不是伪装成版本 0")
+        } catch let error as LedgerError {
+            guard case .invariantViolation = error else {
+                return XCTFail("期望 invariantViolation，实际 \(error)")
+            }
+        }
+    }
+
+    func testVersionAtUpperBoundStopsAdvancing() async throws {
+        let store = try LedgerStore(inMemory: true)
+        try await store.seedDefaultCategories()
+        let account = try await store.createAccount(
+            name: "现金", type: .cash, currency: .cny, initialBalanceMinor: 0, isDefault: true
+        )
+        try await store.executeForTesting(
+            "UPDATE ledger_metadata SET current_version = ? WHERE id = 1", [.int(Int64.max)]
+        )
+        do {
+            _ = try await store.record(LedgerRecordCommand(
+                idempotencyKey: IdempotencyKey("max-version"), type: .expense,
+                amount: Money(unchecked: 100, currency: .cny), accountID: account.id,
+                occurredAt: Date(), source: .manual
+            ))
+            XCTFail("版本已达上限时必须拒绝推进（否则回绕成负数）")
+        } catch let error as LedgerError {
+            guard case .invariantViolation = error else {
+                return XCTFail("期望 invariantViolation，实际 \(error)")
+            }
+        }
+        // 失败必须整笔回滚
+        let count = try await store.fetchTransactions().count
+        XCTAssertEqual(count, 0)
+    }
+}

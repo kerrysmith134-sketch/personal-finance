@@ -4639,9 +4639,14 @@ struct RootView: View {
 
     private func answerCard(_ answer: FinancialAnswer, exchange: AppModel.AskExchange) -> some View {
         let proof = exchange.grounded ?? model.lastGrounded
+        // **证据链控制发布文本**（C-12）：有主张未被支持时，正文改用降级后的陈述，
+        // 而不是"正文照旧 + 旁边一个小胶囊"。
+        let headline = (proof?.requiresQualification == true)
+            ? (proof?.publishedStatement ?? answer.headline)
+            : answer.headline
         return VStack(alignment: .leading, spacing: YZSpacing.small) {
             HStack {
-                Text(answer.headline).font(YZTypography.title)
+                Text(headline).font(YZTypography.title)
                 Spacer()
                 if let grounded = proof {
                     Text(grounded.authorityLabel)
