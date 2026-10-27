@@ -154,6 +154,14 @@ public struct TransactionDraft: Hashable, Codable, Sendable {
     /// 存在理由：用户推翻这个分类时，要能回答"**是哪条学习错了**"，
     /// 才能把它收窄。只记"分类被改了"答不出这个问题。
     public var matchedLearnedKeyword: String?
+    /// **待创建**的商户名（B-03）：草稿阶段不写库，确认时才建。
+    ///
+    /// 修前 `draft()` 直接 `upsertMerchant`：用户只是打了一句话、最后没确认，
+    /// 商户表里就多了一行再也不会用到的"商户"。同样的道理适用于新分类。
+    public var pendingMerchantName: String?
+    /// **待创建**的分类名（见上）。
+    public var pendingCategoryName: String?
+
     /// 草稿上先带好的归属（重复计划生成时从计划继承；用户也可在确认卡上改）。
     ///
     /// 与 `TransactionExtraction` 里那条"从话里认出来"的路径**不冲突**：
@@ -171,7 +179,9 @@ public struct TransactionDraft: Hashable, Codable, Sendable {
         type: TransactionType = .expense,
         notes: [String] = [],
         matchedLearnedKeyword: String? = nil,
-        beneficiaryTagID: BeneficiaryTagID? = nil
+        beneficiaryTagID: BeneficiaryTagID? = nil,
+        pendingMerchantName: String? = nil,
+        pendingCategoryName: String? = nil
     ) {
         self.extraction = extraction
         self.resolvedAmount = resolvedAmount
@@ -184,5 +194,7 @@ public struct TransactionDraft: Hashable, Codable, Sendable {
         self.notes = notes
         self.matchedLearnedKeyword = matchedLearnedKeyword
         self.beneficiaryTagID = beneficiaryTagID
+        self.pendingMerchantName = pendingMerchantName
+        self.pendingCategoryName = pendingCategoryName
     }
 }

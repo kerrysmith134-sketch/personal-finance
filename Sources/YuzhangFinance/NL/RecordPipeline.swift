@@ -379,8 +379,10 @@ public final class RecordPipeline: Sendable {
             if let category = try await categories.findCategory(named: hint) {
                 candidate = (category.id, "按这句话的内容像是这一类")
             } else if hint != Knowledge.fallbackCategory {
-                let created = try await categories.ensureCategory(named: hint)
-                candidate = (created.id, "按这句话的内容像是这一类")
+                // **草稿阶段不建分类**（B-03）：只记名称，确认时才创建。
+                // 用户丢弃草稿 → 分类表里不该多出一个再也不会用的"分类"。
+                draft.pendingCategoryName = hint
+                draft.notes.append("确认后会新建分类「\(hint)」")
             }
         }
 
@@ -419,9 +421,9 @@ public final class RecordPipeline: Sendable {
             draft.resolvedCategoryID = fallback.id
         }
         if draft.resolvedMerchantID == nil, let merchantText = extraction.merchant {
-            // 新商户：确认时创建（学习发生在 confirm 之后）
-            let created = try await merchants.upsertMerchant(name: merchantText, categoryID: nil)
-            draft.resolvedMerchantID = created.id
+            // **草稿阶段不建商户**（B-03）：此前这句注释写着"确认时创建"，代码却在草稿期就建了。
+            // 现在只把名字挂在草稿上，confirm 时才真正 upsert。
+            draft.pendingMerchantName = merchantText
         }
 
         return draft
@@ -451,6 +453,16 @@ public final class RecordPipeline: Sendable {
         )
         let effectAmount = effect.amount
 
+        // **确认时才创建草稿期挂起的商户/分类**（B-03）。
+        var resolvedMerchantID = draft.resolvedMerchantID
+        if resolvedMerchantID == nil, let name = draft.pendingMerchantName {
+            resolvedMerchantID = try await merchants.upsertMerchant(name: name, categoryID: nil).id
+        }
+        var resolvedCategoryID = draft.resolvedCategoryID
+        if resolvedCategoryID == nil, let name = draft.pendingCategoryName {
+            resolvedCategoryID = try await categories.ensureCategory(named: name).id
+        }
+
         let occurredAt = draft.resolvedDate ?? clock.now()
         // **幂等键绑定最终内容**（B-02）：改了金额再确认不会被当成"重复"吞掉。
         let contentKey = Self.idempotencyKey(
@@ -458,7 +470,7 @@ public final class RecordPipeline: Sendable {
             type: draft.type, amount: amount,
             accountID: accountID, destinationAccountID: draft.resolvedDestinationAccountID,
             occurredAt: occurredAt,
-            merchantID: draft.resolvedMerchantID, categoryID: draft.resolvedCategoryID,
+            merchantID: resolvedMerchantID, categoryID: resolvedCategoryID,
             note: draft.extraction.note
         )
         let command = LedgerRecordCommand(
@@ -470,8 +482,8 @@ public final class RecordPipeline: Sendable {
             accountID: accountID,
             destinationAccountID: draft.resolvedDestinationAccountID,
             occurredAt: occurredAt,
-            merchantID: draft.resolvedMerchantID,
-            categoryID: draft.resolvedCategoryID,
+            merchantID: resolvedMerchantID,
+            categoryID: resolvedCategoryID,
             note: draft.extraction.note,
             // 原始输入落库：这是"事后能追溯、能修正"的前提
             rawInput: rawInput.isEmpty ? nil : rawInput,
@@ -485,7 +497,7 @@ public final class RecordPipeline: Sendable {
         //   1) 收入/退款没有支出分类，学进去会把「工资」记成「其他」
         //   2) 平台型商户（京东/淘宝…）商品跨度极大，商户级默认分类会污染后续所有交易
         //      —— 它们只能按购买内容归类（「京东买键盘」→数码，「京东买书」→教育）
-        if draft.resolvedMerchantID != nil, let categoryID = draft.resolvedCategoryID,
+        if resolvedMerchantID != nil, let categoryID = resolvedCategoryID,
            Self.isLearnableMerchant(draft: draft, type: command.type) {
             _ = try? await merchants.upsertMerchant(
                 name: draft.extraction.merchant ?? "",

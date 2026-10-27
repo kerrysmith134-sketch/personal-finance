@@ -682,6 +682,22 @@ App 启动时跑一次：有问题写日志并保留 `integrityIssueSummary`（�
 
 **测试**：`PartialRefundTraceabilityTests`（2 条：部分冲抵记录金额、全额冲抵标已报销）。
 
+## 阶段 F（第四批）：草稿阶段不写正式实体（B-03，2026-10-27）
+
+修前 `draft(fromResolved:)` 在草稿阶段就 `upsertMerchant` / `ensureCategory`：
+用户只是打了一句话、最后没确认，商户表/分类表里就多了一行再也不会用到的数据
+（注释还写着"确认时创建"，实际在草稿期执行）。
+
+修后：
+- `TransactionDraft` 增加 `pendingMerchantName` / `pendingCategoryName`；
+- `draft()` 不再写库，只挂名字（并给用户一句"确认后会新建分类「X」"）；
+- `confirm()` 先把 pending 实体落地，再用**落地后的 ID** 构造命令与学习闭环。
+
+**保留**：转账的占位账户仍在草稿期创建——确认卡要显示"转给谁"，命令也需要 `AccountID`；
+彻底延迟需重做草稿模型（携带 pending 账户名），记为部分修复的剩余项。
+
+**测试**：`DraftSideEffectTests`（4 条：起草不建商户、丢弃草稿零残留、确认时建且写进交易、pending 名称在确认时落地）。
+
 ## 下一步（阶段 B/C/D 的入口）
 
 按收敛方案与三份核实报告的交叉结论，优先级如下（**每条都要有失败注入或等价证明**）：
