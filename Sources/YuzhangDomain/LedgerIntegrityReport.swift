@@ -10,9 +10,9 @@ import Foundation
 ///   · 已冲销/删除的交易仍挂着有效事件，或反之；
 ///   · 关系链指向不存在的交易。
 /// 这些都不是单笔写入能发现的，必须有一个**只读的全账本校验**入口。
-public struct LedgerIntegrityReport: Hashable, Sendable {
-    public struct Issue: Hashable, Sendable {
-        public enum Kind: String, Hashable, Sendable {
+public struct LedgerIntegrityReport: Hashable, Sendable, Codable {
+    public struct Issue: Hashable, Sendable, Codable {
+        public enum Kind: String, Hashable, Sendable, Codable {
             /// 交易没有任何可用事件（或有事件但无效应）→ 无法参与余额重放。
             case ghostTransaction
             /// 事件指向不存在的交易。

@@ -856,7 +856,7 @@ struct LedgerScreen: View {
     /// 切换「概览/分析/明细」与「本月/近 30 天/今年」时的整体过渡：
     /// 让内容随之淡入，而不是整屏瞬间替换（这是"顺不顺"最直接的来源）。
     private var contentTransitionKey: String {
-        "\(scope.rawValue)-\(period.rawValue)-\(model.ledgerVersion)"
+        "\(scope.rawValue)-\(period.rawValue)-\(model.ledgerVersion)-\(model.analysisVersion)"
     }
 
     @ViewBuilder
@@ -1687,10 +1687,15 @@ struct AllTransactionsScreen: View {
         let query: String
         let filter: TransactionListFilter
         let ledgerVersion: Int64
+        /// 元数据（分类名/备注/报销状态）变化也会让列表过期——金融版本察觉不到这类变化。
+        let analysisVersion: Int64
     }
 
     private var computeKey: ComputeKey {
-        ComputeKey(query: query, filter: filter, ledgerVersion: model.ledgerVersion)
+        ComputeKey(
+            query: query, filter: filter,
+            ledgerVersion: model.ledgerVersion, analysisVersion: model.analysisVersion
+        )
     }
 
     var body: some View {

@@ -630,6 +630,33 @@ App 启动时跑一次：有问题写日志并保留 `integrityIssueSummary`（�
 **测试**：`ImportCurrencyTests`（3 条：日元 1000 → 1000 minor；人民币 12.34 → 1234 分；
 同名不同币种建成两个账户且交易落在日元账户）。
 
+## 阶段 F（第一批）：分析版本与自检持久化（A-12/A-22/C-44，2026-10-27）
+
+### A-12 / A-22：用 `analysis_version` 同时满足两个契约
+
+审说说"元数据变化要让分析失效"，既有契约（`GapCloseTests.testR14`）说"Ledger 版本只表示金融事实"。
+两者其实不冲突——只是缺一个**专属于分析/缓存**的版本。迁移 **023** 增加
+`ledger_metadata.analysis_version`：
+
+| 写入 | `current_version` | `analysis_version` |
+| --- | --- | --- |
+| 记账 / 冲销 / 恢复 / 冲抵 | +1 | 不变（金融版本的消费者已会刷新） |
+| 改名 / 默认账户 / 删分类 | +1 | +1 |
+| 分类·备注 / 报销状态 / 归属 | **不变** | +1 |
+
+`readLedgerSnapshot` 一次读出两个版本；App 的缓存键（`ComputeKey`、内容过渡键）
+从 `ledgerVersion` 改为 `ledgerVersion + analysisVersion`。这样"改个备注后报表一直是旧的"消失，
+而"改备注推进金融版本"的坏味道也没有回来。
+
+### C-44：自检结果持久化
+
+`LedgerIntegrityReport` 改为 `Codable`，新增 `saveIntegrityReport` / `lastIntegrityReport`
+（存 `app_settings` 的 `integrity.lastReport`）。启动自检后落一条：重启后仍能回答
+"上次自检是什么时候、发现了什么"。写失败走显式 catch + 日志（不用 `try?`）。
+
+**测试**：`AnalysisVersionTests`（3 条：元数据只推进分析版本、记账只推进金融版本、一致读带两个版本）、
+`IntegrityReportPersistenceTests`（1 条：新实例读回同一份落库报告）。
+
 ## 下一步（阶段 B/C/D 的入口）
 
 按收敛方案与三份核实报告的交叉结论，优先级如下（**每条都要有失败注入或等价证明**）：

@@ -154,3 +154,56 @@ final class AtomicReadSnapshotTests: XCTestCase {
         XCTAssertEqual(version, 4)
     }
 }
+
+/// A-12/A-22：元数据变化必须让"分析"失效，但不能推进金融版本。
+final class AnalysisVersionTests: XCTestCase {
+    private var store: LedgerStore!
+
+    override func setUp() async throws {
+        store = try LedgerStore(inMemory: true)
+        try await store.seedDefaultCategories()
+        _ = try await store.createAccount(
+            name: "现金", type: .cash, currency: .cny, initialBalanceMinor: 100_000, isDefault: true
+        )
+    }
+
+    private func record() async throws -> YuzhangDomain.Transaction {
+        try await store.record(LedgerRecordCommand(
+            idempotencyKey: IdempotencyKey("analysis-1"), type: .expense,
+            amount: Money(unchecked: 3_500, currency: .cny),
+            accountID: (try await store.fetchAccounts()).first!.id,
+            occurredAt: Date(timeIntervalSince1970: 1_760_000_000), source: .manual
+        ))
+    }
+
+    /// 改备注：金融版本不动、分析版本 +1。
+    func testMetadataWriteBumpsAnalysisVersionOnly() async throws {
+        let tx = try await record()
+        let financialBefore = try await store.currentLedgerVersion()
+        let analysisBefore = try await store.currentAnalysisVersion()
+
+        try await store.updateTransactionMetadata(tx.id, categoryID: nil, note: "改个备注")
+
+        let financialAfter = try await store.currentLedgerVersion()
+        let analysisAfter = try await store.currentAnalysisVersion()
+        XCTAssertEqual(financialAfter, financialBefore, "描述性元数据不推进金融版本（既有契约）")
+        XCTAssertEqual(analysisAfter, analysisBefore + 1, "但分析版本必须推进，否则报表一直是旧的")
+    }
+
+    /// 记账：金融版本 +1；分析版本不动（金融版本的消费者已经会刷新）。
+    func testFinancialWriteDoesNotBumpAnalysisVersion() async throws {
+        let analysisBefore = try await store.currentAnalysisVersion()
+        _ = try await record()
+        let analysisAfter = try await store.currentAnalysisVersion()
+        XCTAssertEqual(analysisAfter, analysisBefore)
+    }
+
+    /// 一致读同时带出两个版本，缓存键才不会漏。
+    func testReadSnapshotCarriesAnalysisVersion() async throws {
+        let tx = try await record()
+        try await store.setReimbursement(transactionID: tx.id, status: .pending)
+        let snapshot = try await store.readLedgerSnapshot()
+        XCTAssertEqual(snapshot.analysisVersion, 1)
+        XCTAssertEqual(snapshot.ledgerVersion, 1)
+    }
+}

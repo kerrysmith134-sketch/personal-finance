@@ -691,6 +691,10 @@ final class AppModel: RecordOrchestrationHost {
     /// 当前账本世代（擦除时 +1）。快照只有在"版本 + 世代"都对上时才可信（C-05）。
     private(set) var ledgerGeneration: Int64 = 0
 
+    /// 分析版本（元数据变化时 +1）。缓存键必须同时包含它——否则改个分类名，
+    /// 以金融版本为键的报表会一直显示旧数据（A-12/A-22）。
+    private(set) var analysisVersion: Int64 = 0
+
     enum RefreshState: Equatable {
         case idle
         case ready
@@ -1264,9 +1268,18 @@ final class AppModel: RecordOrchestrationHost {
 
             // **账本终局自检**（C-40）：跨行不一致（幽灵账/悬空关系/形状非法）不是启动阻塞项，
             // 但必须让用户与日志知道——"看起来能用、其实账不齐"是最坏的形态。
-            if let report = try? await store.checkIntegrity(), !report.isClean {
-                YuzhangLog.warning("账本自检发现不一致：\(report.summary ?? "")")
-                integrityIssueSummary = report.summary
+            if let report = try? await store.checkIntegrity() {
+                // 落一条历史（C-44）：下次启动/诊断页能回答"上次自检发现了什么"。
+                // 写失败不阻断启动，但必须留日志（不能用 try? 静默）。
+                do {
+                    try await store.saveIntegrityReport(report)
+                } catch {
+                    YuzhangLog.warning("自检结果落库失败：\(error)")
+                }
+                if !report.isClean {
+                    YuzhangLog.warning("账本自检发现不一致：\(report.summary ?? "")")
+                    integrityIssueSummary = report.summary
+                }
             }
             _ = try? await store.abandonStaleImportBatches()   // 导入批次同理（B-35）
             LaunchMetrics.mark("bootstrap-done")
@@ -1640,6 +1653,7 @@ final class AppModel: RecordOrchestrationHost {
         let loadedTags: [BeneficiaryTag]
         let version: Int64
         let generation: Int64
+        let analysis: Int64
         do {
             // **一次一致读**（A-24）：分五次读时若期间有写入，
             // 会出现"内容旧、版本新"或"内容新、版本旧"，缓存/Widget 就会用错版本判定数据。
@@ -1650,6 +1664,7 @@ final class AppModel: RecordOrchestrationHost {
             loadedTags = snapshot.beneficiaryTags
             version = snapshot.ledgerVersion
             generation = snapshot.ledgerGeneration
+            analysis = snapshot.analysisVersion
         } catch {
             refreshState = .failed(String(describing: error))
             notice("读账本失败（\(error.localizedDescription)）。界面上是上一次成功读取的数据，不是最新。", isError: true)
@@ -1663,6 +1678,7 @@ final class AppModel: RecordOrchestrationHost {
         categoryNameByID = TransactionListBuilder.categoryNames(loadedCategories)
         ledgerVersion = version
         ledgerGeneration = generation
+        analysisVersion = analysis
         refreshState = .ready
         lastSuccessfulRefreshAt = Date()
 

@@ -4,7 +4,7 @@ import Foundation
 // 001 基线对应 Migrations/001_initial.sql；两处必须同步维护（测试校验一致性）。
 
 enum Migrations {
-    static let latestVersion: Int64 = 22
+    static let latestVersion: Int64 = 23
 
     static let migration001 = """
     -- 语账 Ledger 基线（Truth 表族 + 版本表）
@@ -225,6 +225,16 @@ enum Migrations {
             try applyStep(db, migration022OperationRecords, toVersion: 22)
         }
 
+        if current < 23 {
+            // 023：**分析版本**（A-12/A-22）。
+            // 既有契约：`current_version` 只表示"金融事实"变化；分类名/备注/报销状态等
+            // 描述性元数据不推进它。但以版本为键的缓存/报表确实会过期——
+            // 所以单独加一个 analysis_version：只在这些"看的东西变了"时 +1。
+            try applyAddColumn(db, migration023AnalysisVersion, toVersion: 23, guardedColumns: [
+                (table: "ledger_metadata", column: "analysis_version"),
+            ])
+        }
+
         // **每次打开都对账与校验**（不只升级时）：
         //  · 表重建类迁移会连带丢掉旧索引，而已经升到最新版的库不会重跑迁移——
         //    只靠迁移修不回来（版本号早就是 19 了）。
@@ -280,6 +290,7 @@ enum Migrations {
             ("learning_applications", "measured_modality"),
             ("recurring_plans", "beneficiary_tag_id"),
             ("ledger_metadata", "ledger_generation"),
+            ("ledger_metadata", "analysis_version"),
         ]
         for expected in columns {
             let rows = try db.rows(
@@ -474,6 +485,11 @@ enum Migrations {
     -- **重建表会连带丢掉旧索引**：015 建的 beneficiary 索引必须在这里补回来，
     -- 否则新装/升级用户的 schema 与版本号不一致（版本 19，索引缺失）。
     CREATE INDEX idx_transactions_beneficiary ON transactions(beneficiary_tag_id);
+    """
+
+    /// 023：分析版本（元数据变化时 +1，金融版本不变）。
+    static let migration023AnalysisVersion = """
+    ALTER TABLE ledger_metadata ADD COLUMN analysis_version INTEGER NOT NULL DEFAULT 0;
     """
 
     /// 022：导入批次与校准操作的留痕。

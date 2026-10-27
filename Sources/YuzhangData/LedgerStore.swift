@@ -513,6 +513,22 @@ public actor LedgerStore {
         return version
     }
 
+    /// **分析版本**推进（A-12/A-22）：元数据（分类名/备注/报销状态/归属/账户名/默认账户）
+    /// 变化时 +1。它不影响金融版本 `current_version`——那个只表示账目事实变化。
+    ///
+    /// 为什么要单独一个版本：以"版本"为键的缓存/报表在元数据变化后确实过期，
+    /// 但让改一句备注去推进金融版本又会污染重放签名语义。两个版本各司其职。
+    @discardableResult
+    func advanceAnalysisVersionLocked() throws -> Int64 {
+        try db.run("UPDATE ledger_metadata SET analysis_version = analysis_version + 1 WHERE id = 1")
+        guard let version = try db.scalarInt(
+            "SELECT analysis_version AS v FROM ledger_metadata WHERE id = 1"
+        ) else {
+            throw LedgerError.invariantViolation("读不到分析版本")
+        }
+        return version
+    }
+
     /// 同一个幂等键必须对应**同一个请求**。
     ///
     /// 同键不同内容 = 用户改了金额/账户后又点了一次（或调用方复用了键）。

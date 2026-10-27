@@ -307,6 +307,7 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory, Benefic
             // 分类删除会改写交易的 category_id → 内容变了，版本必须推进
             // （否则以版本为键的缓存/报表继续用旧判定；审计 A-12/A-22）。
             _ = try advanceLedgerVersionLocked()
+            _ = try advanceAnalysisVersionLocked()
             try db.execute("COMMIT")
         } catch {
             try? db.execute("ROLLBACK")
@@ -323,6 +324,7 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory, Benefic
             try db.run("UPDATE accounts SET is_default = 1, updated_at = ? WHERE id = ?",
                        [.text(ISO8601.string(from: Date())), .text(id.rawValue.uuidString)])
             _ = try advanceLedgerVersionLocked()
+            _ = try advanceAnalysisVersionLocked()
             try db.execute("COMMIT")
         } catch {
             try? db.execute("ROLLBACK")
@@ -336,7 +338,10 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory, Benefic
         do {
             try db.run("UPDATE accounts SET name = ?, updated_at = ? WHERE id = ?",
                        [.text(newName), .text(ISO8601.string(from: Date())), .text(id.rawValue.uuidString)])
-            if db.changes > 0 { _ = try advanceLedgerVersionLocked() }
+            if db.changes > 0 {
+                _ = try advanceLedgerVersionLocked()
+                _ = try advanceAnalysisVersionLocked()
+            }
             try db.execute("COMMIT")
         } catch {
             try? db.execute("ROLLBACK")
@@ -360,8 +365,9 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory, Benefic
             )
             // **刻意不推进 Ledger 版本**：版本表示"金融事实"（金额/方向/账户），
             // 分类与备注是描述性元数据，不动余额也不动重放结果。
-            // 既有契约（GapCloseTests.testR14）明确守卫了这一点；缓存若依赖版本，
-            // 应在读取时刷新元数据，而不是让每次改备注都推进金融版本。
+            // 既有契约（GapCloseTests.testR14）明确守卫了这一点；
+            // 但"看的东西变了"要能让分析/缓存失效 → 推进**分析版本**（A-12/A-22）。
+            if db.changes > 0 { _ = try advanceAnalysisVersionLocked() }
             try db.execute("COMMIT")
         } catch {
             try? db.execute("ROLLBACK")
@@ -384,7 +390,8 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory, Benefic
                 ]
             )
             // 报销状态同样是**属性**（不产生事件、不动余额）→ 不推进金融版本，
-            // 与 updateTransactionMetadata 同一契约。
+            // 与 updateTransactionMetadata 同一契约；但分析版本要推进。
+            if db.changes > 0 { _ = try advanceAnalysisVersionLocked() }
             try db.execute("COMMIT")
         } catch {
             try? db.execute("ROLLBACK")
@@ -495,11 +502,15 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory, Benefic
             let generation = try db.scalarInt(
                 "SELECT ledger_generation AS v FROM ledger_metadata WHERE id = 1"
             ) ?? 0
+            let analysisVersion = try db.scalarInt(
+                "SELECT analysis_version AS v FROM ledger_metadata WHERE id = 1"
+            ) ?? 0
             try db.execute("COMMIT")
             return LedgerReadSnapshot(
                 accounts: accounts, transactions: transactions,
                 categories: categories, beneficiaryTags: tags,
-                ledgerVersion: version, ledgerGeneration: generation
+                ledgerVersion: version, ledgerGeneration: generation,
+                analysisVersion: analysisVersion
             )
         } catch {
             try? db.execute("ROLLBACK")
@@ -923,6 +934,7 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory, Benefic
             // 但 0 行受影响（交易不存在）不推进——不制造一次"内容变了"的假象。
             if db.changes > 0 {
                 _ = try advanceLedgerVersionLocked()
+                _ = try advanceAnalysisVersionLocked()
             }
             try db.execute("COMMIT")
         } catch {
@@ -1449,11 +1461,14 @@ public struct LedgerReadSnapshot: Sendable {
     public let ledgerVersion: Int64
     /// 账本世代（擦除时 +1）。快照/证据用它与版本共同判断"是否还是同一段账本"。
     public let ledgerGeneration: Int64
+    /// 分析版本（元数据变化时 +1）。缓存键要同时包含它与金融版本。
+    public let analysisVersion: Int64
 
     public init(
         accounts: [Account], transactions: [Transaction],
         categories: [CategoryRecord], beneficiaryTags: [BeneficiaryTag],
-        ledgerVersion: Int64, ledgerGeneration: Int64 = 0
+        ledgerVersion: Int64, ledgerGeneration: Int64 = 0,
+        analysisVersion: Int64 = 0
     ) {
         self.accounts = accounts
         self.transactions = transactions
@@ -1461,6 +1476,7 @@ public struct LedgerReadSnapshot: Sendable {
         self.beneficiaryTags = beneficiaryTags
         self.ledgerVersion = ledgerVersion
         self.ledgerGeneration = ledgerGeneration
+        self.analysisVersion = analysisVersion
     }
 }
 
@@ -2544,6 +2560,11 @@ extension LedgerStore: DataWipingPort {
     /// 连接保持有效、失败可整回滚，清空后 App 立刻可用。
     ///
     /// 顺序按外键依赖从叶子到根，避免外键拒绝。
+    /// 当前分析版本（元数据变化时 +1，金融版本不变）。
+    public func currentAnalysisVersion() async throws -> Int64 {
+        try db.scalarInt("SELECT analysis_version AS v FROM ledger_metadata WHERE id = 1") ?? 0
+    }
+
     /// 当前账本世代（擦除时 +1）。版本在擦除后归 0，世代保证两段历史不混淆。
     public func ledgerGeneration() async throws -> Int64 {
         try db.scalarInt("SELECT ledger_generation AS v FROM ledger_metadata WHERE id = 1") ?? 0
@@ -2710,6 +2731,38 @@ extension LedgerStore: CalibrationOperationDirectory {
                     createdAt: created
                 )
             }
+    }
+}
+
+// MARK: - 自检结果持久化（C-44）
+
+extension LedgerStore {
+    /// 把最近一次自检结果写进 `app_settings`（C-44）。
+    ///
+    /// 修前完整性计数只是**本进程内累计**：重启后"上次打开发现过不一致"这件事没人知道。
+    /// 落一条 JSON，诊断页/下次启动都能读到"上次自检是什么时候、发现了什么"。
+    public func saveIntegrityReport(_ report: LedgerIntegrityReport) async throws {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.sortedKeys]
+        let json = String(data: try encoder.encode(report), encoding: .utf8) ?? "{}"
+        try db.run(
+            """
+            INSERT INTO app_settings (key, value, updated_at) VALUES ('integrity.lastReport', ?, ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+            """,
+            [.text(json), .text(ISO8601.string(from: report.checkedAt))]
+        )
+    }
+
+    /// 最近一次持久化的自检结果（nil = 从未跑过/解不开）。
+    public func lastIntegrityReport() async throws -> LedgerIntegrityReport? {
+        guard let json = try db.rows(
+            "SELECT value FROM app_settings WHERE key = 'integrity.lastReport'"
+        ).first?["value"]?.text else { return nil }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try? decoder.decode(LedgerIntegrityReport.self, from: Data(json.utf8))
     }
 }
 

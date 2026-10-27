@@ -154,3 +154,42 @@ final class LedgerVersionBoundsTests: XCTestCase {
         XCTAssertEqual(count, 0)
     }
 }
+
+/// C-44：自检结果必须能被持久化——重启后还能回答"上次自检发现了什么"。
+final class IntegrityReportPersistenceTests: XCTestCase {
+    func testSavedReportSurvivesNewInstance() async throws {
+        let path = FileManager.default.temporaryDirectory
+            .appendingPathComponent("yz-integrity-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: path, withIntermediateDirectories: true)
+        let dbPath = path.appendingPathComponent("yuzhang.sqlite").path
+
+        let first = try LedgerStore(path: dbPath)
+        try await first.seedDefaultCategories()
+        let account = try await first.createAccount(
+            name: "现金", type: .cash, currency: .cny, initialBalanceMinor: 0, isDefault: true
+        )
+        let tx = try await first.record(LedgerRecordCommand(
+            idempotencyKey: IdempotencyKey("persist-1"), type: .expense,
+            amount: Money(unchecked: 100, currency: .cny), accountID: account.id,
+            occurredAt: Date(), source: .manual
+        ))
+        // 制造一个问题
+        try await first.executeForTesting(
+            "DELETE FROM economic_effects WHERE event_id IN (SELECT id FROM economic_events WHERE transaction_id = ?)",
+            [.text(tx.id.rawValue.uuidString)]
+        )
+        let report = try await first.checkIntegrity()
+        XCTAssertFalse(report.isClean)
+        try await first.saveIntegrityReport(report)
+
+        // 模拟重启：新实例读同一份库
+        let second = try LedgerStore(path: dbPath)
+        let restored = try await second.lastIntegrityReport()
+        let unwrapped = try XCTUnwrap(restored)
+        XCTAssertEqual(unwrapped.ledgerVersion, report.ledgerVersion)
+        XCTAssertEqual(unwrapped.issues.count, report.issues.count)
+        XCTAssertTrue(unwrapped.issues.contains { $0.kind == .ghostTransaction })
+
+        try? FileManager.default.removeItem(at: path)
+    }
+}
