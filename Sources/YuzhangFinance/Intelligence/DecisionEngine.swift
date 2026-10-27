@@ -153,9 +153,14 @@ public enum DecisionEngine {
 
         // 可用现金 = 快照重放结果。**旧口径（期初 + 本月净流）会漏掉跨月结转与校准**，
         // 只在调用方没给快照时作为兼容回退（生产路径必须传）。
+        // 旧口径回退也必须按**币种 + 在用状态**过滤（B-20/B-18）：
+        // 把外币账户当人民币相加、把归档账户的余额当"能花的钱"，都是静默算错。
         let legacyCashLike = accounts
-            .filter { $0.type == .cash || $0.type == .bank || $0.type == .eWallet }
-            .reduce(0) { $0 + $1.initialBalanceMinor }
+            .filter {
+                ($0.type == .cash || $0.type == .bank || $0.type == .eWallet)
+                    && $0.currency == currency && $0.status == .active
+            }
+            .reduce(Int64(0)) { $0 + $1.initialBalanceMinor }
         let monthStart = (calendar(for: timeZone).date(from: calendar(for: timeZone).dateComponents([.year, .month], from: reference)))!
         let flow = CashflowEngine.cashflow(
             transactions: transactions,
@@ -168,11 +173,15 @@ public enum DecisionEngine {
         let buffer = constitutionBufferMinor ?? 0
 
         // 未来 30 天义务：周期支出中位额 × 到期次数（≤2 次）+ 日均日常消费 × 30
+        // **与 Safe-to-Spend 同一套义务口径**（B-16）：按 nextExpectedAt 落在未来 30 天内的次数计，
+        // 已逾期（nextExpectedAt < reference）不计入。此前用 lastOccurredAt+间隔猜"是否到期×2"，
+        // 与首页算出来的义务金额必然不同——同一个用户会看到两个"未来义务"。
         var obligations: Int64 = 0
         for series in recurring where series.currency == currency {
-            let due = reference.timeIntervalSince(series.lastOccurredAt) / 86_400 >= Double(series.intervalDays)
-            let occurrences = due ? 2 : 1
-            obligations += series.medianAmountMinor * Int64(occurrences)
+            let days = series.nextExpectedAt.timeIntervalSince(reference) / 86_400
+            guard days >= 0, days <= 30 else { continue }
+            obligations += series.medianAmountMinor
+            if days + Double(series.intervalDays) <= 30 { obligations += series.medianAmountMinor }
         }
         let dailyPace = dailyExpensePace(transactions: transactions, reference: reference, currency: currency)
         // 日支出 σ（置信度「预测稳定度」维度用）：近 30 天逐日支出的标准差

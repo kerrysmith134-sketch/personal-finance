@@ -87,7 +87,9 @@ public enum BalanceSheetEngine {
                     liabilities.append(line)
                     totalLiabilities += -balance
                 }
-                liquid += balance
+                // 负余额已经计入负债（上面分支），这里再加一遍等于**同一笔钱扣两次**：
+                // 既算欠款、又把流动性资产拉低。流动性只累计为正的可用余额。
+                liquid += max(0, balance)
             }
         }
 

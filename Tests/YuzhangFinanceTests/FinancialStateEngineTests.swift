@@ -71,8 +71,16 @@ final class FinancialStateEngineTests: XCTestCase {
             ledgerVersion: Int64(events.count)
         )
 
-        XCTAssertEqual(Set(replayed.balances), Set(state.balances))
+        // **比较余额本身，不比较版本字段**：版本描述的是"这份状态对应哪次提交"，
+        // 增量路径在最终版本已知之前就已算出余额（P0 之后 replay 会把余额版本回填为真实值），
+        // 两者在版本字段上本来就会差一个"何时知道"。语义上要保证的是余额一致。
+        func balanceMap(_ balances: [AccountBalance]) -> [AccountID: Int64] {
+            Dictionary(uniqueKeysWithValues: balances.map { ($0.accountID, $0.balance.minorUnits) })
+        }
+        XCTAssertEqual(balanceMap(replayed.balances), balanceMap(state.balances))
         XCTAssertEqual(replayed.ledgerVersion, 100)
+        // 回填后的版本必须一致（B-24/B-42）
+        XCTAssertTrue(replayed.balances.allSatisfy { $0.ledgerVersion == 100 })
     }
 
     /// Property：Transfer Neutrality —— 转账后 Income/Expense/净现金流不变，只有账户间位移。

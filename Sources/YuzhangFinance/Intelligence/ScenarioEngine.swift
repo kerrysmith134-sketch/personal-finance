@@ -44,8 +44,11 @@ public enum ScenarioEngine {
         availableCashMinor: Int64? = nil
     ) -> ScenarioResult? {
         let cashLike = accounts
-            .filter { $0.type == .cash || $0.type == .bank || $0.type == .eWallet }
-            .reduce(0) { $0 + $1.initialBalanceMinor }
+            .filter {
+                ($0.type == .cash || $0.type == .bank || $0.type == .eWallet)
+                    && $0.currency == currency && $0.status == .active
+            }
+            .reduce(Int64(0)) { $0 + $1.initialBalanceMinor }
         let monthStart = monthStart(of: reference)
         let flow = CashflowEngine.cashflow(
             transactions: transactions,

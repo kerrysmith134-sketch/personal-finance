@@ -187,11 +187,16 @@ public enum ReimbursementMatcher {
     public static func bestMatch(
         forReimbursementMinor amountMinor: Int64,
         keywords: [String],
-        candidates: [Transaction]
+        candidates: [Transaction],
+        /// 报销的币种。给了就只在该币种的候选里匹配（B-04）：
+        /// 金额相等但币种不同的候选必须先被排除，否则会"先连错、再由分配校验抛错"，
+        /// 用户看到的就是一次莫名其妙的失败，而不是"没有可冲抵的支出"。
+        currency: CurrencyCode? = nil
     ) -> Transaction? {
         // 可被冲抵的支出：确认过的、类型为支出、且没被别的报销冲过
         let eligible = candidates.filter {
             $0.countsTowardTotals && $0.type == .expense && $0.reimbursement != .received
+                && (currency == nil || $0.amount.currency == currency)
         }
         guard !eligible.isEmpty else { return nil }
 

@@ -418,7 +418,8 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory, Benefic
         guard let refund = all.first(where: { $0.id == refundTransactionID }),
               refund.financialStatus == .active else { return nil }
         guard let target = ReimbursementMatcher.bestMatch(
-            forReimbursementMinor: amountMinor, keywords: subjectKeywords, candidates: all
+            forReimbursementMinor: amountMinor, keywords: subjectKeywords,
+            candidates: all, currency: currency
         ) else { return nil }
 
         try db.execute("BEGIN IMMEDIATE")

@@ -113,20 +113,22 @@ final class ReimbursementTraceabilityTests: XCTestCase {
         XCTAssertEqual(versionAfter, versionBefore)
     }
 
-    /// 跨币种冲抵 → 必须拒绝。
-    func testCurrencyMismatchIsRejected() async throws {
-        _ = try await expense(149_800, key: "cny-expense")
+    /// 跨币种冲抵：**匹配阶段就排除**（B-04），结果是"没有可冲抵的支出"。
+    ///
+    /// 修前：先按金额连上人民币支出、再由分配校验抛错——用户看到的是一次莫名其妙的失败。
+    /// 修后：匹配器按币种过滤，正确结果是不连、不写、不报错。
+    func testCurrencyMismatchFindsNoCandidateInsteadOfLinkingWrongOne() async throws {
+        let cnyExpense = try await expense(149_800, key: "cny-expense")
         let usdRefund = try await refund(149_800, key: "usd-refund", account: usdAccount)
-        do {
-            _ = try await store.linkReimbursement(
-                refundTransactionID: usdRefund.id, amountMinor: 149_800, currency: .usd,
-                subjectKeywords: [], reason: nil
-            )
-            XCTFail("跨币种冲抵必须失败")
-        } catch let error as RefundAllocationError {
-            guard case .currencyMismatch = error else {
-                return XCTFail("期望 currencyMismatch，实际 \(error)")
-            }
-        }
+
+        let linked = try await store.linkReimbursement(
+            refundTransactionID: usdRefund.id, amountMinor: 149_800, currency: .usd,
+            subjectKeywords: [], reason: nil
+        )
+        XCTAssertNil(linked, "异币种候选不该被选中")
+        let relations = try await store.fetchRelations(for: usdRefund.id)
+        XCTAssertTrue(relations.filter { $0.type == .reimbursementLink }.isEmpty)
+        let untouched = try await store.fetchTransaction(cnyExpense.id)
+        XCTAssertEqual(untouched?.reimbursement, .notApplicable, "人民币支出不能被美元退款标成已报销")
     }
 }

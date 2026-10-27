@@ -106,6 +106,12 @@ public enum FinancialStateEngine {
             guard !event.isVoided else { continue }
             state = try apply(state, event: event, accountsByID: accountsByID)
         }
-        return FinancialState(ledgerVersion: ledgerVersion, balances: state.balances)
+        // **余额上的 ledgerVersion 必须回填真实版本**（B-24/B-42）：
+        // 此前 `initialState` 固定 0、`apply` 照抄传入值，于是每条余额的版本恒为 0——
+        // 调用方若用"余额.ledgerVersion"判断新鲜度，永远看到"最旧"，或误以为账本从没变过。
+        let balances = state.balances.map {
+            AccountBalance(accountID: $0.accountID, balance: $0.balance, ledgerVersion: ledgerVersion)
+        }
+        return FinancialState(ledgerVersion: ledgerVersion, balances: balances)
     }
 }

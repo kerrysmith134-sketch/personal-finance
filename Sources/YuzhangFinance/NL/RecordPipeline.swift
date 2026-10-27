@@ -118,7 +118,10 @@ public final class RecordPipeline: Sendable {
         expectedMinor: Int64,
         note: String? = nil
     ) async throws -> CalibrationOutcome {
-        guard expectedMinor > 0 else { throw LedgerError.invalidAmount }
+        // **0 是合法的余额声明**（"支付宝里没钱了"是事实，不是录入错误）。
+        // 只有负数被拒绝：余额可以为负（信用卡欠款），但那属于账户事实，
+        // 不该由"对账"这个动作把用户声明的正数改成负数——所以负输入仍是错误。
+        guard expectedMinor >= 0 else { throw LedgerError.invalidAmount }
         guard let account = try await ledger.fetchAccount(accountID) else {
             throw LedgerError.accountNotFound(accountID)
         }
@@ -126,9 +129,12 @@ public final class RecordPipeline: Sendable {
         // 其它账户的效应就会让 `replay` 抛 `unknownAccount` —— 校准对多账户用户完全不可用，
         // 而单账户测试正好漏掉了这个场景。
         let accounts = try await ledger.fetchAccounts()
+        // 先记下"我是基于哪个版本读的"：重放后、写入前若有人记账，版本会变，
+        // 记账时的前置条件会拒绝这笔校准（B-08/B-26：并发校准不再各自基于旧余额各写一笔）。
+        let versionBefore = try await ledger.currentLedgerVersion()
         let events = try await ledger.fetchEvents()
         let state = try FinancialStateEngine.replay(
-            accounts: accounts, events: events, ledgerVersion: 0
+            accounts: accounts, events: events, ledgerVersion: versionBefore
         )
         guard let current = state.balance(of: accountID) else {
             throw LedgerError.accountNotFound(accountID)
@@ -153,7 +159,8 @@ public final class RecordPipeline: Sendable {
             occurredAt: clock.now(),
             note: note ?? "余额校准：系统 \(MoneyText.format(minor: current.minorUnits)) → 实际 \(MoneyText.format(minor: expectedMinor))",
             source: .manual,
-            adjustmentDirection: delta > 0 ? .increase : .decrease
+            adjustmentDirection: delta > 0 ? .increase : .decrease,
+            expectedLedgerVersion: versionBefore
         )
         let transaction = try await ledger.record(command)
         return .recorded(deltaMinor: delta, direction: delta > 0 ? .increase : .decrease, transaction: transaction)
@@ -583,7 +590,8 @@ public final class RecordPipeline: Sendable {
         amount: Money, accountCurrency: CurrencyCode, fx: FXProvider
     ) async throws -> (amount: Money?, rate: Decimal?) {
         guard amount.currency != accountCurrency else { return (nil, nil) }
-        guard let rate = await fx.rate(from: amount.currency, to: accountCurrency) else {
+        guard let rate = await fx.rate(from: amount.currency, to: accountCurrency), rate > 0 else {
+            // 0 或负汇率不是"汇率"，是坏数据；当成 1 或直接相乘都会写出错账。
             throw RecordPipelineError.fxRateUnavailable(from: amount.currency, to: accountCurrency)
         }
         var converted = Decimal(amount.minorUnits) * rate
@@ -593,7 +601,13 @@ public final class RecordPipeline: Sendable {
         }
         converted = NSDecimalNumber(decimal: converted).rounding(accordingToBehavior:
             NSDecimalNumberHandler(roundingMode: .plain, scale: 0, raiseOnExactness: false, raiseOnOverflow: false, raiseOnUnderflow: false, raiseOnDivideByZero: false)).decimalValue
-        return (try Money(minorUnits: NSDecimalNumber(decimal: converted).int64Value, currency: accountCurrency), rate)
+        let minor = NSDecimalNumber(decimal: converted).int64Value
+        // 极小金额折算后四舍五入为 0 → 账户侧不会动，但交易行仍是"花掉了原币"。
+        // 静默写 0 效应会让余额与流水对不上（账本里"这笔没花钱"）。宁可拒绝并让用户按本币记。
+        guard minor > 0 else {
+            throw RecordPipelineError.fxRateUnavailable(from: amount.currency, to: accountCurrency)
+        }
+        return (try Money(minorUnits: minor, currency: accountCurrency), rate)
     }
 
     private func resolveAccount(hint: String?, accounts: [Account]) -> Account? {

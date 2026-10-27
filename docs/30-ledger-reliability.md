@@ -477,6 +477,29 @@ ok fx=7.15 USD→CNY effect=7150
 测试：`IntegrityQuarantineAndVersionTests`（4 条，含未知类型/部分效应/版本/幽灵账）+
 `AtomicReadSnapshotTests`（1 条）+ `CashTimelineSnapshotTests`（1 条）。
 
+## 阶段 E（第一批）：财务口径正确性（2026-10-27）
+
+按复核报告（[recheck-a/b/c](reviews/recheck-a.md)）逐条判定**可落地性**后，
+第一批处理"每个都不报错、只是把数字算偏"的 8 类问题：
+
+| 编号 | 问题 | 修法 |
+| --- | --- | --- |
+| **B-15 / A-05** | 已逾期（`nextExpectedAt < now`）的周期义务被算进"未来 30 天" | 加 `days >= 0` 守卫；逾期另行提示，不混进预算扣减 |
+| **B-16**（部分） | 决策与 Safe-to-Spend 两套"未来义务"模型（`lastOccurredAt+间隔×2` vs `nextExpectedAt`） | 决策改用同一套 `nextExpectedAt` 口径，两个入口算出同一个义务金额 |
+| **B-18 / B-20 / A-03** | 旧口径回退把外币账户当人民币、把归档账户当可花现金（决策/情景/现金流轨迹三处） | 统一 `currency == 本币 && status == .active` 过滤 |
+| **B-05 / B-28** | 余额校准拒绝 `0`（"支付宝里没钱了"是合法事实） | 允许 `0`，只拒绝负数；测试同步改写 |
+| **B-06** | 汇率为 0/负被接受；折算四舍五入为 0 仍入账 | `rate > 0` 才接受；折算后为 0 抛 `fxRateUnavailable` |
+| **B-24 / B-42** | `AccountBalance.ledgerVersion` 恒为 0（用余额版本判新鲜度永远错） | `replay` 结束时回填真实版本；增量路径语义改为"版本是状态的属性" |
+| **B-25** | 负余额既计入负债、又被算进流动性资产（同一笔扣两次） | 流动性只累计正余额 |
+| **B-04** | 报销匹配不按币种过滤（先选中异币种候选、再由校验抛错） | `ReimbursementMatcher.bestMatch` 增加 `currency` 过滤，调用方透传 |
+| **B-08 / B-26** | 校准"读→算→写"跨多次 await，并发时各自基于旧余额写 adjustment | `LedgerRecordCommand.expectedLedgerVersion` 写事务内校验；校准带上重放时的版本，变了就抛 `concurrentModification` |
+
+**测试**：`FinancialSemanticsBatchTests`（7 条）、`CalibrationConcurrencyTests`（2 条）、
+`BalanceCalibrationTests` 更新为零余额合法。
+
+**取舍**：`explain()` 里 `safe(v) = v ?? 0` 保留（它是解释文案，不是事实计算）；
+收入缺失按 0 是**保守**方向，不构成高估——B-13 的"缺失即 0"只对**扣减项**有害，已由义务可见度 + 余额完整性门覆盖。
+
 ## 下一步（阶段 B/C/D 的入口）
 
 按收敛方案与三份核实报告的交叉结论，优先级如下（**每条都要有失败注入或等价证明**）：

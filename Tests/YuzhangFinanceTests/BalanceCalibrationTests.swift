@@ -90,12 +90,23 @@ final class BalanceCalibrationTests: XCTestCase {
         XCTAssertEqual(transactions.count, 1)
     }
 
-    /// 非法输入：0 / 负数余额不是事实声明，是录入错误。
-    func testNonPositiveExpectedBalanceIsRejected() async throws {
-        let account = try await makeAccount()
+    /// 非法输入：**负数**余额不是对账声明，是录入错误。
+    ///
+    /// 但 **0 是合法事实**（"支付宝里没钱了"），此前被 `> 0` 一并拒绝——
+    /// 用户想对平到零时只能放弃。审计 B-05/B-28 指出的正是这个。
+    func testNegativeExpectedBalanceIsRejectedButZeroIsLegal() async throws {
+        let account = try await makeAccount(initialMinor: 5_000)
         // XCTAssertThrowsError 的 autoclosure 不支持 async：先执行再断言（项目踩过两次的坑）
-        await assertThrowsAsync(try await pipeline.calibrateBalance(accountID: account.id, expectedMinor: 0))
         await assertThrowsAsync(try await pipeline.calibrateBalance(accountID: account.id, expectedMinor: -5))
+
+        // 0 应当被接受，并且余额真的变成 0
+        let outcome = try await pipeline.calibrateBalance(accountID: account.id, expectedMinor: 0)
+        guard case .recorded(_, let direction, _) = outcome else {
+            return XCTFail("0 是合法余额声明，应当记一笔校准：\(outcome)")
+        }
+        XCTAssertEqual(direction, .decrease)
+        let balance = try await replayBalance(account.id)
+        XCTAssertEqual(balance, 0, "对平到零是用户的真实意图")
     }
 
     /// 领域契约：校准必须带方向、不许带对方账户（写错方向等于把余额改反）。
@@ -182,5 +193,70 @@ private func assertThrowsAsync(_ body: @autoclosure () async throws -> some Any,
 enum CashflowEngineSummary {
     static func expenseOnly(_ transactions: [Transaction]) -> [Int64] {
         transactions.filter { $0.countsTowardTotals && $0.type == .expense }.map(\.amount.minorUnits)
+    }
+}
+
+/// B-08 / B-26：校准的"读→算→写"必须绑定账本版本。
+///
+/// 修前：并发两次校准各自读旧余额、各写一笔 adjustment，余额被改两次。
+/// 修后：`LedgerRecordCommand.expectedLedgerVersion` 在写事务内校验——
+/// 期间有写入就拒绝，而不是基于过期状态算出一笔错的。
+final class CalibrationConcurrencyTests: XCTestCase {
+    private var store: LedgerStore!
+    private var pipeline: RecordPipeline!
+    private let ref = Date(timeIntervalSince1970: 1_760_000_000)
+
+    override func setUp() async throws {
+        store = try LedgerStore(inMemory: true)
+        try await store.seedDefaultCategories()
+        pipeline = RecordPipeline(
+            ledger: store, merchants: store, categories: store,
+            clock: FixedClock(ref), timeZone: TimeZone(identifier: "Asia/Shanghai")!
+        )
+    }
+
+    /// 机制：带过期版本的写入必须被拒绝，且不产生任何交易。
+    func testStaleExpectedVersionIsRejected() async throws {
+        let account = try await store.createAccount(
+            name: "现金", type: .cash, currency: .cny, initialBalanceMinor: 100_000
+        )
+        // 先写一笔，把版本推到 1
+        _ = try await store.record(LedgerRecordCommand(
+            idempotencyKey: IdempotencyKey("v-1"), type: .expense,
+            amount: Money(unchecked: 1_000, currency: .cny), accountID: account.id,
+            occurredAt: ref, source: .manual
+        ))
+        let version = try await store.currentLedgerVersion()
+        XCTAssertEqual(version, 1)
+
+        do {
+            _ = try await store.record(LedgerRecordCommand(
+                idempotencyKey: IdempotencyKey("v-stale"), type: .expense,
+                amount: Money(unchecked: 2_000, currency: .cny), accountID: account.id,
+                occurredAt: ref, source: .manual,
+                expectedLedgerVersion: version - 1        // 过期的版本
+            ))
+            XCTFail("基于过期版本的写入必须被拒绝")
+        } catch let error as LedgerError {
+            guard case .concurrentModification = error else {
+                return XCTFail("期望 concurrentModification，实际 \(error)")
+            }
+        }
+        let count = try await store.fetchTransactions().count
+        XCTAssertEqual(count, 1, "被拒绝的写入不能留下交易")
+        let versionAfter = try await store.currentLedgerVersion()
+        XCTAssertEqual(versionAfter, version, "版本不能被这次失败推进")
+    }
+
+    /// 校准正常路径：版本前置条件不影响成功（并带上当前版本）。
+    func testCalibrationSucceedsWithVersionPrecondition() async throws {
+        let account = try await store.createAccount(
+            name: "支付宝", type: .eWallet, currency: .cny, initialBalanceMinor: 100_000
+        )
+        let outcome = try await pipeline.calibrateBalance(accountID: account.id, expectedMinor: 88_000)
+        guard case .recorded(let delta, _, _) = outcome else {
+            return XCTFail("校准应当成功：\(outcome)")
+        }
+        XCTAssertEqual(delta, -12_000)
     }
 }

@@ -701,11 +701,13 @@ public enum SafeToSpendInputBuilder {
         var obligationCount = 0
         for series in recurring where series.currency == currency {
             let days = series.nextExpectedAt.timeIntervalSince(reference) / 86_400
-            if days <= 30 {
-                obligations += series.medianAmountMinor
-                obligationCount += 1
-                if days + Double(series.intervalDays) <= 30 { obligations += series.medianAmountMinor }
-            }
+            // **已逾期（days < 0）不计入"未来 30 天"**（B-15/A-05）：
+            // 它已经到期了，放进来等于把同一笔钱重复计成"未来支出"；
+            // 逾期本身应该另行提示，而不是混进预算扣减。
+            guard days >= 0, days <= 30 else { continue }
+            obligations += series.medianAmountMinor
+            obligationCount += 1
+            if days + Double(series.intervalDays) <= 30 { obligations += series.medianAmountMinor }
         }
 
         // **义务"未知"不等于"没有"**（C-08）：
@@ -715,8 +717,11 @@ public enum SafeToSpendInputBuilder {
             guard let earliest = transactions.map(\.occurredAt).min() else { return 0 }
             return max(0, reference.timeIntervalSince(earliest) / 86_400)
         }()
+        // 只要**存在**该币种的周期项，义务就是"已知"的——即使这次窗口内一条都不在
+        // （例如全部已逾期），那也是"未来 30 天没有固定扣费"这个确定事实，而不是"不知道"。
+        let hasRecurringSeries = recurring.contains { $0.currency == currency }
         let obligationsAvailability: SafeToSpendInput.InputAvailability =
-            (obligationCount > 0 || historyDays >= 60) ? .known : .unknown
+            (hasRecurringSeries || historyDays >= 60) ? .known : .unknown
         // 已知为零时用 0 而不是 nil：nil 会走"缺项按 0 + 约"，等于把两件事混成一件。
         let expectedObligations: Int64? = obligationsAvailability == .known ? obligations : nil
 

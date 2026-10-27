@@ -104,10 +104,12 @@ public enum ReimbursementEngine {
     public static func bestMatch(
         forReimbursementMinor amountMinor: Int64,
         keywords: [String] = [],
-        candidates: [Transaction]
+        candidates: [Transaction],
+        currency: CurrencyCode? = nil
     ) -> Transaction? {
         ReimbursementMatcher.bestMatch(
-            forReimbursementMinor: amountMinor, keywords: keywords, candidates: candidates
+            forReimbursementMinor: amountMinor, keywords: keywords,
+            candidates: candidates, currency: currency
         )
     }
 }

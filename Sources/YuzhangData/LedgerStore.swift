@@ -217,6 +217,19 @@ public actor LedgerStore {
     private func recordDetailed(_ command: LedgerRecordCommand, clock: YuzhangClock) async throws -> (transaction: Transaction, isNew: Bool) {
         try db.execute("BEGIN IMMEDIATE")
         do {
+            // 0. 写入前置条件：调用方基于的版本必须仍然有效。
+            // 否则"读→算→写"之间发生过的写入会让这笔基于过期状态（例如旧余额的校准差额）。
+            if let expected = command.expectedLedgerVersion {
+                let actual = try db.scalarInt(
+                    "SELECT current_version AS v FROM ledger_metadata WHERE id = 1"
+                ) ?? 0
+                guard actual == expected else {
+                    throw LedgerError.concurrentModification(
+                        expectedVersion: expected, actualVersion: actual
+                    )
+                }
+            }
+
             // 1. Idempotency check（返回第一次结果）
             if let existing = try existingTransaction(for: command.idempotencyKey) {
                 // 同键**不同请求**不能被当成重试返回旧结果（会静默吞掉第二笔）。

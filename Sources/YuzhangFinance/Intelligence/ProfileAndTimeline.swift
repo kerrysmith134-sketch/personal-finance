@@ -45,7 +45,10 @@ public enum CashFlowTimelineEngine {
         availableCashMinor: Int64? = nil
     ) -> CashFlowTimeline {
         let cashLike = accounts
-            .filter { $0.type == .cash || $0.type == .bank || $0.type == .eWallet }
+            .filter {
+                ($0.type == .cash || $0.type == .bank || $0.type == .eWallet)
+                    && $0.currency == currency && $0.status == .active
+            }
             .reduce(Int64(0)) { $0 + $1.initialBalanceMinor }
         let flow = CashflowEngine.cashflow(
             transactions: transactions,

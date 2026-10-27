@@ -46,6 +46,10 @@ public enum LedgerError: Error, Equatable, Sendable {
 
     /// 金额运算溢出（加减/取相反数）。**必须显式失败**，不能截断成"看起来正常"的数。
     case amountOverflow
+
+    /// 写入方基于的账本版本已经过期（读→算→写期间有别的写入落库）。
+    /// 典型场景：余额校准基于旧余额算出差额，若期间已有人记账，再写就会把差额算错。
+    case concurrentModification(expectedVersion: Int64, actualVersion: Int64)
 }
 
 /// 用户编辑分类时的参数错误。
@@ -97,6 +101,10 @@ public struct LedgerRecordCommand: Sendable {
     public let rawInput: String?
     public let receiptPath: String?
     public let source: TransactionSource
+    /// **写入前置条件**（可选）：调用方基于哪个账本版本算出了这笔。
+    /// 事务内会校验版本未变；变了就拒绝写入（而不是基于过期状态落一笔错的）。
+    public var expectedLedgerVersion: Int64?
+
     /// 仅 `.adjustment` 使用：这笔校准是加钱（increase）还是扣钱（decrease）。
     /// 其它类型必须为 nil——方向的语义由类型决定（docs/02 §2），不允许多头定义。
     public let adjustmentDirection: EffectDirection?
@@ -118,7 +126,8 @@ public struct LedgerRecordCommand: Sendable {
         rawInput: String? = nil,
         receiptPath: String? = nil,
         source: TransactionSource,
-        adjustmentDirection: EffectDirection? = nil
+        adjustmentDirection: EffectDirection? = nil,
+        expectedLedgerVersion: Int64? = nil
     ) {
         self.id = id
         self.idempotencyKey = idempotencyKey
@@ -137,6 +146,7 @@ public struct LedgerRecordCommand: Sendable {
         self.receiptPath = receiptPath
         self.source = source
         self.adjustmentDirection = adjustmentDirection
+        self.expectedLedgerVersion = expectedLedgerVersion
     }
 
     /// 效应金额（缺省等于原金额）。
