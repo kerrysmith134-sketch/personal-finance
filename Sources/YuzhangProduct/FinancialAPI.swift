@@ -106,6 +106,13 @@ public final class FinancialAPI: Sendable {
         try await pipeline.draftEntries(from: text)
     }
 
+    /// 多笔记账的**完整结果**：草稿 + 没能解析出来的片段（B-01）。
+    /// 调用方必须把 `skippedSegments` 告诉用户——否则"午饭 30，打车"只会出现一笔，
+    /// 用户以为都记下了。
+    public func draftsReporting(from text: String) async throws -> RecordPipeline.EntryDraftingResult {
+        try await pipeline.draftEntriesReporting(from: text)
+    }
+
     public func calibrateBalance(
         accountID: AccountID,
         expectedMinor: Int64,

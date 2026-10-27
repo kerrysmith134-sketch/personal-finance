@@ -562,6 +562,19 @@ App 宿主 `testEventsLoadFailureKeepsPreviousEventsAndFlagsIncomplete`（真实
 `MonthIntervalConsistencyTests`（1 条：发生在 reference 时刻的账必须计入本月）、
 `RefundAccountingTests`（2 条：超额退款可还原、正常退款扣减且上报）。
 
+## 阶段 E（第七批）：分段丢句、确认幂等键（B-01 / B-02，2026-10-27）
+
+| 编号 | 问题 | 修法 |
+| --- | --- | --- |
+| **B-01** | 分段解析里没读出金额的句子被**静默丢弃**（切分器 `filter` 掉、pipeline `continue` 掉），用户以为都记下了 | 切分器新增 `splitIntoEntrySegmentsReporting`（返回 `dropped`）；pipeline 新增 `draftEntriesReporting` → `EntryDraftingResult{drafts, skippedSegments}`；`drafts(from:)` 保持兼容；`FinancialAPI.draftsReporting`；App 提示"有 N 句没读出金额" |
+| **B-02** | 确认幂等键 = 原话 + 120s 桶：用户把 35 改成 50 再确认，键不变 → 命中幂等返回**旧交易**，改动被吞 | 新增内容化键：原话 + 120s 桶 + 类型/金额/币种/账户/对方账户/**天粒度日期**/商户/分类/备注。手抖两秒内重复仍被挡住（天粒度），改了金额则是新键 |
+
+**测试**：`EntryParsingSkipReportingTests`（2 条：没金额的句子被上报、全部可解析时无跳过）、
+`ConfirmContentIdempotencyTests`（2 条：同内容重试幂等、改金额记成新的一笔）。
+
+> 一个细节：键里的日期用**天粒度**而不是秒——按秒会把"手抖两秒内两次提交"当成不同内容，
+> 反而放行了重复提交（这个回归被 `IdempotencySemanticsTests` 当场抓到）。
+
 ## 下一步（阶段 B/C/D 的入口）
 
 按收敛方案与三份核实报告的交叉结论，优先级如下（**每条都要有失败注入或等价证明**）：

@@ -197,11 +197,34 @@ public final class RecordPipeline: Sendable {
     /// 幂等防撞：确认键 = SHA(原话|120s桶)。两段**逐字相同**（"咖啡 20，咖啡 20"是真两杯）
     /// 会撞同一个键、被幂等吞掉一笔——所以重复段追加序号后缀，让键天然不同。
     public func draftEntries(from rawInput: String) async throws -> [TransactionDraft] {
-        let segments = ChineseRuleParser.splitIntoEntrySegments(rawInput)
-        guard segments.count > 1 else { return [try await draft(from: rawInput)] }
+        try await draftEntriesReporting(from: rawInput).drafts
+    }
+
+    /// 分段解析结果：**没解析出来的片段必须能被调用方报到**（B-01）。
+    ///
+    /// 修前用 `try?` + `continue` 静默跳过：用户说"午饭 30，打车"，
+    /// 界面只出现一笔，另一句既没报错也没提示——用户以为都记下了。
+    public struct EntryDraftingResult: Sendable {
+        public let drafts: [TransactionDraft]
+        /// 解析不出金额/整段失败的原句片段（调用方应当提示用户"这几句没记上"）。
+        public let skippedSegments: [String]
+        public init(drafts: [TransactionDraft], skippedSegments: [String]) {
+            self.drafts = drafts
+            self.skippedSegments = skippedSegments
+        }
+    }
+
+    public func draftEntriesReporting(from rawInput: String) async throws -> EntryDraftingResult {
+        let split = ChineseRuleParser.splitIntoEntrySegmentsReporting(rawInput)
+        let segments = split.segments
+        guard segments.count > 1 else {
+            return EntryDraftingResult(drafts: [try await draft(from: rawInput)], skippedSegments: [])
+        }
         let whole = try await draft(from: rawInput)
 
         var drafts: [TransactionDraft] = []
+        // 切分阶段就被判定"没有金额"的段也要如实上报
+        var skipped: [String] = split.dropped
         var seenSegmentTexts: [String: Int] = [:]
         for segment in segments {
             // 重复段改名：第二个「咖啡 20」→「咖啡 20（第2笔）」，
@@ -214,7 +237,11 @@ public final class RecordPipeline: Sendable {
                 seenSegmentTexts[segment] = 1
             }
             guard var entry = try? await draft(from: segmentText),
-                  entry.resolvedAmount != nil else { continue }
+                  entry.resolvedAmount != nil else {
+                // 记下"这一句没解析出来"，而不是静默丢掉
+                skipped.append(segment)
+                continue
+            }
             // 句级继承（分段解析拿不到整句上下文）
             if entry.extraction.dateExpression == nil { entry.resolvedDate = whole.resolvedDate }
             if entry.resolvedAccountID == nil { entry.resolvedAccountID = whole.resolvedAccountID }
@@ -230,8 +257,10 @@ public final class RecordPipeline: Sendable {
             drafts.append(entry)
         }
         // 全都读不出金额 → 退回整句，让原有的"缺金额"文案说话
-        guard !drafts.isEmpty else { return [whole] }
-        return drafts
+        guard !drafts.isEmpty else {
+            return EntryDraftingResult(drafts: [whole], skippedSegments: [])
+        }
+        return EntryDraftingResult(drafts: drafts, skippedSegments: skipped)
     }
 
     public func draft(
@@ -422,15 +451,25 @@ public final class RecordPipeline: Sendable {
         )
         let effectAmount = effect.amount
 
+        let occurredAt = draft.resolvedDate ?? clock.now()
+        // **幂等键绑定最终内容**（B-02）：改了金额再确认不会被当成"重复"吞掉。
+        let contentKey = Self.idempotencyKey(
+            rawInput: rawInput, reference: clock.now(),
+            type: draft.type, amount: amount,
+            accountID: accountID, destinationAccountID: draft.resolvedDestinationAccountID,
+            occurredAt: occurredAt,
+            merchantID: draft.resolvedMerchantID, categoryID: draft.resolvedCategoryID,
+            note: draft.extraction.note
+        )
         let command = LedgerRecordCommand(
-            idempotencyKey: IdempotencyKey(Self.idempotencyKey(rawInput: rawInput, reference: clock.now())),
+            idempotencyKey: IdempotencyKey(contentKey),
             type: draft.type,
             amount: amount,
             effectAmount: effectAmount,
             fxRate: effect.rate,
             accountID: accountID,
             destinationAccountID: draft.resolvedDestinationAccountID,
-            occurredAt: draft.resolvedDate ?? clock.now(),
+            occurredAt: occurredAt,
             merchantID: draft.resolvedMerchantID,
             categoryID: draft.resolvedCategoryID,
             note: draft.extraction.note,
@@ -663,6 +702,40 @@ public final class RecordPipeline: Sendable {
         let bucket = Int(reference.timeIntervalSince1970 / idempotencyWindow)
         let payload = "\(rawInput.trimmingCharacters(in: .whitespacesAndNewlines))|\(bucket)"
         let digest = SHA256.hash(data: Data(payload.utf8))
+        return "nl:" + digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// **按最终内容**生成确认键（B-02）。
+    ///
+    /// 修前只用"原话 + 120s 时间桶"：用户在确认卡上把 35 改成 50 再确认，
+    /// 键没变 → 命中幂等 → 返回**旧交易**，改动被静默吞掉。
+    /// 现在把金额/类型/账户/对方账户/时间/商户/分类/备注都纳入键：
+    ///   · 内容相同 = 同一次确认的重试 → 幂等命中；
+    ///   · 内容变了 = 用户真的改了这笔 → 新键，正常入账。
+    public static func idempotencyKey(
+        rawInput: String, reference: Date,
+        type: TransactionType, amount: Money,
+        accountID: AccountID, destinationAccountID: AccountID?, occurredAt: Date,
+        merchantID: MerchantID?, categoryID: CategoryID?, note: String?
+    ) -> String {
+        let bucket = Int(reference.timeIntervalSince1970 / idempotencyWindow)
+        // 时间用**天粒度**：用户手抖两秒内重复提交时，`occurredAt` 会差几秒，
+        // 若按秒入键就挡不住重复；而用户真的把日期改成另一天时，键应当不同。
+        let occurredDay = Int64((occurredAt.timeIntervalSince1970 / 86_400).rounded(.down))
+        var parts: [String] = []
+        parts.append(rawInput.trimmingCharacters(in: .whitespacesAndNewlines))
+        parts.append(String(bucket))
+        parts.append(type.rawValue)
+        parts.append(String(amount.minorUnits))
+        parts.append(amount.currency.rawValue)
+        parts.append(accountID.rawValue.uuidString)
+        parts.append(destinationAccountID?.rawValue.uuidString ?? "-")
+        parts.append(String(occurredDay))
+        parts.append(merchantID?.rawValue.uuidString ?? "-")
+        parts.append(categoryID?.rawValue.uuidString ?? "-")
+        parts.append(note ?? "-")
+        let fields = parts
+        let digest = SHA256.hash(data: Data(fields.joined(separator: "|").utf8))
         return "nl:" + digest.map { String(format: "%02x", $0) }.joined()
     }
 }

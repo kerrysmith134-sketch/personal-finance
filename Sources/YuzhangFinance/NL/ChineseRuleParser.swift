@@ -627,6 +627,15 @@ public enum ChineseRuleParser {
     /// 金额判定用与正式解析同一套（`parse` 的 amount），所以 "iPhone15" 这类
     /// 字母相邻数字天然不算。
     public static func splitIntoEntrySegments(_ text: String) -> [String] {
+        splitIntoEntrySegmentsReporting(text).segments
+    }
+
+    /// 切分并**保留"没能成笔的段"**（B-01）：
+    /// 修前这里直接把没金额的段 `filter` 掉，调用方连"少了一句"都不知道。
+    /// 返回 `dropped` 的段必须被上游报告给用户（"这几句没读出金额"）。
+    public static func splitIntoEntrySegmentsReporting(
+        _ text: String
+    ) -> (segments: [String], dropped: [String]) {
         let delimiters = CharacterSet(charactersIn: "，,；;、")
         var raw = text.components(separatedBy: delimiters)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -640,10 +649,11 @@ public enum ChineseRuleParser {
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty }
         }
-        guard raw.count >= 2 else { return [text] }
+        guard raw.count >= 2 else { return ([text], []) }
         let withAmount = raw.filter { parse($0).extraction.amount != nil }
-        guard withAmount.count >= 2 else { return [text] }
-        // 没有金额的段（罗列时的引导词，如 "买了"）丢弃；只有带金额的段成笔
-        return raw.filter { parse($0).extraction.amount != nil }
+        guard withAmount.count >= 2 else { return ([text], []) }
+        // 没有金额的段（罗列时的引导词，如 "买了"）不成笔，但**必须被报告**
+        let dropped = raw.filter { parse($0).extraction.amount == nil }
+        return (withAmount, dropped)
     }
 }

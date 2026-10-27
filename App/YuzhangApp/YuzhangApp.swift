@@ -3281,7 +3281,13 @@ final class AppModel: RecordOrchestrationHost {
     /// 一句话记多笔：经门面拿多笔草稿（单句时与 makeDraft 完全一致）。
     func makeDrafts(from text: String) async throws -> [TransactionDraft] {
         guard let api else { throw RecordPipelineError.notReady }
-        return try await api.drafts(from: text)
+        let result = try await api.draftsReporting(from: text)
+        // **没解析出来的句子必须说出来**（B-01）：静默丢掉等于"用户以为记下了"。
+        if !result.skippedSegments.isEmpty {
+            let sample = result.skippedSegments.prefix(2).joined(separator: "；")
+            notice("有 \(result.skippedSegments.count) 句没读出金额，没有加入待确认：\(sample)", isError: true)
+        }
+        return result.drafts
     }
 
     func makeDraft(from text: String) async throws -> TransactionDraft {
