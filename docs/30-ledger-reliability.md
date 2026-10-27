@@ -525,6 +525,17 @@ App 宿主 `testEventsLoadFailureKeepsPreviousEventsAndFlagsIncomplete`（真实
 `SnapshotGenerationTests`（1 条）；`BackupRestoreTests`/`BackupPersonalizationTests` 全部保持通过
 （证明 A-16 重构没有破坏恢复语义）。
 
+## 阶段 E（第四批）：导入批次与校准操作的持久化（2026-10-27）
+
+| 编号 | 问题 | 修法 |
+| --- | --- | --- |
+| **B-35** | 导入的 `imported/failed/created` 只是局部变量：进程被杀后用户无从知道"上次导了多少、哪些失败" | 迁移 **022** `import_batches`；`beginImportBatch` 先落 `running` → `finishImportBatch` 写真实计数；App 导入时包一层；启动 `abandonStaleImportBatches` 把被杀进程留下的 running 诚实收尾为 failed |
+| **B-30** | 校准只把目标余额拼进 note 文本，前值/差额/版本不可查 | 迁移 **022** `calibration_operations`；`RecordPipeline.calibrateBalance` 成功后写留痕（目标余额 / 校准前余额 / 差额 / 交易 ID / 基于的账本版本）；写失败**抛出**让重试收敛（记账幂等会命中同一笔） |
+
+**测试**：`ImportBatchRecordTests`（2 条：批次生命周期持久化、孤儿 running 被收尾）、
+`CalibrationOperationRecordTests`（2 条：留痕含前值与版本、被拒绝的校准不留痕）。
+`SourceHygieneTests.testMigrationStepsAreInAscendingVersionOrder` 抓到我一开始把 022 插在 021 之前——已修正。
+
 ## 下一步（阶段 B/C/D 的入口）
 
 按收敛方案与三份核实报告的交叉结论，优先级如下（**每条都要有失败注入或等价证明**）：

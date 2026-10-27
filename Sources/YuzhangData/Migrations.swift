@@ -4,7 +4,7 @@ import Foundation
 // 001 基线对应 Migrations/001_initial.sql；两处必须同步维护（测试校验一致性）。
 
 enum Migrations {
-    static let latestVersion: Int64 = 21
+    static let latestVersion: Int64 = 22
 
     static let migration001 = """
     -- 语账 Ledger 基线（Truth 表族 + 版本表）
@@ -218,6 +218,13 @@ enum Migrations {
             ])
         }
 
+        if current < 22 {
+            // 022：导入批次与校准操作的**留痕表**（B-35 / B-30）。
+            // 这两类记录描述"发生过什么操作"，不是账目本身——但用户与审计需要它们：
+            // 进程被杀后能知道上次导入进了多少；对账冲突时能查到前值与目标值。
+            try applyStep(db, migration022OperationRecords, toVersion: 22)
+        }
+
         // **每次打开都对账与校验**（不只升级时）：
         //  · 表重建类迁移会连带丢掉旧索引，而已经升到最新版的库不会重跑迁移——
         //    只靠迁移修不回来（版本号早就是 19 了）。
@@ -238,6 +245,8 @@ enum Migrations {
         "CREATE INDEX IF NOT EXISTS idx_splits_transaction ON transaction_category_splits(transaction_id)",
         "CREATE INDEX IF NOT EXISTS idx_splits_category ON transaction_category_splits(category_id)",
         "CREATE INDEX IF NOT EXISTS idx_learning_outbox_created ON learning_outbox(created_at)",
+        "CREATE INDEX IF NOT EXISTS idx_import_batches_started ON import_batches(started_at)",
+        "CREATE INDEX IF NOT EXISTS idx_calibration_ops_created ON calibration_operations(created_at)",
     ]
 
     static func reconcileIndexes(_ db: SQLiteDatabase) throws {
@@ -252,6 +261,7 @@ enum Migrations {
             "accounts", "transactions", "transaction_relations", "economic_events",
             "economic_effects", "transaction_operations", "ledger_metadata",
             "beneficiary_tags", "transaction_category_splits",
+            "import_batches", "calibration_operations",
         ]
         for table in tables {
             let rows = try db.rows(
@@ -464,6 +474,36 @@ enum Migrations {
     -- **重建表会连带丢掉旧索引**：015 建的 beneficiary 索引必须在这里补回来，
     -- 否则新装/升级用户的 schema 与版本号不一致（版本 19，索引缺失）。
     CREATE INDEX idx_transactions_beneficiary ON transactions(beneficiary_tag_id);
+    """
+
+    /// 022：导入批次与校准操作的留痕。
+    static let migration022OperationRecords = """
+    CREATE TABLE IF NOT EXISTS import_batches (
+        id TEXT PRIMARY KEY,
+        source_kind TEXT NOT NULL,
+        started_at TEXT NOT NULL,
+        finished_at TEXT,
+        total_rows INTEGER NOT NULL DEFAULT 0,
+        imported INTEGER NOT NULL DEFAULT 0,
+        duplicates_skipped INTEGER NOT NULL DEFAULT 0,
+        failed_count INTEGER NOT NULL DEFAULT 0,
+        categories_created INTEGER NOT NULL DEFAULT 0,
+        accounts_created INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL CHECK (status IN ('running','completed','failed'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_import_batches_started ON import_batches(started_at);
+
+    CREATE TABLE IF NOT EXISTS calibration_operations (
+        id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL REFERENCES accounts(id),
+        expected_minor INTEGER NOT NULL,
+        previous_minor INTEGER NOT NULL,
+        delta_minor INTEGER NOT NULL,
+        adjustment_transaction_id TEXT,
+        ledger_version INTEGER NOT NULL,
+        created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_calibration_ops_created ON calibration_operations(created_at);
     """
 
     /// 021：账本世代号（擦除时 +1，见 C-05）。

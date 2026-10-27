@@ -2587,3 +2587,124 @@ extension LedgerStore: DataWipingPort {
         return report
     }
 }
+
+// MARK: - 操作留痕（B-35 导入批次 / B-30 余额校准）
+
+extension LedgerStore: ImportBatchDirectory {
+    public func beginImportBatch(sourceKind: String, startedAt: Date) async throws -> ImportBatch {
+        let batch = ImportBatch(sourceKind: sourceKind, startedAt: startedAt)
+        try db.run(
+            """
+            INSERT INTO import_batches
+              (id, source_kind, started_at, status)
+            VALUES (?,?,?,?)
+            """,
+            [
+                .text(batch.id.uuidString), .text(sourceKind),
+                .text(ISO8601.string(from: startedAt)), .text(ImportBatch.Status.running.rawValue),
+            ]
+        )
+        return batch
+    }
+
+    public func finishImportBatch(_ batch: ImportBatch) async throws {
+        try db.run(
+            """
+            UPDATE import_batches SET
+              finished_at = ?, total_rows = ?, imported = ?, duplicates_skipped = ?,
+              failed_count = ?, categories_created = ?, accounts_created = ?, status = ?
+            WHERE id = ?
+            """,
+            [
+                .text(ISO8601.string(from: batch.finishedAt ?? Date())),
+                .int(Int64(batch.totalRows)), .int(Int64(batch.imported)),
+                .int(Int64(batch.duplicatesSkipped)), .int(Int64(batch.failedCount)),
+                .int(Int64(batch.categoriesCreated)), .int(Int64(batch.accountsCreated)),
+                .text(batch.status.rawValue), .text(batch.id.uuidString),
+            ]
+        )
+    }
+
+    public func fetchImportBatches(limit: Int = 20) async throws -> [ImportBatch] {
+        try db.rows("SELECT * FROM import_batches ORDER BY started_at DESC LIMIT ?", [.int(Int64(limit))])
+            .compactMap { row in
+                guard let id = row["id"]?.text.flatMap(UUID.init(uuidString:)),
+                      let source = row["source_kind"]?.text,
+                      let started = row["started_at"]?.text.flatMap(ISO8601.date(from:)),
+                      let statusText = row["status"]?.text,
+                      let status = ImportBatch.Status(rawValue: statusText) else { return nil }
+                return ImportBatch(
+                    id: id, sourceKind: source, startedAt: started,
+                    finishedAt: row["finished_at"]?.text.flatMap(ISO8601.date(from:)),
+                    totalRows: Int(row["total_rows"]?.int ?? 0),
+                    imported: Int(row["imported"]?.int ?? 0),
+                    duplicatesSkipped: Int(row["duplicates_skipped"]?.int ?? 0),
+                    failedCount: Int(row["failed_count"]?.int ?? 0),
+                    categoriesCreated: Int(row["categories_created"]?.int ?? 0),
+                    accountsCreated: Int(row["accounts_created"]?.int ?? 0),
+                    status: status
+                )
+            }
+    }
+
+    /// 进程被杀会留下永久 `running` 的批次，让"上次导入"看起来永远没结束。
+    /// 启动时诚实收尾为 failed（与 AI 运行孤儿同一处理原则）。
+    @discardableResult
+    public func abandonStaleImportBatches(olderThan seconds: TimeInterval = 300, now: Date = Date()) async throws -> Int {
+        let rows = try db.rows(
+            "SELECT id, started_at FROM import_batches WHERE status = 'running'"
+        )
+        var abandoned = 0
+        for row in rows {
+            guard let id = row["id"]?.text,
+                  let started = row["started_at"]?.text.flatMap(ISO8601.date(from:)),
+                  now.timeIntervalSince(started) > seconds else { continue }
+            try db.run(
+                "UPDATE import_batches SET status = 'failed', finished_at = ? WHERE id = ?",
+                [.text(ISO8601.string(from: now)), .text(id)]
+            )
+            abandoned += 1
+        }
+        return abandoned
+    }
+}
+
+extension LedgerStore: CalibrationOperationDirectory {
+    public func recordCalibrationOperation(_ operation: CalibrationOperation) async throws {
+        try db.run(
+            """
+            INSERT OR REPLACE INTO calibration_operations
+              (id, account_id, expected_minor, previous_minor, delta_minor,
+               adjustment_transaction_id, ledger_version, created_at)
+            VALUES (?,?,?,?,?,?,?,?)
+            """,
+            [
+                .text(operation.id.uuidString), .text(operation.accountID.rawValue.uuidString),
+                .int(operation.expectedMinor), .int(operation.previousMinor),
+                .int(operation.deltaMinor),
+                .text(operation.adjustmentTransactionID.rawValue.uuidString),
+                .int(operation.ledgerVersion),
+                .text(ISO8601.string(from: operation.createdAt)),
+            ]
+        )
+    }
+
+    public func fetchCalibrationOperations(limit: Int = 20) async throws -> [CalibrationOperation] {
+        try db.rows("SELECT * FROM calibration_operations ORDER BY created_at DESC LIMIT ?", [.int(Int64(limit))])
+            .compactMap { row in
+                guard let id = row["id"]?.text.flatMap(UUID.init(uuidString:)),
+                      let account = row["account_id"]?.text.flatMap(UUID.init(uuidString:)),
+                      let transaction = row["adjustment_transaction_id"]?.text.flatMap(UUID.init(uuidString:)),
+                      let created = row["created_at"]?.text.flatMap(ISO8601.date(from:)) else { return nil }
+                return CalibrationOperation(
+                    id: id, accountID: AccountID(account),
+                    expectedMinor: row["expected_minor"]?.int ?? 0,
+                    previousMinor: row["previous_minor"]?.int ?? 0,
+                    deltaMinor: row["delta_minor"]?.int ?? 0,
+                    adjustmentTransactionID: TransactionID(transaction),
+                    ledgerVersion: row["ledger_version"]?.int ?? 0,
+                    createdAt: created
+                )
+            }
+    }
+}

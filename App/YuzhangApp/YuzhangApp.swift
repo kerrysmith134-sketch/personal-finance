@@ -1239,6 +1239,8 @@ final class AppModel: RecordOrchestrationHost {
                 beneficiaries: store,
                 // 学习观察（自学习/自进化的进料口）：把"AI 猜了什么 / 用户改了什么"记下来
                 learning: store,
+                // 校准留痕（B-30）：目标余额/前值/差额必须可查
+                calibrationOperations: store,
                 clock: clock, timeZone: timeZone, fx: fx,
                 // 把用户在「自主授权」里的选择真正接到执行路径上；
                 // 不注入的话闸门会退回冻结档位，那个设置就还是假的。
@@ -1257,6 +1259,7 @@ final class AppModel: RecordOrchestrationHost {
             startStoreKitUpdatesObservation()
             entitlement = await subscriptions?.currentEntitlement() ?? .free
             _ = try? await store.abandonStaleAIRuns()   // 审计收尾：清掉进程被杀留下的孤儿 running
+            _ = try? await store.abandonStaleImportBatches()   // 导入批次同理（B-35）
             LaunchMetrics.mark("bootstrap-done")
             await refresh()
             // 重复计划到期 → 生成待确认草稿（只生成草稿，不动账本；幂等靠 period_key 唯一约束）
@@ -3137,8 +3140,23 @@ final class AppModel: RecordOrchestrationHost {
             return errors.isEmpty ? "未识别的账单格式"
                 : "没解析出可导入的记录：\(sample)（共 \(errors.count) 行被跳过）"
         }
+        // **导入批次留痕**（B-35）：先落一行 running，进程被杀时启动流程会诚实收尾。
+        // 用户之后能查到"上次导入进了多少、失败多少"，而不必整份重导去猜。
+        var batch = try? await store.beginImportBatch(sourceKind: platform ?? "unknown", startedAt: Date())
         do {
             let result = try await CSVImporter.confirm(rows: rows, ledger: store, merchants: store, categories: store)
+            if var recorded = batch {
+                recorded.finishedAt = Date()
+                recorded.totalRows = rows.count + errors.count
+                recorded.imported = result.imported
+                recorded.duplicatesSkipped = result.duplicatesSkipped
+                recorded.failedCount = result.failed.count
+                recorded.categoriesCreated = result.categoriesCreated
+                recorded.accountsCreated = result.accountsCreated
+                recorded.status = .completed
+                try? await store.finishImportBatch(recorded)
+                batch = recorded
+            }
             await refresh()
             // 如实说明：跳过多少、失败多少、以及**新建了几个分类**
             // （账单文件里的分类名会被建进你的分类表，这件事用户有权知道）
@@ -3154,6 +3172,12 @@ final class AppModel: RecordOrchestrationHost {
             }
             return parts.joined(separator: "，")
         } catch {
+            if var failedBatch = batch {
+                failedBatch.finishedAt = Date()
+                failedBatch.totalRows = rows.count + errors.count
+                failedBatch.status = .failed
+                try? await store.finishImportBatch(failedBatch)
+            }
             return "导入失败：\(error)"
         }
     }

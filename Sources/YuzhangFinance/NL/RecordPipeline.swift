@@ -51,6 +51,9 @@ public final class RecordPipeline: Sendable {
     public let beneficiaries: any BeneficiaryDirectory
     /// 学习观察记录（自学习/自进化的进料口；可选能力，默认不记录）。
     public let learning: any LearningObserver
+    /// 校准留痕（B-30）。可选能力：不接时校准仍能工作，但"目标余额/前值/差额"不会被记住——
+    /// 生产装配必须传（App / Siri 都传 `store`）。
+    public let calibrationOperations: (any CalibrationOperationDirectory)?
     public let clock: YuzhangClock
     public let timeZone: TimeZone
     public let parserConfig: NLParserConfig
@@ -64,6 +67,7 @@ public final class RecordPipeline: Sendable {
         categories: any CategoryDirectory,
         beneficiaries: any BeneficiaryDirectory = NoBeneficiaryDirectory(),
         learning: any LearningObserver = NoLearningObserver(),
+        calibrationOperations: (any CalibrationOperationDirectory)? = nil,
         clock: YuzhangClock = SystemClock(),
         timeZone: TimeZone = .current,
         parserConfig: NLParserConfig = .standard,
@@ -75,6 +79,7 @@ public final class RecordPipeline: Sendable {
         self.categories = categories
         self.beneficiaries = beneficiaries
         self.learning = learning
+        self.calibrationOperations = calibrationOperations
         self.clock = clock
         self.timeZone = timeZone
         self.parserConfig = parserConfig
@@ -163,6 +168,24 @@ public final class RecordPipeline: Sendable {
             expectedLedgerVersion: versionBefore
         )
         let transaction = try await ledger.record(command)
+        // **校准留痕**（B-30）：目标余额、校准前余额、实际差额、写入的交易与基于的账本版本。
+        // 只拼进 note 文本的话，"当时系统算的是多少"事后无法复核；对账冲突也无从排查。
+        if let calibrationOperations {
+            do {
+                try await calibrationOperations.recordCalibrationOperation(CalibrationOperation(
+                    accountID: accountID, expectedMinor: expectedMinor,
+                    previousMinor: current.minorUnits, deltaMinor: delta,
+                    adjustmentTransactionID: transaction.id,
+                    ledgerVersion: versionBefore, createdAt: clock.now()
+                ))
+            } catch {
+                // 账已记下、留痕失败：**明确抛出**让调用方重试。
+                // 重试会命中记账幂等（同内容同键）并再次尝试写留痕，最终收敛；
+                // 静默吞掉则等于"这笔校准以后查不到依据"。
+                YuzhangLog.warning("校准留痕写入失败：\(error)")
+                throw error
+            }
+        }
         return .recorded(deltaMinor: delta, direction: delta > 0 ? .increase : .decrease, transaction: transaction)
     }
 
