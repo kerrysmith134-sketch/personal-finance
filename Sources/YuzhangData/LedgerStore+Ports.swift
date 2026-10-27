@@ -389,21 +389,45 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory, Benefic
         subjectKeywords: [String],
         reason: String?
     ) async throws -> TransactionID? {
+        // **幂等**：这笔退款已经连过 → 返回原目标，绝不产生第二条关系链
+        // （此前重试会再匹配一次、再写一条关系，同一笔支出被"冲抵两次"）。
+        if let existing = try existingReimbursementLink(for: refundTransactionID) {
+            return existing
+        }
+
         let all = try await fetchTransactions()
+        // 退款交易本身要有效（未作废），否则不该产生任何冲抵关系
+        guard let refund = all.first(where: { $0.id == refundTransactionID }),
+              refund.financialStatus == .active else { return nil }
         guard let target = ReimbursementMatcher.bestMatch(
             forReimbursementMinor: amountMinor, keywords: subjectKeywords, candidates: all
         ) else { return nil }
 
         try db.execute("BEGIN IMMEDIATE")
         do {
+            // **事务内复核**：匹配发生在事务外，这中间目标可能被并发改掉（作废/已被别的退款冲抵）。
+            // 拿旧匹配结果直接写，就是"连错一笔 → 两笔账都错"。
+            guard let lockedTarget = try fetchTransactionLocked(target.id) else {
+                try db.execute("ROLLBACK")
+                return nil
+            }
+            let alreadyAllocated = lockedTarget.reimbursement == .received
+                ? lockedTarget.amount.minorUnits : 0
+            // 分配规则统一走 Domain（币种/超额/自连/非支出/已冲抵都拒绝）
+            try RefundAllocationPolicy.validate(
+                refundAmountMinor: amountMinor, refundCurrency: currency,
+                refundTransactionID: refundTransactionID,
+                original: lockedTarget, alreadyAllocatedMinor: alreadyAllocated
+            )
+
             try db.run(
                 "UPDATE transactions SET reimbursement = ?, updated_at = ? WHERE id = ?",
                 [.text(ReimbursementStatus.received.rawValue), .text(ISO8601.string(from: Date())),
-                 .text(target.id.rawValue.uuidString)]
+                 .text(lockedTarget.id.rawValue.uuidString)]
             )
             let relation = TransactionRelation(
                 fromTransactionID: refundTransactionID,
-                toTransactionID: target.id,
+                toTransactionID: lockedTarget.id,
                 type: .reimbursementLink,
                 reason: reason,
                 createdAt: Date()
@@ -413,18 +437,32 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory, Benefic
                 [
                     .text(relation.id.uuidString),
                     .text(refundTransactionID.rawValue.uuidString),
-                    .text(target.id.rawValue.uuidString),
+                    .text(lockedTarget.id.rawValue.uuidString),
                     .text(TransactionRelationType.reimbursementLink.rawValue),
                     reason.map { .text($0) } ?? .null,
                     .text(ISO8601.string(from: relation.createdAt)),
                 ]
             )
+            // **内容变了，版本必须推进**（与 restore/记账同一规则）：
+            // 否则以版本为键的缓存/快照/Widget 会继续用旧判定。
+            _ = try advanceLedgerVersionLocked()
             try db.execute("COMMIT")
+            return lockedTarget.id
         } catch {
             try? db.execute("ROLLBACK")
             throw error
         }
-        return target.id
+    }
+
+    /// 这笔退款已连到哪笔支出（nil = 还没连）。
+    private func existingReimbursementLink(for refundTransactionID: TransactionID) throws -> TransactionID? {
+        let rows = try db.rows(
+            "SELECT to_transaction_id AS v FROM transaction_relations WHERE from_transaction_id = ? AND relation_type = ? LIMIT 1",
+            [.text(refundTransactionID.rawValue.uuidString),
+             .text(TransactionRelationType.reimbursementLink.rawValue)]
+        )
+        guard let text = rows.first?["v"]?.text, let uuid = UUID(uuidString: text) else { return nil }
+        return TransactionID(uuid)
     }
 
     /// 存一笔交易的**分类拆分**（购物小票：一笔支付 × 多个分类）。

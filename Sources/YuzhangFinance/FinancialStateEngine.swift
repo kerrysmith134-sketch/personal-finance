@@ -33,6 +33,8 @@ public struct FinancialState: Hashable, Codable, Sendable {
 public enum FinancialStateError: Error, Equatable, Sendable {
     case unknownAccount(AccountID)
     case currencyMismatch(account: CurrencyCode, effect: CurrencyCode)
+    /// 余额累加溢出。**必须失败**：截断/回绕会得到一个"看起来正常"的余额。
+    case amountOverflow(accountID: AccountID)
 }
 
 public enum FinancialStateEngine {
@@ -74,9 +76,15 @@ public enum FinancialStateEngine {
             let existing = balances[effect.accountID]?.balance
                 ?? SignedAmount(minorUnits: account.initialBalanceMinor, currency: account.currency)
             let delta = effect.direction == .increase ? effect.amount.minorUnits : -effect.amount.minorUnits
+            let (next, overflow) = existing.minorUnits.addingReportingOverflow(delta)
+            guard !overflow else {
+                // 重放中溢出 = 账本数据本身有问题（或金额量级异常）。
+                // 继续算下去会得到一个回绕后的"正常"余额，比直接失败危险得多。
+                throw FinancialStateError.amountOverflow(accountID: effect.accountID)
+            }
             balances[effect.accountID] = AccountBalance(
                 accountID: effect.accountID,
-                balance: SignedAmount(minorUnits: existing.minorUnits + delta, currency: existing.currency),
+                balance: SignedAmount(minorUnits: next, currency: existing.currency),
                 ledgerVersion: state.ledgerVersion
             )
         }

@@ -236,6 +236,47 @@ complete 时正常给 feasible / 情景消费快照现金（与旧口径结果�
 > 未完成（下一轮）：Ask 的证据门控（C-12）与 Agent 侧结论发布；C-08 的
 > "确实没有固定支出" vs "义务未知" 的区分。
 
+## 阶段 D（第一步）：退款/报销冲抵可追溯（P0-6）+ 重放溢出（P0-5 收尾）
+
+### P0-6：退款分配从"启发式猜"变成"可校验的事实"
+
+**修前**：`linkReimbursement` 先读全量交易做启发式匹配，然后直接写关系链。问题有四个，
+而且都不报错：
+
+| 问题 | 后果 |
+| --- | --- |
+| 匹配在事务外、写入在事务内，中间没有复核 | 匹配后目标被作废/被别的退款冲走 → **连错一笔，两笔账都错** |
+| 没有币种校验 | 人民币支出可以被美元退款"冲抵" |
+| 没有超额校验 | 退款 ¥5000 可以冲抵 ¥1498 的支出 |
+| 写入不推进账本版本（与 restore 同一类 bug） | 冲抵后内容变了但版本没变，缓存/Widget 继续用旧判定 |
+| 重试会再匹配一次并**再写一条关系** | 同一笔支出被"冲抵两次" |
+
+**修后**：
+- `Sources/YuzhangDomain/RefundAllocation.swift`：`RefundAllocation`（原交易 / 退款交易 /
+  金额 / 币种）+ `RefundAllocationPolicy.validate/allocate`（自连、非支出、已作废、
+  币种不符、超额全部拒绝；拆分时未分配部分**如实返回**，不许悄悄吞掉）；
+- `linkReimbursement`：幂等前置（已连过直接返回原目标）→ 事务内**重新读取并复核**目标 →
+  走统一的分配校验 → 写关系链 → **推进账本版本** → COMMIT；任一步失败整笔回滚。
+
+匹配规则（`ReimbursementMatcher`）保持不变：它的职责是"最可能是哪笔"，
+分配规则的职责是"能不能冲、能冲多少"——两者混在一起时错误会以"连错一笔"的形式静默落库。
+
+### P0-5 收尾：重放累加溢出
+
+`FinancialStateEngine.apply` 的 `existing + delta` 改用 `addingReportingOverflow`，
+溢出抛新增的 `FinancialStateError.amountOverflow(accountID:)`。
+继续算下去会得到回绕后的"正常"余额，比直接失败危险得多。
+
+### 测试
+
+- `Tests/YuzhangDomainTests/RefundAllocationPolicyTests.swift`（8 条）：合法/部分冲抵通过，
+  超额、跨币种、自连、非支出、已作废各被拒绝，拆分两笔 + 未分配余额上报；
+- `Tests/YuzhangDataTests/ReimbursementTraceabilityTests.swift`（4 条）：
+  冲抵写关系链 + 目标标已报销 + **版本 +1**；重试幂等（同一目标、关系链仍 1 条、版本不再推进）；
+  超额拒绝且整笔回滚；跨币种拒绝；
+- `Tests/YuzhangFinanceTests/FinancialStateOverflowTests.swift`（2 条）：
+  溢出抛 `amountOverflow`；临界值（Int64.max）仍能正常重放。
+
 ## 下一步（阶段 B/C/D 的入口）
 
 按收敛方案与三份核实报告的交叉结论，优先级如下（**每条都要有失败注入或等价证明**）：

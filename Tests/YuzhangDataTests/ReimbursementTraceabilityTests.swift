@@ -1,0 +1,132 @@
+import XCTest
+import YuzhangShared
+@testable import YuzhangDomain
+@testable import YuzhangData
+
+/// P0-6：报销/退款冲抵的**可追溯性**。
+///
+/// 审计指出的缺口：退款只是一笔 inflow，冲抵关系靠启发式匹配直接写库——
+/// 没有事务内复核（匹配后被并发改掉 → 连错一笔，两笔账都错）、
+/// 没有币种/超额校验、**不推进账本版本**、重试会重复写关系链。
+final class ReimbursementTraceabilityTests: XCTestCase {
+    private var store: LedgerStore!
+    private var cnyAccount: Account!
+    private var usdAccount: Account!
+    private let ref = Date(timeIntervalSince1970: 1_760_000_000)
+
+    override func setUp() async throws {
+        store = try LedgerStore(inMemory: true)
+        try await store.seedDefaultCategories()
+        cnyAccount = try await store.createAccount(
+            name: "现金", type: .cash, currency: .cny, initialBalanceMinor: 10_000_000, isDefault: true
+        )
+        usdAccount = try await store.createAccount(
+            name: "美元", type: .cash, currency: .usd, initialBalanceMinor: 1_000_000
+        )
+    }
+
+    private func record(_ type: TransactionType, amount: Int64, account: Account,
+                        key: String) async throws -> YuzhangDomain.Transaction {
+        try await store.record(LedgerRecordCommand(
+            idempotencyKey: IdempotencyKey(key), type: type,
+            amount: Money(unchecked: amount, currency: account.currency),
+            accountID: account.id, occurredAt: ref, source: .text
+        ))
+    }
+
+    private func expense(_ amount: Int64, key: String) async throws -> YuzhangDomain.Transaction {
+        try await record(.expense, amount: amount, account: cnyAccount, key: key)
+    }
+    private func refund(_ amount: Int64, key: String, account: Account? = nil) async throws -> YuzhangDomain.Transaction {
+        try await record(.refund, amount: amount, account: account ?? cnyAccount, key: key)
+    }
+
+    /// 冲抵成功：关系链 + 目标标已报销 + **版本推进**。
+    func testLinkWritesRelationMarksTargetAndAdvancesVersion() async throws {
+        let bought = try await expense(149_800, key: "monitor")
+        let arrived = try await refund(149_800, key: "refund")
+        let versionBefore = try await store.currentLedgerVersion()
+
+        let target = try await store.linkReimbursement(
+            refundTransactionID: arrived.id, amountMinor: 149_800, currency: .cny,
+            subjectKeywords: [], reason: nil
+        )
+        XCTAssertEqual(target, bought.id)
+
+        let refreshed = try await store.fetchTransaction(bought.id)
+        XCTAssertEqual(refreshed?.reimbursement, .received)
+        let relations = try await store.fetchRelations(for: arrived.id)
+        XCTAssertEqual(relations.filter { $0.type == .reimbursementLink }.count, 1)
+
+        let versionAfter = try await store.currentLedgerVersion()
+        XCTAssertEqual(versionAfter, versionBefore + 1, "冲抵改变了账本内容，版本必须推进")
+    }
+
+    /// 重试必须幂等：同一笔退款再连一次 → 返回同一目标、不写第二条关系、版本不再推进。
+    func testLinkIsIdempotentOnRetry() async throws {
+        let bought = try await expense(50_000, key: "lunch")
+        let arrived = try await refund(50_000, key: "refund2")
+        let first = try await store.linkReimbursement(
+            refundTransactionID: arrived.id, amountMinor: 50_000, currency: .cny,
+            subjectKeywords: [], reason: nil
+        )
+        let versionAfterFirst = try await store.currentLedgerVersion()
+        let second = try await store.linkReimbursement(
+            refundTransactionID: arrived.id, amountMinor: 50_000, currency: .cny,
+            subjectKeywords: [], reason: nil
+        )
+        XCTAssertEqual(first, bought.id)
+        XCTAssertEqual(second, first, "重试应回到同一目标")
+        let relations = try await store.fetchRelations(for: arrived.id)
+        XCTAssertEqual(relations.filter { $0.type == .reimbursementLink }.count, 1, "不能重复写关系链")
+        let versionAfterSecond = try await store.currentLedgerVersion()
+        XCTAssertEqual(versionAfterSecond, versionAfterFirst, "无变化的重复调用不该推进版本")
+    }
+
+    /// 退款大于原支出 → 必须拒绝，而不是写一条"冲抵超了"的关系链。
+    ///
+    /// 用关键词让匹配层**确实选中**那笔支出（金额不等时匹配器只在唯一关键词命中时才认），
+    /// 这样才真正走到分配校验；否则匹配不到就直接返回 nil，测不到超额分支。
+    func testOverAllocationIsRejected() async throws {
+        _ = try await store.record(LedgerRecordCommand(
+            idempotencyKey: IdempotencyKey("small"), type: .expense,
+            amount: Money(unchecked: 149_800, currency: .cny),
+            accountID: cnyAccount.id, occurredAt: ref, note: "显示器", source: .text
+        ))
+        let arrived = try await refund(500_000, key: "too-much")
+        let versionBefore = try await store.currentLedgerVersion()
+        do {
+            _ = try await store.linkReimbursement(
+                refundTransactionID: arrived.id, amountMinor: 500_000, currency: .cny,
+                subjectKeywords: ["显示器"], reason: nil
+            )
+            XCTFail("超额冲抵必须失败")
+        } catch let error as RefundAllocationError {
+            guard case .overAllocation = error else {
+                return XCTFail("期望 overAllocation，实际 \(error)")
+            }
+        }
+        // 失败必须整体回滚：没有关系链、版本不变
+        let relations = try await store.fetchRelations(for: arrived.id)
+        XCTAssertTrue(relations.filter { $0.type == .reimbursementLink }.isEmpty)
+        let versionAfter = try await store.currentLedgerVersion()
+        XCTAssertEqual(versionAfter, versionBefore)
+    }
+
+    /// 跨币种冲抵 → 必须拒绝。
+    func testCurrencyMismatchIsRejected() async throws {
+        _ = try await expense(149_800, key: "cny-expense")
+        let usdRefund = try await refund(149_800, key: "usd-refund", account: usdAccount)
+        do {
+            _ = try await store.linkReimbursement(
+                refundTransactionID: usdRefund.id, amountMinor: 149_800, currency: .usd,
+                subjectKeywords: [], reason: nil
+            )
+            XCTFail("跨币种冲抵必须失败")
+        } catch let error as RefundAllocationError {
+            guard case .currencyMismatch = error else {
+                return XCTFail("期望 currencyMismatch，实际 \(error)")
+            }
+        }
+    }
+}
