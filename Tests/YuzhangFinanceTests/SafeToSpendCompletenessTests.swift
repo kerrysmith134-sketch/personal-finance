@@ -144,3 +144,24 @@ final class SafeToSpendObligationsAvailabilityTests: XCTestCase {
         XCTAssertEqual(SafeToSpendEngine.compute(full), .insufficientData)
     }
 }
+
+/// A-04：含估算项的输入不能标"确定"。
+final class SafeToSpendEstimateGradingTests: XCTestCase {
+    func testInputWithEstimatedObligationsIsNotExact() {
+        var input = SafeToSpendInput(
+            availableCashMinor: 1_000_000,
+            reliableExpectedIncomeMinor: 100_000,
+            expectedObligationsMinor: 50_000,
+            requiredGoalContributionMinor: 20_000,
+            minimumCashBufferMinor: 200_000,
+            riskAdjustmentMinor: 30_000
+        )
+        // 六项齐全、无估算 → 确定值
+        XCTAssertEqual(SafeToSpendEngine.compute(input), .exact(800_000))
+        // 标记为含估算 → 只能给"约"
+        input.hasEstimatedInputs = true
+        guard case .approximate = SafeToSpendEngine.compute(input) else {
+            return XCTFail("含估算项时不能给确定值")
+        }
+    }
+}

@@ -2411,6 +2411,17 @@ final class AppModel: RecordOrchestrationHost {
             currency: .cny, timeZone: timeZone, reference: Date()
         )
         guard let primary = brief.items.first(where: { $0.tier == .primary }) else { return }
+        // **发布门**（B-40/B-43）：通知里的一句话是"发布给用户的结论"，
+        // 数据不完整时不该发确定性数字。
+        let trustSnapshot = financialSnapshot.flatMap {
+            ($0.ledgerVersion == ledgerVersion && $0.ledgerGeneration == ledgerGeneration) ? $0 : nil
+        }
+        let verdict = FinancialConclusionGate.verdict(for: trustSnapshot?.completeness ?? .unknown)
+        guard verdict.allowsAnyConclusion else {
+            YuzhangLog.info("账本数据不完整，今日提醒不发布数字")
+            return
+        }
+        let headline = verdict.allowsAssertiveNumbers ? primary.headline : "（数据不完整）" + primary.headline
         let port = UserNotificationReminderPort()
         do {
             // 推在下一次 9:00，而不是"用户打开 App 后 60 秒"——
@@ -2418,7 +2429,7 @@ final class AppModel: RecordOrchestrationHost {
             // 深夜打开也会立刻弹。固定时点 + 固定标识符（同一天只留一条，重开覆盖）。
             let fireDate = DailyBriefSchedule.nextFireDate(from: Date(), calendar: calendar)
             try await port.scheduleDailyBrief(
-                title: primary.headline, at: fireDate, identifier: "yuzhang.daily-brief"
+                title: headline, at: fireDate, identifier: "yuzhang.daily-brief"
             )
             UserDefaults.standard.set(today, forKey: key)
             notificationPermissionDenied = false
@@ -3467,6 +3478,7 @@ final class AppModel: RecordOrchestrationHost {
             // 旁路动作（拆分落库 / 明细对不上的提示 / 归属写回计划）走**共用清单**——
             // 与「全部确认」同一处实现，避免两个入口行为不一致。
             await applyConfirmSideEffects(for: entry, recorded: recorded)
+            warnIfSuspectedDuplicate(rawInput: entry.raw, recorded: recorded)
             pendingDrafts.removeAll { $0.id == id }
             // 用户说过"每个月15号都还"→ 确认这一笔的同时把重复计划建起来，
             // 下个月就不用再打一遍。**只有用户显式表达过**才自动建（猜测的要手动开）。
@@ -3549,6 +3561,7 @@ final class AppModel: RecordOrchestrationHost {
                 // 与逐笔确认走**同一套旁路**：否则"全部确认"会漏掉拆分落库、
                 // 归属写回计划、明细对不上的提示（此前就是这样漏的）。
                 await applyConfirmSideEffects(for: entry, recorded: recorded)
+                warnIfSuspectedDuplicate(rawInput: entry.raw, recorded: recorded)
                 await establishRecurringPlanIfNeeded(for: entry)
             } catch {
                 failed.append(entry)
@@ -3564,6 +3577,20 @@ final class AppModel: RecordOrchestrationHost {
         }
         await refresh()
     }
+    /// 记下之后检查"是不是又记了一遍"（A-13）：只提示，不替用户删。
+    @MainActor
+    private func warnIfSuspectedDuplicate(rawInput: String, recorded: YuzhangDomain.Transaction) {
+        guard let suspect = DuplicateDetector.suspectedDuplicate(
+            rawInput: rawInput, recorded: recorded, candidates: transactions
+        ) else { return }
+        let when = suspect.occurredAt.formatted(date: .omitted, time: .shortened)
+        notice(
+            "这笔和 \(when) 记的「\(rawInput)」很像（\(YZMoney.format(minor: suspect.amountMinor))），"
+            + "可能是重复。可在明细里删掉一笔。",
+            isError: false
+        )
+    }
+
     /// 确认入账成功后：用户若显式说过"每月X号"这类话，就把重复计划建起来。
     ///
     /// 只在**显式**表达时才自动建（"订阅"这种推测不建，避免凭空多出计划）。

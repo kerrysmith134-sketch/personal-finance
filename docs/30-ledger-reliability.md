@@ -657,6 +657,17 @@ App 启动时跑一次：有问题写日志并保留 `integrityIssueSummary`（�
 **测试**：`AnalysisVersionTests`（3 条：元数据只推进分析版本、记账只推进金融版本、一致读带两个版本）、
 `IntegrityReportPersistenceTests`（1 条：新实例读回同一份落库报告）。
 
+## 阶段 F（第二批）：估算项分级、提醒过门、疑似重复提示（A-04 / B-40 / B-43 / A-13，2026-10-27）
+
+| 编号 | 问题 | 修法 |
+| --- | --- | --- |
+| **A-04** | 「六项非 nil → exact」把估算（预期收入中位数、义务中位额、风险日均外推）当确定值 | `SafeToSpendInput.hasEstimatedInputs`；builder 在这三项任一非零/非 nil 时置位；`compute` 仅在"齐全且无估算"时给 `.exact`，否则 `.approximate` |
+| **B-40 / B-43（剩余）** | 主动提醒（每日简报通知）直接发布 primary headline，未过发布门 | 提醒前取快照按 `FinancialConclusionGate` 判定：不允许结论 → 不发；只允许暂定 → 标题加「（数据不完整）」 |
+| **A-13** | 同一句话在 24h 内重复时既不拦截也不提示 | 新增 `DuplicateDetector`（纯函数）：原话归一化 + 同窗 + 时间最近 → 返回疑似记录；逐笔/批量确认后提示"可能是重复，可在明细里删掉一笔"（**不替用户删**） |
+
+**测试**：`SafeToSpendEstimateGradingTests`（1 条：六项齐全 ≠ 确定，标记估算即降级）、
+`DuplicateDetectorTests`（5 条：同话命中 / 不同话不命中 / 出窗口不命中 / 空白大小写归一 / 空原话不参与）。
+
 ## 下一步（阶段 B/C/D 的入口）
 
 按收敛方案与三份核实报告的交叉结论，优先级如下（**每条都要有失败注入或等价证明**）：

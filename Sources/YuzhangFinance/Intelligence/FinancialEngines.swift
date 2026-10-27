@@ -257,6 +257,11 @@ public struct SafeToSpendInput: Sendable {
         case unknown
     }
 
+    /// 是否含**估算项**（A-04）：未来义务用中位额、风险调整用日均外推、
+    /// 预期收入用历史中位数——它们都只是估算。
+    /// 修前只要六项非 nil 就给 `.exact`，等于把估算当确定事实发布。
+    public var hasEstimatedInputs: Bool = false
+
     /// 余额与历史的完整程度。默认 `.complete` 只为兼容既有的字段级测试；
     /// **生产路径必须由 `SafeToSpendInputBuilder` 按 `FinancialSnapshot` 填写**。
     public var balanceCompleteness: FinancialSnapshot.Completeness = .complete
@@ -269,7 +274,8 @@ public struct SafeToSpendInput: Sendable {
         minimumCashBufferMinor: Int64? = nil,
         riskAdjustmentMinor: Int64? = nil,
         balanceCompleteness: FinancialSnapshot.Completeness = .complete,
-        obligationsAvailability: InputAvailability = .known
+        obligationsAvailability: InputAvailability = .known,
+        hasEstimatedInputs: Bool = false
     ) {
         self.availableCashMinor = availableCashMinor
         self.reliableExpectedIncomeMinor = reliableExpectedIncomeMinor
@@ -279,6 +285,7 @@ public struct SafeToSpendInput: Sendable {
         self.riskAdjustmentMinor = riskAdjustmentMinor
         self.balanceCompleteness = balanceCompleteness
         self.obligationsAvailability = obligationsAvailability
+        self.hasEstimatedInputs = hasEstimatedInputs
     }
 }
 
@@ -325,7 +332,8 @@ public enum SafeToSpendEngine {
 
         // 暂定结论只能给"约"；确定性结论才允许 exact。
         if !verdict.allowsAssertiveNumbers { return .approximate(raw) }
-        if present.count == values.count { return .exact(raw) }
+        // **含估算项就不能标"确定"**（A-04）：义务/收入/风险都是历史外推。
+        if present.count == values.count, !input.hasEstimatedInputs { return .exact(raw) }
         // 缺 ≥1 项但现金已知 → 近似（缺省项按 0 处理并展示「约」）
         return .approximate(raw)
     }
@@ -762,7 +770,9 @@ public enum SafeToSpendInputBuilder {
             minimumCashBufferMinor: bufferMinor,
             riskAdjustmentMinor: risk,
             balanceCompleteness: completeness,
-            obligationsAvailability: obligationsAvailability
+            obligationsAvailability: obligationsAvailability,
+            // 这三项都是估算：预期收入=历史中位数、义务=周期中位额、风险=日均外推
+            hasEstimatedInputs: expectedIncome != nil || obligations > 0 || risk != nil
         )
     }
 }
