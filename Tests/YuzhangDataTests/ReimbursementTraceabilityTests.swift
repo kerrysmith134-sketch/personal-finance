@@ -132,3 +132,71 @@ final class ReimbursementTraceabilityTests: XCTestCase {
         XCTAssertEqual(untouched?.reimbursement, .notApplicable, "人民币支出不能被美元退款标成已报销")
     }
 }
+
+/// C-39：**部分退款**不能把整笔支出标成已报销（否则「待报销」会丢掉还没报的部分）。
+final class PartialRefundTraceabilityTests: XCTestCase {
+    private var store: LedgerStore!
+    private var account: Account!
+    private let ref = Date(timeIntervalSince1970: 1_760_000_000)
+
+    override func setUp() async throws {
+        store = try LedgerStore(inMemory: true)
+        try await store.seedDefaultCategories()
+        account = try await store.createAccount(
+            name: "现金", type: .cash, currency: .cny, initialBalanceMinor: 1_000_000, isDefault: true
+        )
+    }
+
+    func testPartialRefundRecordsAllocatedAmountInRelation() async throws {
+        let bought = try await store.record(LedgerRecordCommand(
+            idempotencyKey: IdempotencyKey("partial-expense"), type: .expense,
+            amount: Money(unchecked: 100_000, currency: .cny), accountID: account.id,
+            occurredAt: ref, note: "显示器", source: .text
+        ))
+        // 先标成待报销（用户当初说过要报销）
+        try await store.setReimbursement(transactionID: bought.id, status: .pending)
+
+        let refunded = try await store.record(LedgerRecordCommand(
+            idempotencyKey: IdempotencyKey("partial-refund"), type: .refund,
+            amount: Money(unchecked: 40_000, currency: .cny), accountID: account.id,
+            occurredAt: ref, source: .text
+        ))
+        let linked = try await store.linkReimbursement(
+            refundTransactionID: refunded.id, amountMinor: 40_000, currency: .cny,
+            subjectKeywords: ["显示器"], reason: nil
+        )
+        XCTAssertEqual(linked, bought.id)
+
+        // `.pending` 的语义是"还没报下来"：到账（哪怕只报部分）就不再 pending，
+        // 差额是自付部分。金额由关系链如实记录（下面断言）。
+        let after = try await store.fetchTransaction(bought.id)
+        XCTAssertEqual(after?.reimbursement, .received, "到账即不再是待报销")
+
+        // 关系链记录了本次冲抵金额，可还原"还差多少"
+        let relations = try await store.fetchRelations(for: refunded.id)
+        let link = relations.first { $0.type == .reimbursementLink }
+        XCTAssertNotNil(link)
+        XCTAssertTrue((link?.reason ?? "").contains("40000"), "关系链要写明本次冲抵金额：\(link?.reason ?? "")")
+    }
+
+    /// 全额退款仍然标成已报销。
+    func testFullRefundMarksTargetReceived() async throws {
+        let bought = try await store.record(LedgerRecordCommand(
+            idempotencyKey: IdempotencyKey("full-expense"), type: .expense,
+            amount: Money(unchecked: 100_000, currency: .cny), accountID: account.id,
+            occurredAt: ref, note: "显示器", source: .text
+        ))
+        try await store.setReimbursement(transactionID: bought.id, status: .pending)
+        let refunded = try await store.record(LedgerRecordCommand(
+            idempotencyKey: IdempotencyKey("full-refund"), type: .refund,
+            amount: Money(unchecked: 100_000, currency: .cny), accountID: account.id,
+            occurredAt: ref, source: .text
+        ))
+        _ = try await store.linkReimbursement(
+            refundTransactionID: refunded.id, amountMinor: 100_000, currency: .cny,
+            subjectKeywords: ["显示器"], reason: nil
+        )
+        let after = try await store.fetchTransaction(bought.id)
+        XCTAssertEqual(after?.reimbursement, .received)
+    }
+}

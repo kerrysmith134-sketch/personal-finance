@@ -446,6 +446,8 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory, Benefic
                 original: lockedTarget, alreadyAllocatedMinor: alreadyAllocated
             )
 
+            // 到账（哪怕只报了一部分）就不再是「还没报下来」——`.pending` 的语义是
+            // "等着报"，差额属于自付部分，不是待报销。金额由关系链如实记录（见下）。
             try db.run(
                 "UPDATE transactions SET reimbursement = ?, updated_at = ? WHERE id = ?",
                 [.text(ReimbursementStatus.received.rawValue), .text(ISO8601.string(from: Date())),
@@ -455,7 +457,8 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory, Benefic
                 fromTransactionID: refundTransactionID,
                 toTransactionID: lockedTarget.id,
                 type: .reimbursementLink,
-                reason: reason,
+                // 记下本次冲抵金额：一笔支出可能被多次部分冲抵，只有金额能还原"还差多少"
+                reason: reason ?? "本次冲抵 \(amountMinor)",
                 createdAt: Date()
             )
             try db.run(
@@ -465,7 +468,8 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory, Benefic
                     .text(refundTransactionID.rawValue.uuidString),
                     .text(lockedTarget.id.rawValue.uuidString),
                     .text(TransactionRelationType.reimbursementLink.rawValue),
-                    reason.map { .text($0) } ?? .null,
+                    // 用关系对象上的 reason（已补上本次冲抵金额），而不是入参
+                    relation.reason.map { .text($0) } ?? .null,
                     .text(ISO8601.string(from: relation.createdAt)),
                 ]
             )
@@ -1769,6 +1773,14 @@ extension LedgerStore {
             report.inconsistencies.append(
                 "\(report.danglingCategoryReferences) 笔账目的分类没能带过来（旧备份不含分类信息），已按未分类保存"
             )
+        }
+        // **恢复后终局自检**（C-06）：跨行不一致（幽灵账/悬空关系/形状非法）如果存在，
+        // 必须计入报告并让 `isPartial` 为真——否则界面仍会说"恢复完成"。
+        if let integrity = try? await checkIntegrity() {
+            report.resultingLedgerVersion = max(report.resultingLedgerVersion, integrity.ledgerVersion)
+            if !integrity.isClean {
+                report.inconsistencies.append("恢复后自检发现：" + (integrity.summary ?? "账本存在不一致"))
+            }
         }
         // 去重（同一事件可能因多个原因被记两次）
         report.inconsistencies = Array(Set(report.inconsistencies)).sorted()

@@ -668,6 +668,20 @@ App 启动时跑一次：有问题写日志并保留 `integrityIssueSummary`（�
 **测试**：`SafeToSpendEstimateGradingTests`（1 条：六项齐全 ≠ 确定，标记估算即降级）、
 `DuplicateDetectorTests`（5 条：同话命中 / 不同话不命中 / 出窗口不命中 / 空白大小写归一 / 空原话不参与）。
 
+## 阶段 F（第三批）：恢复后终局自检、冲抵金额可查（C-06 / C-39，2026-10-27）
+
+| 编号 | 问题 | 修法 |
+| --- | --- | --- |
+| **C-06** | 恢复只做引用完整性自检，没有终局一致性契约 | 恢复结束前跑 `checkIntegrity()`：不一致并入 `inconsistencies`（进而 `isPartial = true`），界面不会再说"恢复完成" |
+| **C-39** | `RefundAllocationPolicy.allocate` 只在测试里被用；冲抵关系不记金额，无法还原"还差多少" | `linkReimbursement` 把**本次冲抵金额**写进关系链 `reason`（并修正绑定用 `relation.reason`，不是入参） |
+
+**一个被既有测试纠正的产品语义**：我最初让"部分退款保持 `.pending`"，但既有测试
+（`ReimbursementTests.testKeywordMatchWorksWhenAmountDiffers`）说明 `.pending` 的语义是
+**"还没报下来"**——只要到账（哪怕只报一部分）就不再 pending，差额是自付部分。
+所以状态逻辑回退，只保留"金额可查"这一半。
+
+**测试**：`PartialRefundTraceabilityTests`（2 条：部分冲抵记录金额、全额冲抵标已报销）。
+
 ## 下一步（阶段 B/C/D 的入口）
 
 按收敛方案与三份核实报告的交叉结论，优先级如下（**每条都要有失败注入或等价证明**）：
