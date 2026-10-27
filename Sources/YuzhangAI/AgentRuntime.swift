@@ -46,6 +46,99 @@ public final class InMemoryCheckpointStore: AgentCheckpointStore, @unchecked Sen
     }
 }
 
+/// **落盘**断点存储（P1-4：检查点必须有持久化语义）。
+///
+/// 为什么内存实现不够：断点的**全部意义**就是"进程被杀之后还能接着跑"。
+/// `InMemoryCheckpointStore` 在进程死的那一刻把断点一起带走，于是"恢复"永远是从零开始——
+/// 看起来很健壮，实际一条都没恢复过。
+///
+/// 实现要点：
+///   · 一个 key 一个文件（JSON），路径做 base64url 编码避免路径注入/非法字符；
+///   · 写入用 `.atomic`（先写临时文件再 rename）——半写文件解不开，等于断点丢失；
+///   · 读不出来（损坏/半写/格式变了）→ 当作没有断点，**不抛错**：恢复是尽力而为，
+///     不能因为一条坏断点让整个问答失败；
+///   · TTL 过期 → 删除并当作没有（旧断点比没有断点更危险：它描述的是已过时的进度）。
+public final class FileAgentCheckpointStore: AgentCheckpointStore, @unchecked Sendable {
+    private let directory: URL
+    private let ttlSeconds: TimeInterval
+    private let now: @Sendable () -> Date
+
+    public init(
+        directory: URL,
+        ttlSeconds: TimeInterval = 600,
+        now: @escaping @Sendable () -> Date = { Date() }
+    ) {
+        self.directory = directory
+        self.ttlSeconds = ttlSeconds
+        self.now = now
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    }
+
+    public func save(_ checkpoint: AgentCheckpoint, forKey key: String) async {
+        guard let url = fileURL(for: key) else { return }
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        guard let data = try? encoder.encode(Stored(checkpoint: checkpoint, savedAt: now())) else { return }
+        // .atomic：要么旧文件、要么新文件，不会出现"半个 JSON"。
+        try? data.write(to: url, options: .atomic)
+    }
+
+    public func load(forKey key: String) async -> AgentCheckpoint? {
+        guard let url = fileURL(for: key),
+              let data = try? Data(contentsOf: url) else { return nil }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        guard let stored = try? decoder.decode(Stored.self, from: data) else {
+            // 解不开 = 损坏或半写：删掉并当作没有，避免每次加载都重试同一个坏文件。
+            try? FileManager.default.removeItem(at: url)
+            return nil
+        }
+        if now().timeIntervalSince(stored.savedAt) > ttlSeconds {
+            try? FileManager.default.removeItem(at: url)
+            return nil
+        }
+        return stored.checkpoint
+    }
+
+    public func clear(forKey key: String) async {
+        guard let url = fileURL(for: key) else { return }
+        try? FileManager.default.removeItem(at: url)
+    }
+
+    /// 清理所有过期断点（启动时调用一次即可；失败不影响主链路）。
+    public func purgeExpired() {
+        guard let urls = try? FileManager.default.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: nil
+        ) else { return }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        for url in urls where url.pathExtension == "json" {
+            guard let data = try? Data(contentsOf: url),
+                  let stored = try? decoder.decode(Stored.self, from: data) else {
+                try? FileManager.default.removeItem(at: url)
+                continue
+            }
+            if now().timeIntervalSince(stored.savedAt) > ttlSeconds {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
+    }
+
+    private struct Stored: Codable {
+        let checkpoint: AgentCheckpoint
+        let savedAt: Date
+    }
+
+    private func fileURL(for key: String) -> URL? {
+        guard !key.isEmpty else { return nil }
+        let encoded = Data(key.utf8).base64EncodedString()
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "=", with: "")
+        return directory.appendingPathComponent(encoded + ".json")
+    }
+}
+
 /// 取消令牌（App 侧可绑定场景生命周期）。
 public final class CancellationToken: Sendable {
     private let state = OSAllocatedUnfairLock(initialState: false)

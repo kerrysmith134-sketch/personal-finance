@@ -1200,6 +1200,9 @@ final class AppModel: RecordOrchestrationHost {
             try await store.seedDefaultCategories()
             LaunchMetrics.mark("categories-seeded")
 
+            // 过期断点清理：断点描述的是当时的进度，过期后恢复它比不恢复更危险。
+            agentCheckpoints.purgeExpired()
+
             // 学习 Outbox 补写：把上次写失败的学习事件重试一次（审计 P1-3）。
             // 放在启动后台做、失败不影响启动：学习是派生数据，不能拖累账本可用性。
             if let pending = try? await store.pendingLearningOutboxCount(), pending > 0 {
@@ -3757,7 +3760,11 @@ final class AppModel: RecordOrchestrationHost {
     /// 放全局会让旧卡片显示新内容（见 `AskExchange` 的注释）。
     private(set) var lastGrounded: GroundedAnswer?
     /// Agent 运行断点（进程内；落盘实现留给后续）
-    private let agentCheckpoints = InMemoryCheckpointStore()
+    /// **落盘**断点：进程被杀后 Ask 的进度还能恢复（P1-4）。
+    /// 放在 Application Support 下，与账本同目录族；TTL 10 分钟（问答不会跑这么久）。
+    private let agentCheckpoints = FileAgentCheckpointStore(
+        directory: AppDataDirectory.url.appending(path: "agent-checkpoints")
+    )
     /// 票据识别：进行中（用于输入条的进度与禁用）
     var isScanningReceipt = false
     /// 票据识别：给用户的单行说明（识别依据，例如「读到合计行：合计 128.00」）

@@ -198,7 +198,10 @@ public enum DecisionEngine {
         let buyable = availableCash - buffer - obligations - routinePace - amount.minorUnits
 
         let calculations = [
-            "可用现金（现金类账户 + 本月净流）= \(money(availableCash))",
+            // 口径说明必须诚实：传了快照就是账本重放结果；没传才是旧口径回退。
+            (availableCashMinor == nil
+                ? "可用现金（旧口径：期初余额 + 本月净流）= \(money(availableCash))"
+                : "可用现金（账本重放快照）= \(money(availableCash))"),
             "硬约束缓冲（宪法）= \(money(buffer))",
             "未来 30 天义务 ≈ 周期扣费 \(money(obligations)) + 日常节奏 \(money(routinePace))",
             "买后剩余 = \(money(availableCash)) − \(money(buffer)) − \(money(obligations + routinePace)) − \(money(amount.minorUnits)) = \(money(buyable))",

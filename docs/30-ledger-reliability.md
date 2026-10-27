@@ -365,6 +365,49 @@ App 启动 → pendingLearningOutboxCount() > 0 时 drainLearningOutbox() 补写
 入队后 drain 真的落库且积压清零 / 坏 payload 保留并累计 attempts+last_error /
 同事件重复入队只留一行且只应用一次。
 
+## 阶段 D（第四步）：Agent 运行持久化与跨引擎一致性（P1-4 / P1-5，2026-10-27 完成）
+
+### P1-4 Agent Runtime 持久化
+
+修前 `InMemoryCheckpointStore` 是唯一实现，注释写着"落盘实现留给 App 层"——从未实现。
+**断点的全部意义就是"进程被杀之后还能接着跑"**，内存实现在进程死的那一刻把断点一起带走，
+于是"恢复"永远从零开始：看起来很健壮，实际一条都没恢复过。
+
+新增 `FileAgentCheckpointStore`（YuzhangAI）：
+- 一个 key 一个 JSON 文件，文件名用 base64url（避免路径注入/非法字符）；
+- 写入 `.atomic`（半写文件解不开 = 断点丢失）；
+- 解不开（损坏/半写/格式变更）→ **当作没有断点并删除**，不抛错：恢复是尽力而为，
+  不能让一条坏断点毁掉整次问答；
+- TTL 过期 → 删除并当作没有（旧断点比没有断点更危险：它描述的是过时进度）；
+- App 改用它（`Application Support/agent-checkpoints`），启动时 `purgeExpired()`。
+
+已有部分保持：`ai_runs` 的孤儿 `running` 行在启动时由 `abandonStaleAIRuns` 诚实收尾（原本已接）。
+
+新增 `Tests/YuzhangAITests/AgentCheckpointPersistenceTests.swift`（5 条）：
+进程重启（新实例同目录）后断点还在 / clear / 损坏文件当作没有且被清理 /
+TTL 过期不恢复且被清理 / 不同 key 互不污染。
+
+### P1-5 跨引擎一致性
+
+审计点名的病根是"余额表/净值历史/当前现金/现金流预测/情景引擎各算一套"。
+P0-3/P0-4 已把它们统一到快照，**这一轮补上一致性证明**。
+
+`Tests/YuzhangProductTests/CrossEngineConsistencyTests.swift`（5 条）用同一份账本
+（期初 ¥1,000 + **上月**收入 ¥500 + 本月消费 ¥120）证明：
+
+| 断言 | 意义 |
+| --- | --- |
+| 快照现金 = ¥1,380；旧口径（期初 + 本月净流）= ¥880 | 差异正是各引擎口径分叉的来源 |
+| Safe-to-Spend 的可用现金 == 快照现金 | 首页吃快照 |
+| 决策引擎"可用现金"行 == 快照现金，且标明「账本重放快照」 | 决策吃快照（不再冒充旧口径） |
+| 情景结果与旧口径**正好相差 历史净额** | 情景吃的是同一个数，不是自己重算 |
+| 现金变高时三个引擎的结论同向变化 | 三者对"可花多少"的判断一致 |
+
+另加 `SourceHygieneTests.testDerivedEnginesConsumeFinancialSnapshot` 门禁：
+App 里 `SafeToSpendInputBuilder.build` / `DecisionEngine.evaluate` / `ScenarioEngine.simulate`
+的每个调用点都必须在附近显式传 `snapshot:` / `availableCashMinor:`——
+**默认参数意味着漏传不会报错**，而口径分叉正是这样慢慢复发的。
+
 ## 下一步（阶段 B/C/D 的入口）
 
 按收敛方案与三份核实报告的交叉结论，优先级如下（**每条都要有失败注入或等价证明**）：

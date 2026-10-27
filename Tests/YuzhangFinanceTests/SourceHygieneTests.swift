@@ -537,6 +537,35 @@ final class SourceHygieneTests: XCTestCase {
                       + offenders.joined(separator: "\n"))
     }
 
+    /// P1-5：派生引擎必须消费**同一份财务快照**。
+    ///
+    /// 审计点名的病根是"余额/现金/预测/决策各算一套"。现在它们都接受快照参数，
+    /// 但**默认参数**意味着漏传不会报错——于是口径会慢慢再分叉。
+    /// 这条门禁盯住 App 的调用点：必须把快照值显式传进去。
+    func testDerivedEnginesConsumeFinancialSnapshot() throws {
+        let appPath = repositoryRoot.appendingPathComponent("App/YuzhangApp/YuzhangApp.swift")
+        let app = try String(contentsOf: appPath, encoding: .utf8)
+        let lines = app.components(separatedBy: .newlines)
+        let requirements: [(call: String, marker: String)] = [
+            ("SafeToSpendInputBuilder.build(", "snapshot:"),
+            ("DecisionEngine.evaluate(", "availableCashMinor:"),
+            ("ScenarioEngine.simulate(", "availableCashMinor:"),
+        ]
+        var offenders: [String] = []
+        for requirement in requirements {
+            for (index, line) in lines.enumerated() where line.contains(requirement.call) {
+                let end = min(index + 30, lines.count)
+                let window = lines[index..<end].joined(separator: "\n")
+                if !window.contains(requirement.marker) {
+                    offenders.append("\(requirement.call) 在 App.swift:\(index + 1) 没有传 \(requirement.marker)")
+                }
+            }
+        }
+        XCTAssertTrue(offenders.isEmpty,
+                      "派生引擎必须消费财务快照（否则各引擎会重新各算一套当前现金）：\n"
+                      + offenders.joined(separator: "\n"))
+    }
+
     /// **用户发起的写入不许用 `try?` 吞失败**（本项目红线："我明明改了啊"就是这么来的）。
     /// 读方法（fetch*）用 `try?` 回落空值是另一回事；这里只盯写方法。
     /// 允许清单列的是"内部记账"类写入：失败只影响分析质量，不影响用户看到的事实，
