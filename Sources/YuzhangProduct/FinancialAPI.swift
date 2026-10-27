@@ -114,6 +114,29 @@ public final class FinancialAPI: Sendable {
         try await pipeline.calibrateBalance(accountID: accountID, expectedMinor: expectedMinor, note: note)
     }
 
+    /// 确认入账的**结构化结果**。
+    ///
+    /// 为什么不能只返回 `Transaction`（审计 A-25）：用户在确认卡上明确选了「归属」，
+    /// 写入失败时此前用 `try?` 吞掉、仍然返回成功——**用户选定的事实被静默丢弃**，
+    /// 而调用方以为一切都好。归属是属性、记账是事实，两者必须分开报告。
+    public struct ConfirmOutcome: Sendable {
+        public enum Enrichment: Sendable, Equatable {
+            /// 没有附加写入（`.auto`，或本来就没有归属要写）
+            case notRequested
+            /// 附加写入成功
+            case applied
+            /// 账已记下，但附加写入失败（必须告知用户，并可只重试附加部分）
+            case failed(String)
+        }
+        public let transaction: Transaction
+        public let enrichment: Enrichment
+
+        public init(transaction: Transaction, enrichment: Enrichment) {
+            self.transaction = transaction
+            self.enrichment = enrichment
+        }
+    }
+
     public func confirm(
         _ draft: TransactionDraft,
         rawInput: String,
@@ -121,6 +144,20 @@ public final class FinancialAPI: Sendable {
         receiptPath: String? = nil,
         beneficiary: BeneficiaryOverride = .auto
     ) async throws -> Transaction {
+        try await confirmDetailed(
+            draft, rawInput: rawInput, source: source,
+            receiptPath: receiptPath, beneficiary: beneficiary
+        ).transaction
+    }
+
+    /// 确认入账，并把"账记下了没有 / 归属写上了没有"分开报告。
+    public func confirmDetailed(
+        _ draft: TransactionDraft,
+        rawInput: String,
+        source: TransactionSource,
+        receiptPath: String? = nil,
+        beneficiary: BeneficiaryOverride = .auto
+    ) async throws -> ConfirmOutcome {
         // 用户明确去掉标签时，先标明"这笔不归属"，管线里就**跳过**从原话再认一次。
         // 有这一步，"去掉"才真的生效——否则界面点掉了、库里还是写上了，比不给按钮更糟。
         let skipAutoBeneficiary = beneficiary == .cleared
@@ -131,14 +168,23 @@ public final class FinancialAPI: Sendable {
         switch beneficiary {
         case .assign(let tagID):
             // 精确落到用户选的那个 ID。标签若在确认前被删掉，外键会拒绝 →
-            // 这里吞掉错误让记账本身不受影响（归属是属性，记账是事实）。
-            try? await pipeline.beneficiaries.setBeneficiary(transactionID: transaction.id, tagID: tagID)
-            return (try? await pipeline.ledger.fetchTransaction(transaction.id)) ?? transaction
+            // **不吞错**：记账本身已成功（这是事实），但归属失败必须回报给调用方。
+            do {
+                try await pipeline.beneficiaries.setBeneficiary(transactionID: transaction.id, tagID: tagID)
+                let refreshed = (try? await pipeline.ledger.fetchTransaction(transaction.id)) ?? transaction
+                return ConfirmOutcome(transaction: refreshed, enrichment: .applied)
+            } catch {
+                return ConfirmOutcome(transaction: transaction, enrichment: .failed(String(describing: error)))
+            }
         case .cleared:
-            try? await pipeline.beneficiaries.setBeneficiary(transactionID: transaction.id, tagID: nil)
-            return transaction
+            do {
+                try await pipeline.beneficiaries.setBeneficiary(transactionID: transaction.id, tagID: nil)
+                return ConfirmOutcome(transaction: transaction, enrichment: .applied)
+            } catch {
+                return ConfirmOutcome(transaction: transaction, enrichment: .failed(String(describing: error)))
+            }
         case .auto:
-            return transaction
+            return ConfirmOutcome(transaction: transaction, enrichment: .notRequested)
         }
     }
 

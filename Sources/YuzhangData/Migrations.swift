@@ -199,6 +199,69 @@ enum Migrations {
             // 019 要去掉 transactions.type 的枚举 CHECK，必须重建表（同 011 的专用流程）
             try applyTableRebuild(db, migration019AdjustmentType, toVersion: 19)
         }
+
+        // **每次打开都对账与校验**（不只升级时）：
+        //  · 表重建类迁移会连带丢掉旧索引，而已经升到最新版的库不会重跑迁移——
+        //    只靠迁移修不回来（版本号早就是 19 了）。
+        //  · schema 半残但版本号正确是最难查的状态：所有查询都可能悄悄变慢/失败。
+        //    宁可打开时 Fail Closed，也不要在用户记账时报一个看不懂的错。
+        try reconcileIndexes(db)
+        try verifySchema(db)
+    }
+
+    /// 期望存在的次级索引。用 `IF NOT EXISTS` 保证幂等（每次打开跑一遍是安全的）。
+    static let expectedIndexes: [String] = [
+        "CREATE INDEX IF NOT EXISTS idx_transactions_occurred_at ON transactions(occurred_at)",
+        "CREATE INDEX IF NOT EXISTS idx_transactions_account ON transactions(account_id)",
+        "CREATE INDEX IF NOT EXISTS idx_transactions_category ON transactions(category_id)",
+        "CREATE INDEX IF NOT EXISTS idx_transactions_merchant ON transactions(merchant_id)",
+        "CREATE INDEX IF NOT EXISTS idx_transactions_beneficiary ON transactions(beneficiary_tag_id)",
+        "CREATE INDEX IF NOT EXISTS idx_relations_from ON transaction_relations(from_transaction_id)",
+        "CREATE INDEX IF NOT EXISTS idx_splits_transaction ON transaction_category_splits(transaction_id)",
+        "CREATE INDEX IF NOT EXISTS idx_splits_category ON transaction_category_splits(category_id)",
+    ]
+
+    static func reconcileIndexes(_ db: SQLiteDatabase) throws {
+        for ddl in expectedIndexes { try db.execute(ddl) }
+    }
+
+    /// 迁移后的语义校验（Fail Closed）：关键表与关键列必须真的存在。
+    ///
+    /// 只校验**重建过/扩展过**的对象：它们才是"版本号对了但 schema 没到位"的高发区。
+    static func verifySchema(_ db: SQLiteDatabase) throws {
+        let tables = [
+            "accounts", "transactions", "transaction_relations", "economic_events",
+            "economic_effects", "transaction_operations", "ledger_metadata",
+            "beneficiary_tags", "transaction_category_splits",
+        ]
+        for table in tables {
+            let rows = try db.rows(
+                "SELECT 1 AS v FROM sqlite_master WHERE type = 'table' AND name = ?",
+                [.text(table)]
+            )
+            guard !rows.isEmpty else {
+                throw DatabaseError.executionFailed(sql: "schema", message: "迁移后缺少表：\(table)")
+            }
+        }
+        let columns: [(table: String, column: String)] = [
+            ("transactions", "raw_input"),
+            ("transactions", "receipt_path"),
+            ("transactions", "reimbursement"),
+            ("transactions", "beneficiary_tag_id"),
+            ("learning_applications", "measured_modality"),
+            ("recurring_plans", "beneficiary_tag_id"),
+        ]
+        for expected in columns {
+            let rows = try db.rows(
+                "SELECT 1 AS v FROM pragma_table_info(?) WHERE name = ?",
+                [.text(expected.table), .text(expected.column)]
+            )
+            guard !rows.isEmpty else {
+                throw DatabaseError.executionFailed(
+                    sql: "schema", message: "迁移后缺少列：\(expected.table).\(expected.column)"
+                )
+            }
+        }
     }
 
     /// 含 `ALTER TABLE ADD COLUMN` 的迁移：**列已存在时视为已应用**。
@@ -218,10 +281,26 @@ enum Migrations {
             try applyStep(db, sql, toVersion: v)
         } catch {
             let allPresent = guardedColumns.allSatisfy { hasColumn(db, table: $0.table, column: $0.column) }
-            guard allPresent else { throw error }
-            // 列都在 = 这条迁移其实已经生效过，只是版本号被外部改回去了 → 补版本戳
+            // **只有"列已存在"才能推断这条迁移已经生效过**。
+            //
+            // 修前：任何错误 + 列都在 → 补版本戳。于是一条多语句迁移
+            // （例如 015 的 建表 + ALTER + 建索引）如果**在建表/建索引时**失败，
+            // 而列恰好因为更早的部分执行而存在，就会被标成"已迁移"，
+            // 后面那些语句永远不会再跑——schema 半残，但版本号看着是对的。
+            //
+            // 现在：错误必须是 SQLite 的 duplicate-column，才有资格走"补版本戳"。
+            guard allPresent, isDuplicateColumnFailure(error) else { throw error }
             try applyStep(db, "SELECT 1;", toVersion: v)
         }
+    }
+
+    /// 这个错误是不是"列已存在"（SQLite: `duplicate column name: x`）。
+    ///
+    /// 单独成函数并 internal 是为了让测试能直接钉住判定口径——
+    /// 错误分类错了比错误本身更难查：它会把"没跑"伪装成"跑过了"。
+    static func isDuplicateColumnFailure(_ error: Error) -> Bool {
+        guard case let DatabaseError.executionFailed(_, message) = error else { return false }
+        return message.lowercased().contains("duplicate column name")
     }
 
     /// 该表是否已有这一列（SQLite 的 pragma 表值函数）。
@@ -362,6 +441,9 @@ enum Migrations {
     CREATE INDEX idx_transactions_account ON transactions(account_id);
     CREATE INDEX idx_transactions_category ON transactions(category_id);
     CREATE INDEX idx_transactions_merchant ON transactions(merchant_id);
+    -- **重建表会连带丢掉旧索引**：015 建的 beneficiary 索引必须在这里补回来，
+    -- 否则新装/升级用户的 schema 与版本号不一致（版本 19，索引缺失）。
+    CREATE INDEX idx_transactions_beneficiary ON transactions(beneficiary_tag_id);
     """
 
     /// 010：用户**声明**的重复记账计划（订阅/房贷/房租这类）。

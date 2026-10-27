@@ -68,7 +68,12 @@ let package = Package(
         ),
         .testTarget(
             name: "YuzhangProductTests",
-            dependencies: ["YuzhangProduct", "YuzhangFinance", "YuzhangDomain", "YuzhangShared"]
+            // YuzhangData / YuzhangAI：产品层的集成测试要直接建库、注入 Mock 网关
+            // （确认入账的结构化结果必须对着真实存储验证，不能用假对象）。
+            dependencies: [
+                "YuzhangProduct", "YuzhangFinance", "YuzhangDomain",
+                "YuzhangShared", "YuzhangData", "YuzhangAI",
+            ]
         ),
         .testTarget(
             name: "YuzhangAITests",

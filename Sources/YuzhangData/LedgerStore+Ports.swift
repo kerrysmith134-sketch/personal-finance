@@ -784,6 +784,12 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory, Benefic
                     .text(transactionID.rawValue.uuidString),
                 ]
             )
+            // 归属是交易行上的内容：改了就要推进版本（与记账/恢复/冲抵同一规则），
+            // 否则以版本为键的缓存/快照/Widget 会继续用旧判定。
+            // 但 0 行受影响（交易不存在）不推进——不制造一次"内容变了"的假象。
+            if db.changes > 0 {
+                _ = try advanceLedgerVersionLocked()
+            }
             try db.execute("COMMIT")
         } catch {
             try? db.execute("ROLLBACK")

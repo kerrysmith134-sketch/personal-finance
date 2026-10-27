@@ -3204,9 +3204,15 @@ final class AppModel: RecordOrchestrationHost {
         receiptPath: String?, beneficiary: FinancialAPI.BeneficiaryOverride
     ) async throws -> YuzhangDomain.Transaction {
         guard let api else { throw RecordPipelineError.notReady }
-        return try await api.confirm(
+        let outcome = try await api.confirmDetailed(
             draft, rawInput: raw, source: source, receiptPath: receiptPath, beneficiary: beneficiary
         )
+        // 账已记下，但用户选的「归属」没写进去 → 必须说出来。
+        // 静默丢弃等于否认用户刚刚做出的事实判断（审计 A-25）。
+        if case .failed = outcome.enrichment {
+            notice("账已记下，但这笔的「归属」没保存。可以再点一次归属重试。", isError: true)
+        }
+        return outcome.transaction
     }
 
     /// 执行一条旁路动作。

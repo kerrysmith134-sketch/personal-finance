@@ -277,6 +277,56 @@ complete 时正常给 feasible / 情景消费快照现金（与旧口径结果�
 - `Tests/YuzhangFinanceTests/FinancialStateOverflowTests.swift`（2 条）：
   溢出抛 `amountOverflow`；临界值（Int64.max）仍能正常重放。
 
+## 阶段 D（第二步）：迁移可靠性与归属写入（P1-1 / A-25，2026-10-27 完成）
+
+### P1-1 迁移框架：错误不得被误判为"已执行"
+
+审计 B-10 的担忧成立，但**真实故障比它描述的更严重**——这次是测试跑出来的：
+
+1. `applyAddColumn` 的 catch 是"**任何**错误 + 受保护列存在 → 补版本戳"。
+   一条多语句迁移（015 = 建表 + 加列 + 建索引）如果在建表/建索引阶段失败，
+   只要列恰好存在就会被标成"已迁移"，后面那些语句永远不再跑。
+   **修**：错误必须是 SQLite 的 `duplicate column name` 才有资格走"补版本戳"
+   （`Migrations.isDuplicateColumnFailure` 单独成函数，便于钉住判定口径）。
+2. 更严重的是**已存在的漂移**：`MigrationIntegrityTests` 断言 015 的三条语句都生效时发现
+   **`idx_transactions_beneficiary` 根本不存在**。原因：019 为去掉 `type` 的 CHECK
+   而重建 `transactions` 表，重建脚本只补回了 011 的 4 个索引，**丢掉了 015 建的索引**；
+   而已经升到 v19 的库不会重跑迁移——**版本号 19，schema 半残**。
+   **修**：
+   - 019 的建表脚本补回该索引（新装 / <19 升级路径）；
+   - 新增 `Migrations.reconcileIndexes`：**每次打开**都对账一遍（`CREATE INDEX IF NOT EXISTS`），
+     修好已经漂移的存量库；
+   - 新增 `Migrations.verifySchema`：迁移后校验关键表与关键列，缺了就 **Fail Closed**，
+     而不是等用户记账时报一个看不懂的错。
+
+### A-25 归属写入失败不再静默
+
+`FinancialAPI.confirm` 此前用 `try?` 包住归属写入、失败仍返回成功 ——
+**用户在确认卡上明确选定的事实被静默丢弃**。现在：
+
+```text
+confirmDetailed(...) -> ConfirmOutcome { transaction, enrichment }
+enrichment = notRequested | applied | failed(String)
+```
+
+`confirm(...)` 保留（委托给 `confirmDetailed().transaction`），App 的记账入口改用结构化结果，
+`failed` 时提示「账已记下，但这笔的归属没保存，可以再点一次重试」。
+
+顺带修掉两处同类问题：
+- `setBeneficiary` 改归属**不推进账本版本**（与 restore/冲抵同类）→ 现在内容变化即推进，
+  0 行受影响不推进（不制造假变化）；
+- 测试暴露 `RecordPipeline` 的 `beneficiaries` 默认是 `NoBeneficiaryDirectory`（空实现，
+  静默成功）——生产装配（App / Siri）都已传 `store`，但漏传会让"写归属"变成 no-op，
+  已在测试里用注释固定这个前提。
+
+### 测试
+
+- `Tests/YuzhangDataTests/MigrationIntegrityTests.swift`（3 条）：duplicate-column 分类器只认
+  duplicate-column；最新 schema 含 015/017/018 的全部对象（**这条抓出了丢失的索引**）；
+  版本号与 schema 同时可用；
+- `Tests/YuzhangProductTests/ConfirmEnrichmentTests.swift`（3 条）：归属写入失败（标签已不存在）
+  → 账照记但回报 `.failed`；成功 → `.applied` 且库里归属正确；未请求 → `.notRequested`。
+
 ## 下一步（阶段 B/C/D 的入口）
 
 按收敛方案与三份核实报告的交叉结论，优先级如下（**每条都要有失败注入或等价证明**）：
