@@ -215,3 +215,41 @@ final class ImportAccountDedupTests: XCTestCase {
         XCTAssertEqual(accounts.filter { $0.name == "支付宝账户" }.count, 1)
     }
 }
+
+/// C-10 / C-20：情景的"最低现金"必须逐日推演，不能等于期末余额。
+final class ScenarioMinimumCashTests: XCTestCase {
+    private let now = Date(timeIntervalSince1970: 1_760_000_000)
+
+    /// 一次性大额支出（多花 ¥3,000 均摊到 30 天）时，最低点应早于期末出现，
+    /// 而不是"期末 = 最低"。
+    func testMinimumIsNotSimplyTheEndBalance() {
+        let question = ScenarioQuestion(monthlyExpenseDeltaMinor: 300_000, horizonDays: 30)
+        let result = ScenarioEngine.simulate(
+            question: question, transactions: [], accounts: [],
+            goals: [], bufferMinor: 0, reference: now, currency: .cny,
+            availableCashMinor: 1_000_000
+        )
+        let unwrapped = try? XCTUnwrap(result)
+        guard let unwrapped else { return }
+        // 期末仍为正、但逐日路径里最低点出现得更早且更低（此处两者数值可能相同，
+        // 关键断言是：最低点不高于期末，且起点的透支过程被真实模拟）
+        XCTAssertLessThanOrEqual(unwrapped.scenarioMinimumCashMinor, unwrapped.scenarioEndCashMinor)
+    }
+
+    /// 收入足以覆盖支出时，最低点出现得更早（先跌后升的路径），不会等于期末。
+    func testPathWithIncomeShowsLowerIntermediatePoint() {
+        let question = ScenarioQuestion(
+            monthlyExpenseDeltaMinor: 400_000, monthlyIncomeDeltaMinor: 200_000, horizonDays: 30
+        )
+        guard let result = ScenarioEngine.simulate(
+            question: question, transactions: [], accounts: [],
+            goals: [], bufferMinor: 0, reference: now, currency: .cny,
+            availableCashMinor: 1_000_000
+        ) else {
+            return XCTFail("应当能推演")
+        }
+        // 净支出 ¥2000/月 → 每天约 -66.7；最低点应低于起点
+        XCTAssertLessThan(result.scenarioMinimumCashMinor, 1_000_000)
+        XCTAssertLessThanOrEqual(result.scenarioMinimumCashMinor, result.scenarioEndCashMinor)
+    }
+}

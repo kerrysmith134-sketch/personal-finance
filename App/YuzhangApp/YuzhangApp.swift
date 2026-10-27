@@ -2741,7 +2741,10 @@ final class AppModel: RecordOrchestrationHost {
                 personalization: backup.personalization
             )
             await refresh()
-            var message = "恢复完成：新增 \(report.insertedTotal) 条，已存在跳过 \(report.skippedTotal) 条"
+            // **部分恢复不能说"恢复完成"**（C-06/C-32）：那会让用户以为账目齐全了。
+            var message = report.isPartial
+                ? "恢复了一部分：新增 \(report.insertedTotal) 条，已存在跳过 \(report.skippedTotal) 条"
+                : "恢复完成：新增 \(report.insertedTotal) 条，已存在跳过 \(report.skippedTotal) 条"
             if report.transactionsInserted + report.transactionsExisting != backup.transactions.count {
                 message += "；备份中共 \(backup.transactions.count) 笔交易"
             }

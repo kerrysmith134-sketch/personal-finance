@@ -1500,6 +1500,10 @@ public struct RestoreReport: Hashable, Sendable {
 
     public var insertedTotal: Int { accountsInserted + transactionsInserted + eventsInserted }
     public var skippedTotal: Int { accountsExisting + transactionsExisting + eventsExisting }
+
+    /// 这次恢复是否**部分**成功（有记录被跳过/回滚）。
+    /// 界面必须据此改文案：不能说"恢复完成"，那会让用户以为账目齐全了（C-06/C-32）。
+    public var isPartial: Bool { !inconsistencies.isEmpty }
 }
 
 extension LedgerStore {

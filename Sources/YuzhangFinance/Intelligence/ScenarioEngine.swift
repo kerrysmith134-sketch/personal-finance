@@ -70,18 +70,22 @@ public enum ScenarioEngine {
         }
         let baseEnd = toMinor(Double(available) + netDailyBase * horizon)
         let scenarioEnd = toMinor(Double(available) + (netDailyBase - deltaDaily) * horizon)
-        let baseMin = baseEnd   // 匀速假设下最低点=终点（C-10 仍未改；此处只保证不溢出）
-        let scenarioMin = scenarioEnd
 
-        var breach: Date?
-        if Double(scenarioEnd) < Double(bufferMinor) {
-            let daysToBreach = netDailyBase - deltaDaily != 0
-                ? (Double(available - bufferMinor) / (deltaDaily - netDailyBase))
-                : horizon
-            if daysToBreach >= 0 && daysToBreach <= horizon {
-                breach = reference.addingTimeInterval(daysToBreach * 86_400)
-            }
-        }
+        // **最低点必须逐日推演**（C-10/C-20）：修前直接令 `minimum = end`，
+        // 只有"匀速均匀支出"时才成立；一旦有集中付款/预期收入到账，
+        // 真实最低点会早于期末出现（甚至期末已恢复而中间击穿过缓冲）。
+        // 复用决策引擎的 `cashPath`（同一套逐日逻辑，避免第二份实现）。
+        let basePath = DecisionEngine.cashPath(
+            starting: available, dailyPace: -netDailyBase, buffer: bufferMinor,
+            days: question.horizonDays, reference: reference, calendar: .current
+        )
+        let scenarioPath = DecisionEngine.cashPath(
+            starting: available, dailyPace: -(netDailyBase - deltaDaily), buffer: bufferMinor,
+            days: question.horizonDays, reference: reference, calendar: .current
+        )
+        let baseMin = basePath.minimum
+        let scenarioMin = scenarioPath.minimum
+        let breach = scenarioPath.breachDate
 
         var goalDelta: Int?
         if let goal = goals.first, let progressBase = goalCompletionDays(goal: goal, netDaily: netDailyBase) {
