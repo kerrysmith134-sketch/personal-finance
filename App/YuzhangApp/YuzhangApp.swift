@@ -159,6 +159,9 @@ final class AppModel: RecordOrchestrationHost {
         return c
     }()
     private var store: LedgerStore?
+    /// **仅供 @testable 测试**拿到账本连接做故障注入（例如重命名表来模拟读取失败）。
+    /// 生产代码不要调用：它绕过了 AppModel 的编排与状态机。
+    func ledgerStoreForTesting() -> LedgerStore? { store }
     private var api: FinancialAPI?
     private var pipeline: RecordPipeline?
     /// 提醒调度端口（ActionKernel 的真实执行器；此前被创建后丢弃）
@@ -668,6 +671,22 @@ final class AppModel: RecordOrchestrationHost {
     /// StoreKit 交易更新监听（跨设备购买/退款/宽限期）。bootstrap 时启动、常驻进程。
     /// 为什么要它：`currentEntitlements` 只在**查询时**给最新状态。
     private var storeKitUpdatesTask: Task<Void, Never>?
+    /// 最近一次刷新的状态。
+    ///
+    /// 为什么需要它：此前 `refresh()` 用 `(try? …) ?? []` 读四类核心数据、`?? 0` 读版本——
+    /// **一次读取失败会被当成"空账本"**，随后照常构建首页/结论/Widget。
+    /// 那等于用"零余额 + 空账本"生成一份看起来完整的财务结论，
+    /// 下游 Safe-to-Spend、Decision、Ask 全部被污染，而用户与日志都看不出来。
+    private(set) var refreshState: RefreshState = .idle
+    private(set) var lastSuccessfulRefreshAt: Date?
+
+    enum RefreshState: Equatable {
+        case idle
+        case ready
+        /// 读取失败：界面显示的是**上一次成功**的快照，不是最新。
+        case failed(String)
+    }
+
     private(set) var entitlement: Entitlement = .free
     private(set) var proProducts: [SubscriptionProduct] = []
     /// 商品列表**是否已真的拉过一次**。没有这个标志时，付费墙用 `proProducts.isEmpty`
@@ -1581,13 +1600,34 @@ final class AppModel: RecordOrchestrationHost {
     @MainActor
     func refresh() async {
         guard let store, let api else { return }
-        accounts = (try? await store.fetchAccounts()) ?? []
-        transactions = (try? await store.fetchTransactions()) ?? []
-        categories = (try? await store.fetchCategories()) ?? []
-        beneficiaryTags = (try? await store.fetchBeneficiaryTags()) ?? []
-        categoryNameByID = TransactionListBuilder.categoryNames(categories)
-        let version = (try? await store.currentLedgerVersion()) ?? 0
+        // **先全部读到，再一次性发布**：任何一类核心数据读失败，都保留上一份成功快照，
+        // 并把状态标为 failed（界面据此提示"这是上次的数据"）。
+        // 绝不把"读取失败"翻译成"空账本"——那会静默生成一份看起来完整的错误结论。
+        let loadedAccounts: [Account]
+        let loadedTransactions: [YuzhangDomain.Transaction]
+        let loadedCategories: [CategoryRecord]
+        let loadedTags: [BeneficiaryTag]
+        let version: Int64
+        do {
+            loadedAccounts = try await store.fetchAccounts()
+            loadedTransactions = try await store.fetchTransactions()
+            loadedCategories = try await store.fetchCategories()
+            loadedTags = try await store.fetchBeneficiaryTags()
+            version = try await store.currentLedgerVersion()
+        } catch {
+            refreshState = .failed(String(describing: error))
+            notice("读账本失败（\(error.localizedDescription)）。界面上是上一次成功读取的数据，不是最新。", isError: true)
+            return
+        }
+
+        accounts = loadedAccounts
+        transactions = loadedTransactions
+        categories = loadedCategories
+        beneficiaryTags = loadedTags
+        categoryNameByID = TransactionListBuilder.categoryNames(loadedCategories)
         ledgerVersion = version
+        refreshState = .ready
+        lastSuccessfulRefreshAt = Date()
         await buildIntelligenceSnapshot()
         homeState = makeHomeState(version: version)
         // 小组件共享快照：**每次刷新后写一次**（此前这份写入从未被调用过，
@@ -1604,7 +1644,14 @@ final class AppModel: RecordOrchestrationHost {
     @MainActor
     private func buildIntelligenceSnapshot() async {
         guard let store = readyStore() else { return }
-        let goals = (try? await store.fetchGoals()) ?? []
+        // 目标读失败同样不能静默当"没有目标"（会让目标进度与"每月需存"整体消失）。
+        // 读不到就保留上一轮的目标进度，不清空。
+        let goals: [GoalDefinition]
+        if let loaded = try? await store.fetchGoals() {
+            goals = loaded
+        } else {
+            goals = goalProgress.map(\.0)
+        }
         recurring = RecurringEngine.detect(transactions: transactions, categories: categories, currency: .cny, reference: Date())
         incomeModel = IncomeModelEngine.model(transactions: transactions, currency: .cny, reference: Date())
         goalProgress = goals.map { ($0, GoalEngine.progress(goal: $0, transactions: transactions, reference: Date())) }

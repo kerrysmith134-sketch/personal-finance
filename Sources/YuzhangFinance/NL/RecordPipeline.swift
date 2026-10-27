@@ -122,20 +122,33 @@ public final class RecordPipeline: Sendable {
         guard let account = try await ledger.fetchAccount(accountID) else {
             throw LedgerError.accountNotFound(accountID)
         }
+        // **重放必须给全部账户**：此前只传 `[account]`，只要用户有第二个账户（或有转账），
+        // 其它账户的效应就会让 `replay` 抛 `unknownAccount` —— 校准对多账户用户完全不可用，
+        // 而单账户测试正好漏掉了这个场景。
+        let accounts = try await ledger.fetchAccounts()
         let events = try await ledger.fetchEvents()
         let state = try FinancialStateEngine.replay(
-            accounts: [account], events: events, ledgerVersion: 0
+            accounts: accounts, events: events, ledgerVersion: 0
         )
         guard let current = state.balance(of: accountID) else {
             throw LedgerError.accountNotFound(accountID)
         }
-        let delta = expectedMinor - current.minorUnits
+        let (delta, deltaOverflow) = expectedMinor.subtractingReportingOverflow(current.minorUnits)
+        guard !deltaOverflow else { throw LedgerError.amountOverflow }
         guard delta != 0 else { return .alreadyAccurate(balanceMinor: current.minorUnits) }
+        // `magnitude` 对 Int64.min 也是安全的（不会像 `abs()` 那样 trap）。
+        let magnitude = delta.magnitude
+        guard magnitude <= UInt64(Int64.max) else { throw LedgerError.amountOverflow }
 
+        // 幂等键由**内容**决定：账户 + 目标余额 + 校准前的余额。
+        // 此前用秒级时间戳：同一秒重试会撞键（返回旧结果），隔一秒重试会变成两笔。
+        // 三项都相同 = 同一次校准的重试；任何一项不同 = 不同的校准。
         let command = LedgerRecordCommand(
-            idempotencyKey: IdempotencyKey("calibrate-\(accountID.rawValue.uuidString)-\(expectedMinor)-\(Int(clock.now().timeIntervalSince1970))"),
+            idempotencyKey: IdempotencyKey(
+                "calibrate-\(accountID.rawValue.uuidString)-\(expectedMinor)-\(current.minorUnits)"
+            ),
             type: .adjustment,
-            amount: Money(unchecked: abs(delta), currency: account.currency),
+            amount: Money(unchecked: Int64(magnitude), currency: account.currency),
             accountID: accountID,
             occurredAt: clock.now(),
             note: note ?? "余额校准：系统 \(MoneyText.format(minor: current.minorUnits)) → 实际 \(MoneyText.format(minor: expectedMinor))",

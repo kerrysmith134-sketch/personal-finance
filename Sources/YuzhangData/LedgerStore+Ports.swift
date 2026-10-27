@@ -1285,6 +1285,14 @@ public struct RestoreReport: Hashable, Sendable {
     public var merchantsReused = 0
     public var danglingMerchantReferences = 0
 
+    /// 恢复后的账本版本。
+    ///
+    /// 为什么必须报出来：恢复是"账本内容整体变化"，若版本不变，
+    /// 所有以版本为键的缓存/快照/Widget 会继续按旧版本判定（认为数据没变）。
+    public var resultingLedgerVersion: Int64 = 0
+    /// 本次恢复是否真的推进了版本（= 确实有新增数据）。
+    public var advancedLedgerVersion = false
+
     public var insertedTotal: Int { accountsInserted + transactionsInserted + eventsInserted }
     public var skippedTotal: Int { accountsExisting + transactionsExisting + eventsExisting }
 }
@@ -1437,6 +1445,19 @@ extension LedgerStore {
             // 所以要么一起成功，要么一起回滚，不能半途而废。
             if let personalization {
                 report.personalizationRestored += try await restorePersonalization(personalization)
+            }
+            // **恢复的真实内容变了，版本就必须推进**（A-15）。
+            // 此前恢复全程不更新 `current_version`：恢复成功但版本不变，
+            // 于是缓存/Widget/快照继续认为"数据没变"，拿旧结论当新结论用。
+            // 重复导入同一份备份（无新增）则不推进——版本单调性不能被无变化的操作打破。
+            if report.insertedTotal > 0 || report.personalizationRestored > 0 {
+                let version = try advanceLedgerVersionLocked()
+                report.resultingLedgerVersion = version
+                report.advancedLedgerVersion = true
+            } else {
+                report.resultingLedgerVersion = try db.scalarInt(
+                    "SELECT current_version AS v FROM ledger_metadata WHERE id = 1"
+                ) ?? 0
             }
             try db.execute("COMMIT")
         } catch {

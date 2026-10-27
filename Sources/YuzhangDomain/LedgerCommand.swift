@@ -43,6 +43,9 @@ public enum LedgerError: Error, Equatable, Sendable {
     /// 影响 0 行、事件行写丢了、效应条数不对，都会"安静地成功"。
     /// 这类问题必须在 COMMIT 之前抓住，否则账本会以"看起来完整"的形态落库。
     case invariantViolation(String)
+
+    /// 金额运算溢出（加减/取相反数）。**必须显式失败**，不能截断成"看起来正常"的数。
+    case amountOverflow
 }
 
 /// 用户编辑分类时的参数错误。

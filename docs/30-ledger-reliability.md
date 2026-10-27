@@ -83,6 +83,21 @@ func advanceLedgerVersionLocked() throws -> Int64
 
 ---
 
+## 批次 2：让"读取失败"不再伪装成"没有数据"（2026-10-27 完成）
+
+阶段 A 管住的是"写不完整"，这一批管住**"读不完整"**——审计核实报告里最该先修的两条都在这。
+
+| 编号 | 修前 | 修后 | 测试 |
+| --- | --- | --- | --- |
+| **A-06** | `queryRow`/`rows` 把 `SQLITE_DONE` 与**错误码**都当"没数据"；`rows` 末次返回码不保存，出错会返回**部分结果** | `switch sqlite3_step`：ROW 解码 / DONE 收尾 / 其余抛 `DatabaseError.executionFailed`；`rows` 记录末次 step，非 DONE 抛错 | `testEmptyQueryIsStillNotAnError`（空结果仍然是空，不是错） |
+| **C-02 / A-09** | `refresh()` 用 `(try? fetch…) ?? []` 四连 + `version ?? 0`；一次读取失败 → 用"零余额 + 空账本"重建首页/结论/Widget | 四类核心数据读全才发布；失败则**保留上一份成功快照**、`refreshState = .failed`、给用户明说"这是上次的数据"；不构建结论、不写 Widget | App 宿主测试 `testRefreshKeepsLastSnapshotWhenReadFails`（`ALTER TABLE … RENAME` 真实注入读取失败） |
+| **A-15** | `restoreBackup` 写入全套账本数据，但**从不推进 `current_version`** | 有新增（`insertedTotal > 0` 或个人化数据）→ `advanceLedgerVersionLocked()`；无变化不推进（版本单调性不被空操作打破）；`RestoreReport.resultingLedgerVersion/advancedLedgerVersion` 如实回报 | `testRestoreAdvancesLedgerVersion`（首次 +1；重复导入不变） |
+| **A-14** | `calibrateBalance` 用 `replay(accounts: [account], events: 全量)`——只要用户有第二个账户或有转账，`replay` 必抛 `unknownAccount`，**校准对多账户用户完全不可用**（既有测试只测单账户，正好漏掉） | 重放传**全部账户**；幂等键由内容决定（账户 + 目标余额 + 校准前余额），不再用秒级时间戳 | `testCalibrationWorksWithMultipleAccountsAndTransfer`（两账户 + 一笔转账后校准成功，另一账户不受影响） |
+| **A-21** | 校准差额 `expected - current` 与 `abs(delta)` 无溢出保护（`Int64.min` 会 trap） | `subtractingReportingOverflow` + `delta.magnitude`；溢出抛新增的 `LedgerError.amountOverflow`（不截断、不写出"看起来正常"的金额） | `testCalibrationOverflowIsRejectedNotTruncated` |
+
+为注入读取失败，`AppModel` 增加一个 **internal（仅 `@testable` 可见）** `ledgerStoreForTesting()`；
+与阶段 A 的 `executeForTesting/rowsForTesting` 同一原则：测试能力不进入公开 API。
+
 ## 下一步（阶段 B/C/D 的入口）
 
 按收敛方案与三份核实报告的交叉结论，优先级如下（**每条都要有失败注入或等价证明**）：

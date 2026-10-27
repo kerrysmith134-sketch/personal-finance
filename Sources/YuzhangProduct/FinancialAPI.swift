@@ -223,6 +223,8 @@ public enum RecordErrorCopy {
                 return "这笔是转账，但没说是转给谁。可以说「转给妈妈 500」。"
             case .transferSourceEqualsDestination:
                 return "转出和转入是同一个账户。取现/存钱要在两类账户之间。"
+            case .amountOverflow:
+                return "这笔金额超出可处理范围，没有写入。请检查是不是多打了几位。"
             case .invariantViolation(let detail):
                 // 提交前不变量被破坏 = 事务已回滚，账本没有被写坏。
                 // 文案要给出"没有落账"的确定感，并留一句可复现的线索。

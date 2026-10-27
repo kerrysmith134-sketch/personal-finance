@@ -45,7 +45,17 @@ final class SQLiteDatabase: @unchecked Sendable {
     func queryRow(_ sql: String) throws -> [String: SQLiteValue]? {
         let statement = try prepare(sql)
         defer { sqlite3_finalize(statement) }
-        guard sqlite3_step(statement) == SQLITE_ROW else { return nil }
+        // **必须区分 DONE 与错误**：`step != ROW` 里既有"没有这一行"（SQLITE_DONE），
+        // 也有"磁盘错误/IO 错误/句柄损坏"。两者都返回 nil 的话，
+        // 底层故障会被上层读成"没有数据"——财务应用里那等于静默给出零余额。
+        switch sqlite3_step(statement) {
+        case SQLITE_ROW:
+            break
+        case SQLITE_DONE:
+            return nil
+        default:
+            throw DatabaseError.executionFailed(sql: sql, message: lastErrorMessage())
+        }
         var row: [String: SQLiteValue] = [:]
         let count = sqlite3_column_count(statement)
         for i in 0..<count {
@@ -110,7 +120,11 @@ final class SQLiteDatabase: @unchecked Sendable {
             }
         }
         var result: [[String: SQLiteValue]] = []
-        while sqlite3_step(statement) == SQLITE_ROW {
+        // 为什么保存末次返回码：`while step == ROW` 结束时可能是 DONE，也可能是错误。
+        // 直接把已读到的行返回，会让调用方把**部分结果**当成完整结果
+        // （余额/流水少了一截，但看起来完全正常）。
+        var step = sqlite3_step(statement)
+        while step == SQLITE_ROW {
             var row: [String: SQLiteValue] = [:]
             let count = sqlite3_column_count(statement)
             for i in 0..<count {
@@ -123,6 +137,10 @@ final class SQLiteDatabase: @unchecked Sendable {
                 }
             }
             result.append(row)
+            step = sqlite3_step(statement)
+        }
+        guard step == SQLITE_DONE else {
+            throw DatabaseError.executionFailed(sql: sql, message: lastErrorMessage())
         }
         return result
     }
