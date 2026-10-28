@@ -20,6 +20,8 @@
 | **付费墙区分失败** | 加载失败 → 具体原因 + 「重新加载」；成功但为空 → "没有可订阅的商品" | `SubscriptionProductsResultTests` |
 | **零配置可用** | 记账/分类/余额/Safe-to-Spend/预算/洞见回测全部本机确定性完成；云端是**可选增强** | 首启文案 + `LegalText.aiOptionalNotice` |
 
+| **小组件扩展随包** | `yuzhangWidget`（WidgetKit）已建成并嵌入 App；只读 App Group 快照，账本不出沙盒（门禁 `testWidgetNeverOpensLedgerDatabase`）；视图层 `WidgetSummaryView` 有渲染级测试 | `assert-release-config.sh` §6.5 检查扩展存在、类型为 `com.apple.widgetkit-extension`、`CFBundlePackageType=XPC!`、bundle id 正确 |
+
 另外，此前几轮已建成的上架相关保障：
 - 隐私清单随包分发；`ITSAppUsesNonExemptEncryption = false`（仅系统 HTTPS）；
 - 无第三方分析/崩溃上报/广告 SDK，无 IDFA，`NSPrivacyTracking = false`；
@@ -37,6 +39,13 @@
 1. **App Store Connect 建 App 记录**
    标识 `com.yuzhang.app`，名称「语账」，主语言简体中文，SKU 自定。
    （此前 `exportArchive` 报的正是"App record with bundle identifier not found"。）
+1.5 **为 App ID 启用 App Groups**（小组件需要）
+   在开发者后台 Identifiers → `com.yuzhang.app` → 勾选 App Groups，创建
+   `group.app.yuzhang.shared` 并关联。**命令行做不到**：Xcode GUI 会自动重签 profile，
+   纯 `xcodebuild` 不会——项目注释记录了实测现象（构建成功但签名里没有 application-groups）。
+   没启用时小组件显示「打开 App 同步数据」，设置页「隐私事实 → 小组件」会写明原因；
+   启用后无需改代码即可生效。
+
 2. **创建三个内购商品**（与代码里一致，必须逐字相同）：
    - `com.yuzhang.pro.monthly`
    - `com.yuzhang.pro.yearly`
