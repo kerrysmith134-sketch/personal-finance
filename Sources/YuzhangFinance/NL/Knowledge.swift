@@ -7,7 +7,7 @@ import YuzhangDomain
 //   用户显式指定 > 已学习商户映射 > 内容关键词 > 内置商户默认 > 其他
 // 理由：平台型商户（淘宝/京东）信息量低，「淘宝买键盘」应按内容（键盘→数码）归类。
 
-enum Knowledge {
+public enum Knowledge {
     // MARK: - 交易类型关键词（PRD §6.2 冻结规则）
 
     /// 转账方向词。**注意不要收「还款」这种泛化词**：「还房贷」是支出（住房），
@@ -188,6 +188,43 @@ enum Knowledge {
         "(?:(?<!\\d)\\d{1,2}|[一二三四五六七八九十]{1,3})[日号](?![院楼室栋幢座弄厦层])",
         "早上|上午|中午|下午|晚上|半夜",
     ]
+
+    /// **建目标/储蓄意图**：一句话建目标的触发词（用户实测：语音说「存三万旅行基金」
+    /// 走了记账路由——意图必须先于记账被识别）。命中后目标名 = 去掉触发词的残余，
+    /// 由 ChineseRuleParser.goalIntent 返回。
+    static let goalIntentKeywords = ["存目标", "建目标", "目标", "攒钱", "攒", "存下", "存起来", "储蓄计划", "存个", "存 "]
+
+    public static func detectGoalIntent(in text: String) -> Bool {
+        goalIntentKeywords.contains { text.contains($0) }
+    }
+
+    /// 从目标句里提取**目标名**：去掉触发词、金额、日期后的残余文字。
+    /// 「存 3 万旅行基金」→「旅行基金」；「攒钱 5000」→ nil（用默认名「储蓄目标」）。
+    public static func goalName(from text: String) -> String? {
+        var residual = text
+        for keyword in goalIntentKeywords { residual = residual.replacingOccurrences(of: keyword, with: " ") }
+        // 去掉金额段（数字/万/块/元/中文数字已展开成阿拉伯）与日期词
+        residual = residual.replacingOccurrences(
+            of: "\\d+(?:\\.\\d+)?(?:万)?(?:块|元)?|[一二三四五六七八九十百千万两零]+",
+            with: " ", options: .regularExpression)
+        for pattern in ["昨天", "今天", "明天", "这个月", "下个月", "每周", "每月"] {
+            residual = residual.replacingOccurrences(of: pattern, with: " ")
+        }
+        let cleaned = residual
+            .components(separatedBy: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters))
+            .filter { !$0.isEmpty }
+            .joined(separator: "")
+        // 名字要像话：至少 2 个汉字、且不是纯"基金/存钱"这种残词也行——
+        // 太短宁可用默认名，名字是给用户自己看的标签
+        // 「存 3 万旅行基金」剥离触发词后开头残留「存」（触发的"存"和名字连在一起）——剥掉引导字头
+        var trimmed = cleaned
+        while let first = trimmed.first, "存攒要想为给".contains(first), trimmed.count > 2 {
+            trimmed = String(trimmed.dropFirst())
+        }
+        let letters = trimmed.filter { $0.isLetter }
+        guard letters.count >= 2 else { return nil }
+        return trimmed
+    }
 
     /// 转账的"隐含对方"：说法本身已经指明钱挪到哪个账户，不必再问用户。
     /// 顺序即优先级（更长的短语先匹配：「还信用卡」优先于「信用卡」）。

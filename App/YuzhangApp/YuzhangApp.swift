@@ -89,6 +89,9 @@ struct YuzhangApp: App {
 
     init() {
         LaunchMetrics.mark("app-init")
+        // 通知点击深链：点周报通知 → 落到账本 Tab（周报区块在那里）。
+        // 发布在 init：body 的 .onReceive 订阅它。
+        UNUserNotificationCenter.current().delegate = NotificationTapBridge.shared
         // TipKit：渐进引导（每条 tip 默认只显示一次；用户看过即消失，不骚扰）
         try? Tips.configure([
             .displayFrequency(.immediate),
@@ -468,11 +471,19 @@ final class AppModel: RecordOrchestrationHost {
     @MainActor
     func enableWeeklyPushFromOnboarding() async {
         let port = UserNotificationReminderPort()
-        // 每周重复（此前排的是"下一次周日"且只响一次，与「每周摘要」这个名字不符）
         do {
             try await port.scheduleWeekySummary()
             UserDefaults.standard.set(true, forKey: "yuzhang.weeklyPush.enabled")
             weeklyPushEnabled = true
+            // **立即补发一条**：调度在周日 20:00，中途打开要等一周才响第一声——
+            // 用户实测"推送的周报通知从未生效，点进来什么也没有"。
+            // 立刻给一条本周摘要（时间触发的那条仍然照常在每周日）。
+            await refreshWeeklySummaryContentIfNeeded()
+            let body = WeeklySummaryContent.compose(from: proactiveNudges)
+            try await port.schedule(title: body.body, at: Date().addingTimeInterval(3))
+            notice("已开启每周摘要（下周日起每周日 20:00），刚才已给你推了一条本周概览")
+        } catch NotificationPermissionError.denied {
+            notice("通知权限被拒了。去 系统设置 → 语账 → 通知 打开后再试。", isError: true)
         } catch {
             notice("开启每周摘要失败：\(error.localizedDescription)", isError: true)
         }
@@ -2505,7 +2516,8 @@ final class AppModel: RecordOrchestrationHost {
     func createGoal(from text: String) async -> String {
         let parsed = ChineseRuleParser.parse(text)
         guard let amount = parsed.extraction.amount else { return "没识别到金额，试试「存 3 万旅行基金」" }
-        let name = parsed.extraction.merchant ?? "新目标"
+        // 目标名用**意图专用**提取（去掉触发词/金额/日期的残余），商户抽取会把钱的事情说成店铺
+        let name = Knowledge.goalName(from: text) ?? "储蓄目标"
         guard let store else { return "存储未就绪" }
         let kernel = ActionKernel(goals: store, reminders: reminders, clock: clock)
         let action = CreateGoalAction(
@@ -3486,6 +3498,13 @@ final class AppModel: RecordOrchestrationHost {
     @MainActor
     func submitRecord(_ text: String) async {
         guard readyAPI() != nil else { return }
+        // **意图路由**：建目标类的话（"存 3 万旅行基金"）不该走记账——
+        // 用户实测语音说这句话被记成了一笔 30000 的支出。目标意图优先。
+        if Knowledge.detectGoalIntent(in: text) {
+            let reply = await createGoal(from: text)
+            session.fail(reply)   // 借会话横幅展示结果（成功/失败都一句话）
+            return
+        }
         session.beginDrafting(input: text)
         // 入队逻辑走**可测的编排**（`RecordOrchestration.submit`）：
         // 此前这段散在这里，于是"提交后归属有没有一起认出来"只能靠手测。
@@ -4654,6 +4673,11 @@ struct RootView: View {
             .refreshable { await model.refresh() }
             .task { await model.ensureFinancialStateLoaded() }
             // 触感分级（Apple 调性：成功一次轻脆反馈、失败一次错误反馈，不乱震）
+            // 通知点击深链：周报通知 → 账本 Tab（用户实测"点进来什么也没有"——
+            // 此前点通知只是打开 App 首页，周报区块在账本页，等于没到）
+            .onReceive(NotificationCenter.default.publisher(for: .init("yuzhang.notificationTap"))) { _ in
+                selectedTab = 1   // 账本
+            }
             .sensoryFeedback(.success, trigger: model.session.phase == .recorded)
             .sensoryFeedback(.error, trigger: model.session.isFailed)
         }
@@ -6071,6 +6095,27 @@ extension View {
         } else {
             self
         }
+    }
+}
+
+// MARK: - 通知点击深链
+
+/// UNUserNotificationCenterDelegate：点通知 → 发一个 NotificationCenter 事件。
+/// （SwiftUI 场景里没有 AppDelegate，桥一层最省事；事件名见 YuzhangApp.init。）
+final class NotificationTapBridge: NSObject, UNUserNotificationCenterDelegate, @unchecked Sendable {
+    static let shared = NotificationTapBridge()
+    /// 前台也展示横幅（否则 App 开着时点不到，测试都不好做）
+    func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        [.banner, .sound]
+    }
+    func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                didReceive response: UNNotificationResponse) async {
+        NotificationCenter.default.post(
+            name: .init("yuzhang.notificationTap"),
+            object: nil,
+            userInfo: ["identifier": response.notification.request.identifier]
+        )
     }
 }
 
