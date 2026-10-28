@@ -786,6 +786,21 @@ FinancialStateEngine.replayVerified(_ verified: VerifiedEvents, accounts:) // �
 **测试**：`VerifiedReplayTests`（3 条：degraded 时 `init?` 返回 nil = 类型级门禁、干净账本重放、
 纯 replay 仍可诊断）+ `CalibrationIntegrityGateTests` 保持通过。
 
+## 阶段 J：Agent 运行与工具结果留痕（P1-4 收尾，2026-10-28）
+
+审计 P1-4 要求"检查点、**工具结果**、重试和恢复具备持久化语义"。
+检查点已落盘（阶段 D），本轮补上"查了什么、拿到什么"：
+
+- `AgentTurn` 增加 `toolResults: [ToolResult]`（此前只暴露调用轨迹，输出在防火墙用完后就被丢掉）；
+- 迁移 **024**：`agent_runs`（问题哈希 / 耗时 / 规划重试 / 是否从检查点恢复 / 降级原因 / 是否用 AI / 工具名）
+  + `agent_tool_results`（run_id / 工具 / 参数 JSON / 输出 JSON）；
+- `AgentRunDirectory` 协议 + `LedgerStore` 实现；App 在每次 Agentic 问答后落库
+  （写失败不阻断回答，但显式 `catch` + 日志，不用 `try?`）；
+- 隐私：**只存问题哈希**，不存原文（Ask 可能含敏感表述）；工具参数/输出原样存本地库（与账本同边界）。
+
+**测试**：`AgentRunRecordTests`（2 条：运行+工具结果往返、无工具的纯问答可读）、
+`AgentTurnToolResultExposureTests`（1 条：turn 真的带出了工具输出）。
+
 ## 下一步（阶段 B/C/D 的入口）
 
 按收敛方案与三份核实报告的交叉结论，优先级如下（**每条都要有失败注入或等价证明**）：

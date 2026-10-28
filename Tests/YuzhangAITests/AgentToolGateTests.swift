@@ -52,3 +52,26 @@ final class AgentToolGateTests: XCTestCase {
         XCTAssertGreaterThan(nowEnd, 500_000, "推演起点必须是快照现金，不是期初余额：\(output)")
     }
 }
+
+/// P1-4：AgentTurn 必须暴露工具**输出**（留痕要"拿到什么"，不只是"调了什么"）。
+final class AgentTurnToolResultExposureTests: XCTestCase {
+    func testToolOutputsAreExposedOnTurn() async {
+        final class FakePlanner: AgentPlanner {
+            func planTools(question: String, availableTools: [AgentTool]) async throws -> [ToolCall] {
+                [ToolCall(tool: "echo", arguments: ["v": "1"])]
+            }
+            func composeAnswer(question: String, toolResults: [ToolResult]) async throws -> String {
+                "答案不带数字"
+            }
+        }
+        let tool = AgentTool(name: "echo", description: "回显", arguments: ["v"]) { args in
+            "{\"echoed\":\"\(args["v"] ?? "")\"}"
+        }
+        let turn = await AgentLoop.run(
+            question: "测试", availableTools: [tool], planner: FakePlanner(), maxCalls: 1
+        )
+        XCTAssertEqual(turn.toolResults.count, 1)
+        XCTAssertEqual(turn.toolResults.first?.call.tool, "echo")
+        XCTAssertTrue(turn.toolResults.first?.output.contains("echoed") == true)
+    }
+}

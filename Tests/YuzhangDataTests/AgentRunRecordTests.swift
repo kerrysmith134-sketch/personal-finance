@@ -1,0 +1,72 @@
+import XCTest
+import Foundation
+import YuzhangDomain
+@testable import YuzhangData
+
+/// P1-4：Agent 运行与工具结果必须持久化——出问题时能复现"AI 查了什么、拿到什么"。
+final class AgentRunRecordTests: XCTestCase {
+    private var store: LedgerStore!
+
+    override func setUp() async throws {
+        store = try LedgerStore(inMemory: true)
+    }
+
+    func testRunAndToolResultsRoundTrip() async throws {
+        let runID = UUID()
+        try await store.recordAgentRun(AgentRunRecord(
+            id: runID,
+            questionHash: "abc123",
+            startedAt: Date(timeIntervalSince1970: 1_760_000_000),
+            elapsedSeconds: 1.25,
+            planningRetries: 1,
+            resumedFromCheckpoint: true,
+            degradedReason: nil,
+            usedAI: true,
+            toolNames: ["safe_to_spend", "get_budgets"]
+        ))
+        try await store.recordAgentToolResult(AgentToolResultRecord(
+            runID: runID, tool: "safe_to_spend",
+            argumentsJSON: "{}", resultJSON: "{\"safe_minor\":100000}",
+            createdAt: Date(timeIntervalSince1970: 1_760_000_001)
+        ))
+        try await store.recordAgentToolResult(AgentToolResultRecord(
+            runID: runID, tool: "get_budgets",
+            argumentsJSON: "{\"month\":\"2026-10\"}", resultJSON: "[]",
+            createdAt: Date(timeIntervalSince1970: 1_760_000_002)
+        ))
+
+        let runs = try await store.fetchAgentRuns(limit: 5)
+        let saved = try XCTUnwrap(runs.first)
+        XCTAssertEqual(saved.id, runID)
+        XCTAssertEqual(saved.questionHash, "abc123")
+        XCTAssertEqual(saved.planningRetries, 1)
+        XCTAssertTrue(saved.resumedFromCheckpoint)
+        XCTAssertTrue(saved.usedAI)
+        XCTAssertEqual(saved.toolNames, ["safe_to_spend", "get_budgets"])
+
+        let results = try await store.fetchAgentToolResults(runID: runID)
+        XCTAssertEqual(results.count, 2)
+        XCTAssertEqual(results.map(\.tool), ["safe_to_spend", "get_budgets"])
+        XCTAssertTrue(results[0].resultJSON.contains("safe_minor"))
+    }
+
+    /// 只记运行、没有工具结果（例如纯问答）也要能读。
+    func testRunWithoutToolsIsReadable() async throws {
+        try await store.recordAgentRun(AgentRunRecord(
+            questionHash: "deadbeef",
+            startedAt: Date(),
+            elapsedSeconds: 0.3,
+            planningRetries: 0,
+            resumedFromCheckpoint: false,
+            degradedReason: "云端 AI 这次没有给出回答",
+            usedAI: false,
+            toolNames: []
+        ))
+        let runs = try await store.fetchAgentRuns(limit: 1)
+        XCTAssertEqual(runs.first?.questionHash, "deadbeef")
+        XCTAssertEqual(runs.first?.degradedReason, "云端 AI 这次没有给出回答")
+        let id = try XCTUnwrap(runs.first?.id)
+        let results = try await store.fetchAgentToolResults(runID: id)
+        XCTAssertTrue(results.isEmpty)
+    }
+}

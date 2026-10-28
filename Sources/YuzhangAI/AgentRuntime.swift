@@ -240,7 +240,7 @@ public enum AgentRuntime {
         func checkCancellation(_ reason: String) -> AgentRunOutcome? {
             if cancellation?.isCancelled == true {
                 return AgentRunOutcome(
-                    turn: AgentTurn(answer: "", toolCalls: [], usedAI: false, fallbackReason: reason),
+                    turn: AgentTurn(answer: "", toolCalls: [], toolResults: [], usedAI: false, fallbackReason: reason),
                     trace: AgentRuntimeTrace(resumed: false, planningRetries: 0,
                                              elapsedSeconds: clock.now().timeIntervalSince(startedAt),
                                              degradedReason: reason)
@@ -269,7 +269,7 @@ public enum AgentRuntime {
             }
             if deadlineExceeded() {
                 return AgentRunOutcome(
-                    turn: AgentTurn(answer: "", toolCalls: executedCalls, usedAI: false,
+                    turn: AgentTurn(answer: "", toolCalls: executedCalls, toolResults: [], usedAI: false,
                                     fallbackReason: "运行时限 \(Int(config.maxTotalSeconds))s 已到，降级为确定性回答"),
                     trace: AgentRuntimeTrace(resumed: resumed, planningRetries: retries,
                                              elapsedSeconds: clock.now().timeIntervalSince(startedAt),
@@ -289,7 +289,7 @@ public enum AgentRuntime {
                 }
                 await checkpointStore?.clear(forKey: checkpointKey)
                 return AgentRunOutcome(
-                    turn: AgentTurn(answer: "", toolCalls: executedCalls, usedAI: false,
+                    turn: AgentTurn(answer: "", toolCalls: executedCalls, toolResults: [], usedAI: false,
                                     fallbackReason: "规划失败：\(error)"),
                     trace: AgentRuntimeTrace(resumed: resumed, planningRetries: retries,
                                              elapsedSeconds: clock.now().timeIntervalSince(startedAt),
@@ -325,7 +325,7 @@ public enum AgentRuntime {
             )
             if deadlineExceeded() {
                 return AgentRunOutcome(
-                    turn: AgentTurn(answer: "", toolCalls: executedCalls, usedAI: false,
+                    turn: AgentTurn(answer: "", toolCalls: executedCalls, toolResults: [], usedAI: false,
                                     fallbackReason: "工具执行阶段超出时限，降级为确定性回答"),
                     trace: AgentRuntimeTrace(resumed: resumed, planningRetries: retries,
                                              elapsedSeconds: clock.now().timeIntervalSince(startedAt),
@@ -345,7 +345,7 @@ public enum AgentRuntime {
         } catch {
             await checkpointStore?.clear(forKey: checkpointKey)
             return AgentRunOutcome(
-                turn: AgentTurn(answer: "", toolCalls: executedCalls, usedAI: false,
+                turn: AgentTurn(answer: "", toolCalls: executedCalls, toolResults: [], usedAI: false,
                                 fallbackReason: "作答失败：\(error)"),
                 trace: AgentRuntimeTrace(resumed: resumed, planningRetries: retries,
                                          elapsedSeconds: clock.now().timeIntervalSince(startedAt),
@@ -358,7 +358,7 @@ public enum AgentRuntime {
         guard !NumericFirewall.introducesNewNumbers(composed, allowed: allowed) else {
             await checkpointStore?.clear(forKey: checkpointKey)
             return AgentRunOutcome(
-                turn: AgentTurn(answer: "", toolCalls: executedCalls, usedAI: false,
+                turn: AgentTurn(answer: "", toolCalls: executedCalls, toolResults: [], usedAI: false,
                                 fallbackReason: "回答包含工具结果之外的数字（已拦截）"),
                 trace: AgentRuntimeTrace(resumed: resumed, planningRetries: retries,
                                          elapsedSeconds: clock.now().timeIntervalSince(startedAt),
@@ -371,7 +371,10 @@ public enum AgentRuntime {
             forKey: checkpointKey
         )
         return AgentRunOutcome(
-            turn: AgentTurn(answer: composed, toolCalls: executedCalls, usedAI: true, fallbackReason: nil),
+            // 运行时的恢复路径只重放"调用轨迹"，不重放输出（输出不在检查点里）：
+            // 这里 toolResults 为空是**诚实**的——留痕会显示"调了什么、没拿到输出"。
+            turn: AgentTurn(answer: composed, toolCalls: executedCalls, toolResults: [],
+                            usedAI: true, fallbackReason: nil),
             trace: AgentRuntimeTrace(resumed: resumed, planningRetries: retries,
                                      elapsedSeconds: clock.now().timeIntervalSince(startedAt),
                                      degradedReason: nil)

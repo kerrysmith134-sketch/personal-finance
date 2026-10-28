@@ -4,7 +4,7 @@ import Foundation
 // 001 基线对应 Migrations/001_initial.sql；两处必须同步维护（测试校验一致性）。
 
 enum Migrations {
-    static let latestVersion: Int64 = 23
+    static let latestVersion: Int64 = 24
 
     static let migration001 = """
     -- 语账 Ledger 基线（Truth 表族 + 版本表）
@@ -235,6 +235,11 @@ enum Migrations {
             ])
         }
 
+        if current < 24 {
+            // 024：Agent 运行与工具结果留痕（P1-4）：检查点已落盘，这里补"查了什么、拿到什么"。
+            try applyStep(db, migration024AgentRunRecords, toVersion: 24)
+        }
+
         // **每次打开都对账与校验**（不只升级时）：
         //  · 表重建类迁移会连带丢掉旧索引，而已经升到最新版的库不会重跑迁移——
         //    只靠迁移修不回来（版本号早就是 19 了）。
@@ -257,6 +262,8 @@ enum Migrations {
         "CREATE INDEX IF NOT EXISTS idx_learning_outbox_created ON learning_outbox(created_at)",
         "CREATE INDEX IF NOT EXISTS idx_import_batches_started ON import_batches(started_at)",
         "CREATE INDEX IF NOT EXISTS idx_calibration_ops_created ON calibration_operations(created_at)",
+        "CREATE INDEX IF NOT EXISTS idx_agent_runs_started ON agent_runs(started_at)",
+        "CREATE INDEX IF NOT EXISTS idx_agent_tool_results_run ON agent_tool_results(run_id)",
     ]
 
     static func reconcileIndexes(_ db: SQLiteDatabase) throws {
@@ -272,6 +279,7 @@ enum Migrations {
             "economic_effects", "transaction_operations", "ledger_metadata",
             "beneficiary_tags", "transaction_category_splits",
             "import_batches", "calibration_operations",
+            "agent_runs", "agent_tool_results",
         ]
         for table in tables {
             let rows = try db.rows(
@@ -485,6 +493,32 @@ enum Migrations {
     -- **重建表会连带丢掉旧索引**：015 建的 beneficiary 索引必须在这里补回来，
     -- 否则新装/升级用户的 schema 与版本号不一致（版本 19，索引缺失）。
     CREATE INDEX idx_transactions_beneficiary ON transactions(beneficiary_tag_id);
+    """
+
+    /// 024：Agent 运行与工具结果留痕。
+    static let migration024AgentRunRecords = """
+    CREATE TABLE IF NOT EXISTS agent_runs (
+        id TEXT PRIMARY KEY,
+        question_hash TEXT NOT NULL,
+        started_at TEXT NOT NULL,
+        elapsed_seconds REAL NOT NULL,
+        planning_retries INTEGER NOT NULL DEFAULT 0,
+        resumed INTEGER NOT NULL DEFAULT 0,
+        degraded_reason TEXT,
+        used_ai INTEGER NOT NULL DEFAULT 0,
+        tool_names TEXT NOT NULL DEFAULT ''
+    );
+    CREATE INDEX IF NOT EXISTS idx_agent_runs_started ON agent_runs(started_at);
+
+    CREATE TABLE IF NOT EXISTS agent_tool_results (
+        id TEXT PRIMARY KEY,
+        run_id TEXT NOT NULL REFERENCES agent_runs(id) ON DELETE CASCADE,
+        tool TEXT NOT NULL,
+        arguments_json TEXT NOT NULL,
+        result_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_agent_tool_results_run ON agent_tool_results(run_id);
     """
 
     /// 023：分析版本（元数据变化时 +1，金融版本不变）。

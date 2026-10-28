@@ -1,4 +1,5 @@
 import SwiftUI
+import CryptoKit
 import os
 #if os(iOS)
 import UIKit
@@ -3611,6 +3612,44 @@ final class AppModel: RecordOrchestrationHost {
         }
         await refresh()
     }
+    /// 把一次 Agent 运行与工具结果落库（P1-4）。
+    ///
+    /// 写失败**不阻断回答**（留痕是审计数据，不是用户要的结果），但必须留日志——
+    /// 不能用 `try?` 静默吞掉（项目红线）。
+    @MainActor
+    private func persistAgentRun(question: String, outcome: AgentRunOutcome) async {
+        guard let store else { return }
+        let runID = UUID()
+        let digest = SHA256.hash(data: Data(question.utf8))
+        let questionHash = digest.map { String(format: "%02x", $0) }.joined()
+        let run = AgentRunRecord(
+            id: runID,
+            questionHash: questionHash,
+            startedAt: Date().addingTimeInterval(-outcome.trace.elapsedSeconds),
+            elapsedSeconds: outcome.trace.elapsedSeconds,
+            planningRetries: outcome.trace.planningRetries,
+            resumedFromCheckpoint: outcome.trace.resumed,
+            degradedReason: outcome.trace.degradedReason,
+            usedAI: outcome.turn.usedAI,
+            toolNames: outcome.turn.toolCalls.map(\.tool)
+        )
+        do {
+            try await store.recordAgentRun(run)
+            for result in outcome.turn.toolResults {
+                let argumentsJSON = (try? JSONSerialization.data(
+                    withJSONObject: result.call.arguments, options: [.sortedKeys]
+                )).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+                try await store.recordAgentToolResult(AgentToolResultRecord(
+                    runID: runID, tool: result.call.tool,
+                    argumentsJSON: argumentsJSON, resultJSON: result.output,
+                    createdAt: Date()
+                ))
+            }
+        } catch {
+            YuzhangLog.warning("Agent 运行留痕写入失败：\(error)")
+        }
+    }
+
     /// 记下之后检查"是不是又记了一遍"（A-13）：只提示，不替用户删。
     @MainActor
     private func warnIfSuspectedDuplicate(rawInput: String, recorded: YuzhangDomain.Transaction) {
@@ -3939,6 +3978,9 @@ final class AppModel: RecordOrchestrationHost {
                     checkpointStore: agentCheckpoints
                 )
                 let turn = outcome.turn
+                // **运行留痕**（P1-4）：检查点已落盘，这里补"AI 查了什么、拿到什么"。
+                // 出问题时能复现"模型看到了什么"，而不是只剩一句最终文本。
+                await persistAgentRun(question: question, outcome: outcome)
                 if turn.usedAI {
                     exchange.explanation = turn.answer
                     exchange.explanationIsAI = true

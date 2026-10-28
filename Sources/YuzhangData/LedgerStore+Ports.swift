@@ -2892,3 +2892,79 @@ extension LedgerStore: LedgerIntegrityReporting {
         await integrityReport().summary
     }
 }
+
+// MARK: - Agent 运行留痕（P1-4：检查点之外的"查了什么/拿到什么"）
+
+extension LedgerStore: AgentRunDirectory {
+    public func recordAgentRun(_ run: AgentRunRecord) async throws {
+        try db.run(
+            """
+            INSERT OR REPLACE INTO agent_runs
+              (id, question_hash, started_at, elapsed_seconds, planning_retries,
+               resumed, degraded_reason, used_ai, tool_names)
+            VALUES (?,?,?,?,?,?,?,?,?)
+            """,
+            [
+                .text(run.id.uuidString), .text(run.questionHash),
+                .text(ISO8601.string(from: run.startedAt)),
+                .real(run.elapsedSeconds), .int(Int64(run.planningRetries)),
+                .int(run.resumedFromCheckpoint ? 1 : 0),
+                run.degradedReason.map { .text($0) } ?? .null,
+                .int(run.usedAI ? 1 : 0),
+                .text(run.toolNames.joined(separator: ",")),
+            ]
+        )
+    }
+
+    public func recordAgentToolResult(_ result: AgentToolResultRecord) async throws {
+        try db.run(
+            """
+            INSERT OR REPLACE INTO agent_tool_results
+              (id, run_id, tool, arguments_json, result_json, created_at)
+            VALUES (?,?,?,?,?,?)
+            """,
+            [
+                .text(result.id.uuidString), .text(result.runID.uuidString),
+                .text(result.tool), .text(result.argumentsJSON),
+                .text(result.resultJSON), .text(ISO8601.string(from: result.createdAt)),
+            ]
+        )
+    }
+
+    public func fetchAgentRuns(limit: Int = 20) async throws -> [AgentRunRecord] {
+        try db.rows("SELECT * FROM agent_runs ORDER BY started_at DESC LIMIT ?", [.int(Int64(limit))])
+            .compactMap { row in
+                guard let id = row["id"]?.text.flatMap(UUID.init(uuidString:)),
+                      let hash = row["question_hash"]?.text,
+                      let started = row["started_at"]?.text.flatMap(ISO8601.date(from:)) else { return nil }
+                return AgentRunRecord(
+                    id: id, questionHash: hash, startedAt: started,
+                    elapsedSeconds: row["elapsed_seconds"]?.real ?? 0,
+                    planningRetries: Int(row["planning_retries"]?.int ?? 0),
+                    resumedFromCheckpoint: (row["resumed"]?.int ?? 0) == 1,
+                    degradedReason: row["degraded_reason"]?.text,
+                    usedAI: (row["used_ai"]?.int ?? 0) == 1,
+                    toolNames: (row["tool_names"]?.text ?? "")
+                        .split(separator: ",").map(String.init)
+                )
+            }
+    }
+
+    public func fetchAgentToolResults(runID: UUID) async throws -> [AgentToolResultRecord] {
+        try db.rows(
+            "SELECT * FROM agent_tool_results WHERE run_id = ? ORDER BY created_at",
+            [.text(runID.uuidString)]
+        ).compactMap { row in
+            guard let id = row["id"]?.text.flatMap(UUID.init(uuidString:)),
+                  let run = row["run_id"]?.text.flatMap(UUID.init(uuidString:)),
+                  let tool = row["tool"]?.text,
+                  let args = row["arguments_json"]?.text,
+                  let result = row["result_json"]?.text,
+                  let created = row["created_at"]?.text.flatMap(ISO8601.date(from:)) else { return nil }
+            return AgentToolResultRecord(
+                id: id, runID: run, tool: tool,
+                argumentsJSON: args, resultJSON: result, createdAt: created
+            )
+        }
+    }
+}

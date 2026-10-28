@@ -73,6 +73,9 @@ public struct AgentTurn: Sendable {
     public let answer: String
     /// 本次实际执行的调用（含被防火墙拒绝前的轨迹）——UI 展示「AI 干了什么」。
     public let toolCalls: [ToolCall]
+    /// 工具**输出**（P1-4：留痕需要"拿到什么"，而不只是"调了什么"）。
+    /// 只在真正执行过工具有值；恢复/降级路径为空。
+    public let toolResults: [ToolResult]
     /// true = 由 LLM 编排产出且通过防火墙；false = 已回退确定性路径。
     public let usedAI: Bool
     public let fallbackReason: String?
@@ -173,7 +176,7 @@ public enum AgentLoop {
         do {
             calls = try await planner.planTools(question: question, availableTools: availableTools)
         } catch {
-            return AgentTurn(answer: "", toolCalls: [], usedAI: false,
+            return AgentTurn(answer: "", toolCalls: [], toolResults: [], usedAI: false,
                              fallbackReason: "规划失败：\(error)")
         }
 
@@ -190,7 +193,7 @@ public enum AgentLoop {
             executed.append(call)
         }
         guard !results.isEmpty else {
-            return AgentTurn(answer: "", toolCalls: [], usedAI: false,
+            return AgentTurn(answer: "", toolCalls: [], toolResults: [], usedAI: false,
                              fallbackReason: "模型未选择任何有效工具")
         }
 
@@ -199,7 +202,7 @@ public enum AgentLoop {
         do {
             composed = try await planner.composeAnswer(question: question, toolResults: results)
         } catch {
-            return AgentTurn(answer: "", toolCalls: executed, usedAI: false,
+            return AgentTurn(answer: "", toolCalls: executed, toolResults: results, usedAI: false,
                              fallbackReason: "作答失败：\(error)")
         }
 
@@ -208,10 +211,11 @@ public enum AgentLoop {
             toolOutputs: results.filter { !$0.isError }.map(\.output)
         )
         if NumericFirewall.introducesNewNumbers(composed, allowed: allowed) {
-            return AgentTurn(answer: "", toolCalls: executed, usedAI: false,
+            return AgentTurn(answer: "", toolCalls: executed, toolResults: results, usedAI: false,
                              fallbackReason: "回答包含工具结果之外的数字（已拦截）")
         }
-        return AgentTurn(answer: composed, toolCalls: executed, usedAI: true, fallbackReason: nil)
+        return AgentTurn(answer: composed, toolCalls: executed, toolResults: results,
+                         usedAI: true, fallbackReason: nil)
     }
 }
 
