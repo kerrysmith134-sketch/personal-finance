@@ -13,12 +13,7 @@ final class AgentToolGateTests: XCTestCase {
                           cash: Int64?) -> AgentSnapshot {
         let account = Account(name: "现金", type: .cash, currency: .cny, initialBalanceMinor: 100_000)
         return AgentSnapshot(
-            transactions: [], categories: [], accounts: [account],
-            goals: [], recurring: [], incomeModel: nil, forecast: nil, profile: nil,
-            sheet: nil, timeline: nil, bufferMinor: 0,
-            reference: now, timeZone: TimeZone(identifier: "Asia/Shanghai")!,
-            availableCashMinor: cash, dataCompleteness: completeness,
-            // 情景推演只从已验证视图算（C-45）；这里给一份干净视图
+            // 账本数据唯一来源：已验证视图（C-45）；不完整时工具必须拒绝给数字
             verifiedView: completeness == .complete
                 ? VerifiedLedgerView(
                     accounts: [account], transactions: [], events: [],
@@ -26,7 +21,11 @@ final class AgentToolGateTests: XCTestCase {
                     ledgerVersion: 1, ledgerGeneration: 0, analysisVersion: 0,
                     integrity: .clean
                 )
-                : nil
+                : nil,
+            goals: [], recurring: [], incomeModel: nil, forecast: nil, profile: nil,
+            sheet: nil, timeline: nil, bufferMinor: 0,
+            reference: now, timeZone: TimeZone(identifier: "Asia/Shanghai")!,
+            availableCashMinor: cash, dataCompleteness: completeness
         )
     }
 

@@ -282,6 +282,12 @@ final class AppModel: RecordOrchestrationHost {
         var isPending = false
         /// 证据链给出的限定说明（有主张未被支持时非 nil，必须展示——C-12）。
         var qualification: String?
+        /// 这一轮的 Agent 运行 ID（与 ai_runs.agent_run_id 对应，可追溯模型调用）。
+        var agentRunID: UUID?
+        /// 这一轮工具拿到的**明细**（折叠区里可展开看输出，不只是工具名）。
+        var agentToolDetails: [AgentToolDetail] = []
+        /// 这一轮实际用到的模型（来自 ai_runs，按运行 ID 关联）。
+        var agentModels: [String] = []
     }
     private(set) var askHistory: [AskExchange] = []
 
@@ -3981,15 +3987,14 @@ final class AppModel: RecordOrchestrationHost {
                     ($0.ledgerVersion == ledgerVersion && $0.ledgerGeneration == ledgerGeneration) ? $0 : nil
                 }
                 let snapshot = AgentSnapshot(
-                    transactions: transactions, categories: categories, accounts: accounts,
+                    verifiedView: verifiedLedgerView,
                     goals: goalProgress, recurring: recurring,
                     incomeModel: incomeModel, forecast: forecast, profile: profile,
                     sheet: sheet, timeline: cashTimeline, bufferMinor: bufferMinorValue(),
                     budgetStatuses: budgetStatuses, merchantNames: merchantNames,
                     reference: Date(), timeZone: timeZone,
                     availableCashMinor: agentTrustSnapshot?.cashTotalMinor,
-                    dataCompleteness: agentTrustSnapshot?.completeness ?? .unknown,
-                    verifiedView: verifiedLedgerView
+                    dataCompleteness: agentTrustSnapshot?.completeness ?? .unknown
                 )
                 // 用 AgentRuntime（带租期/断点/重试）而不是裸 AgentLoop：
                 // 规划+作答是两次推理模型调用，可能很慢——租期到了就快速降级，
@@ -4015,6 +4020,25 @@ final class AppModel: RecordOrchestrationHost {
                 // **运行留痕**（P1-4）：检查点已落盘，这里补"AI 查了什么、拿到什么"。
                 // 出问题时能复现"模型看到了什么"，而不是只剩一句最终文本。
                 await persistAgentRun(question: question, outcome: outcome, runID: agentRunID)
+                // 证据面板的数据源：工具明细来自本轮 turn，模型名来自 ai_runs（按运行 ID 关联）。
+                exchange.agentRunID = agentRunID
+                exchange.agentToolDetails = turn.toolResults.map { result in
+                    AgentToolDetail(
+                        tool: result.call.tool,
+                        argumentsJSON: (try? JSONSerialization.data(
+                            withJSONObject: result.call.arguments, options: [.sortedKeys]
+                        )).flatMap { String(data: $0, encoding: .utf8) } ?? "{}",
+                        resultJSON: result.output
+                    )
+                }
+                if let store {
+                    do {
+                        let runs = try await store.fetchAIRuns(agentRunID: agentRunID)
+                        exchange.agentModels = Array(Set(runs.map(\.model))).sorted()
+                    } catch {
+                        YuzhangLog.warning("读取模型调用失败：\(error)")
+                    }
+                }
                 if turn.usedAI {
                     exchange.explanation = turn.answer
                     exchange.explanationIsAI = true
@@ -4876,6 +4900,24 @@ struct RootView: View {
                         if !exchange.agentTools.isEmpty {
                             Text("只读工具：" + exchange.agentTools.map { Self.toolLabel($0) }.joined(separator: "、"))
                                 .font(YZTypography.meta).foregroundStyle(.secondary)
+                        }
+                        // **能看到"拿到了什么"**（不只是工具名）：这是回答可信度的依据，
+                        // 数据来自本轮运行留痕（agent_tool_results / ai_runs）。
+                        ForEach(exchange.agentToolDetails) { detail in
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(Self.toolLabel(detail.tool))
+                                    .font(YZTypography.meta).foregroundStyle(.secondary)
+                                if detail.hasArguments {
+                                    Text("参数 " + detail.argumentsJSON)
+                                        .font(.caption2).foregroundStyle(.tertiary)
+                                }
+                                Text("结果 " + detail.resultPreview())
+                                    .font(.caption2).foregroundStyle(.tertiary)
+                            }
+                        }
+                        if !exchange.agentModels.isEmpty {
+                            Text("模型：" + exchange.agentModels.joined(separator: "、"))
+                                .font(.caption2).foregroundStyle(.tertiary)
                         }
                         Text(exchange.explanationIsAI
                              ? "措辞由云端 AI 组织；数字全部来自工具输出，越界会被防火墙拦下。"

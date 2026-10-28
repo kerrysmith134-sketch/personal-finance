@@ -53,20 +53,18 @@ final class AgentKernelTests: XCTestCase {
         let sheet = BalanceSheetEngine.sheet(accounts: accounts, balances: [:],
                                              monthlyAverageExpenseMinor: 240_000, bufferMinor: nil)
         return AgentSnapshot(
-            transactions: txs, categories: [], accounts: accounts,
+            verifiedView: VerifiedLedgerView(
+                accounts: accounts, transactions: txs, events: [], categories: [],
+                beneficiaryTags: [], ledgerVersion: 1, ledgerGeneration: 0, analysisVersion: 0,
+                integrity: .clean
+            ),
             goals: [(goal, progress)], recurring: [],
             incomeModel: nil, forecast: nil, profile: nil,
             sheet: sheet, timeline: nil, bufferMinor: nil,
             reference: reference, timeZone: TimeZone(identifier: "Asia/Shanghai")!,
             // 测试构造的是"完整账本"场景；不显式声明会被发布门按 unknown 拒绝推演（正确行为）
             availableCashMinor: 0,
-            dataCompleteness: .complete,
-            verifiedView: VerifiedLedgerView(
-                accounts: accounts, transactions: txs, events: [],
-                categories: [], beneficiaryTags: [],
-                ledgerVersion: 1, ledgerGeneration: 0, analysisVersion: 0,
-                integrity: .clean
-            )
+            dataCompleteness: .complete
         )
     }
 

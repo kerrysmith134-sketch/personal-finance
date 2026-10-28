@@ -23,10 +23,15 @@ final class AgentRuntimeTests: XCTestCase {
         }
         let sheet = BalanceSheetEngine.sheet(accounts: [account], balances: [:],
                                              monthlyAverageExpenseMinor: 50_000, bufferMinor: nil)
-        let snapshot = AgentSnapshot(transactions: txs, categories: [], accounts: [account],
-                                     goals: [], recurring: [], incomeModel: nil, forecast: nil,
-                                     profile: nil, sheet: sheet, timeline: nil, bufferMinor: nil,
-                                     reference: reference, timeZone: TimeZone(identifier: "Asia/Shanghai")!)
+        let snapshot = AgentSnapshot(
+            verifiedView: VerifiedLedgerView(
+                accounts: [account], transactions: txs, events: [], categories: [],
+                beneficiaryTags: [], ledgerVersion: 1, ledgerGeneration: 0, analysisVersion: 0,
+                integrity: .clean
+            ),
+            goals: [], recurring: [], incomeModel: nil, forecast: nil,
+            profile: nil, sheet: sheet, timeline: nil, bufferMinor: nil,
+            reference: reference, timeZone: TimeZone(identifier: "Asia/Shanghai")!)
         return AgentTools.registry(for: snapshot)
     }
 

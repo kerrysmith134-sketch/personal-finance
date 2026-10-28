@@ -124,12 +124,26 @@ final class AppServices: @unchecked Sendable {
             )
         }
 
-        let input = SafeToSpendInputBuilder.build(
-            transactions: transactions, accounts: accounts, categories: categories,
-            recurring: recurring, incomeModel: incomeModel, goals: goals,
-            bufferMinor: buffer, reference: Date(), currency: .cny,
-            snapshot: snapshot
-        )
+        // **与 App 同一口径**（C-45/M）：优先用已验证账本视图——Siri 这条路径
+        // 也要"账户/交易/事件同源且完整"才发布数字；没有视图就退回带 completeness 的入口
+        //（快照会自己标 degraded，引擎只给"约"或拒绝）。
+        let view = try? await store.verifiedLedgerView()
+        let input: SafeToSpendInput
+        if let view {
+            input = SafeToSpendInputBuilder.build(
+                view: view,
+                recurring: recurring, incomeModel: incomeModel, goals: goals,
+                bufferMinor: buffer, reference: Date(), currency: .cny,
+                snapshot: snapshot
+            )
+        } else {
+            input = SafeToSpendInputBuilder.build(
+                transactions: transactions, accounts: accounts, categories: categories,
+                recurring: recurring, incomeModel: incomeModel, goals: goals,
+                bufferMinor: buffer, reference: Date(), currency: .cny,
+                snapshot: snapshot
+            )
+        }
         switch SafeToSpendEngine.compute(input) {
         // 金额直接走 MoneyText（自带 ¥）——**调用点不要再补 ¥**。
         // 此前这里写的是 "约 ¥\(yuanText(...))"，而 yuanText 已经返回带 ¥ 的串，

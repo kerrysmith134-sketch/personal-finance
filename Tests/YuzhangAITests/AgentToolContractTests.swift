@@ -71,7 +71,11 @@ final class AgentToolContractTests: XCTestCase {
               )
             : []
         return AgentSnapshot(
-            transactions: txs, categories: categories, accounts: [account],
+            verifiedView: VerifiedLedgerView(
+                accounts: [account], transactions: txs, events: [], categories: categories,
+                beneficiaryTags: [], ledgerVersion: 1, ledgerGeneration: 0, analysisVersion: 0,
+                integrity: .clean
+            ),
             goals: goals, recurring: [],
             incomeModel: nil,
             forecast: ExpenseForecast(p10Minor: 100_000, p50Minor: 120_000, p90Minor: 150_000,
@@ -86,13 +90,7 @@ final class AgentToolContractTests: XCTestCase {
             merchantNames: [:],
             reference: reference, timeZone: TimeZone(identifier: "Asia/Shanghai")!,
             availableCashMinor: 0,
-            dataCompleteness: .complete,
-            verifiedView: VerifiedLedgerView(
-                accounts: [account], transactions: txs, events: [],
-                categories: categories, beneficiaryTags: [],
-                ledgerVersion: 1, ledgerGeneration: 0, analysisVersion: 0,
-                integrity: .clean
-            )
+            dataCompleteness: .complete
         )
     }
 

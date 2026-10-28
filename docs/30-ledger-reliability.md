@@ -869,6 +869,35 @@ FinancialStateEngine.replayVerified(_ verified: VerifiedEvents, accounts:) // �
 **测试**：`AgentRunAttributionTests`（2：带归属/无上下文不瞎指）、`AIRunAgentLinkTests`（1：按运行查调用）、
 `AgentResumeAfterRestartTests`（1）、`testPublishEnginesUseVerifiedView`（1）。
 
+## 阶段 N：Agent 快照瘦身、证据面板、Siri 接视图（2026-10-28）
+
+### ① `AgentSnapshot` 不再持有裸账本数据
+
+修前 `AgentSnapshot` 同时有 `transactions/accounts/categories` 和 `verifiedView`——
+"工具作者随手用裸数据"就绕过了 C-45。现在裸字段删除，三个属性都**派生自视图**：
+
+```swift
+public var transactions: [Transaction] { verifiedView?.transactions ?? [] }
+public var categories:  [CategoryRecord] { verifiedView?.categories ?? [] }
+public var accounts:    [Account]       { verifiedView?.accounts ?? [] }
+```
+
+视图为 nil 时，需要账本数据的工具（financial_state / cashflow / spending / forecast / scenario）
+**显式回答 `available:false`**，而不是拿空数组算出 0。
+
+### ② Ask 证据面板：能看到"拿到了什么"
+
+- `AgentToolDetail`（Product）：工具名 + 参数 + 输出；`resultPreview()` 折行合并 + 截断；
+- 每轮 `AskExchange` 记录 `agentRunID` / `agentToolDetails` / `agentModels`（模型名来自 `ai_runs` 按运行 ID 关联）；
+- Ask 的"这次 AI 做了什么"折叠区现在逐条列出参数与输出预览、以及用到的模型。
+
+### ③ Siri 路径也接视图
+
+`QuickRecordIntent` 优先用 `store.verifiedLedgerView()` 走 `SafeToSpendInputBuilder.build(view:)`；
+没有视图时退回带 completeness 的入口（引擎自己给"约"或拒绝）。
+
+**测试**：`AgentToolDetailTests`（3：折行截断、短串不截、空参数判定）+ AI 侧工具夹具改为传视图。
+
 ## 下一步（阶段 B/C/D 的入口）
 
 按收敛方案与三份核实报告的交叉结论，优先级如下（**每条都要有失败注入或等价证明**）：

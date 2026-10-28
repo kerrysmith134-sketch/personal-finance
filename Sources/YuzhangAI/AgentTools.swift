@@ -9,9 +9,16 @@ import YuzhangFinance
 
 /// Agent 工作上下文：App 一次性注入的确定性快照（都是引擎产物，不由模型提供）。
 public struct AgentSnapshot: Sendable {
-    public var transactions: [Transaction]
-    public var categories: [CategoryRecord]
-    public var accounts: [Account]
+    /// **账本数据唯一来源**：已验证账本视图（账户/交易/分类/事件同源 + 完整性干净）。
+    ///
+    /// 修前这里还存着裸 `transactions/accounts/categories`，与视图并存 ——
+    /// "工具作者随手用裸数据"就绕过了 C-45 的类型约束。现在裸字段被删掉，
+    /// 三个数据属性都从视图派生；视图为 nil 时工具必须回答"数据不完整"，而不是给 0。
+    public var verifiedView: VerifiedLedgerView?
+    public var transactions: [Transaction] { verifiedView?.transactions ?? [] }
+    public var categories: [CategoryRecord] { verifiedView?.categories ?? [] }
+    public var accounts: [Account] { verifiedView?.accounts ?? [] }
+
     public var goals: [(goal: GoalDefinition, progress: GoalProgress)]
     public var recurring: [RecurringSeries]
     public var incomeModel: IncomeModel?
@@ -30,12 +37,8 @@ public struct AgentSnapshot: Sendable {
     public var availableCashMinor: Int64? = nil
     /// 账本完整性：`unknown`/`degraded` 时不该发布确定性推演（B-40/B-43）。
     public var dataCompleteness: FinancialSnapshot.Completeness = .unknown
-    /// **已验证账本视图**：情景推演必须从它算（C-45 类型约束）。
-    /// nil = 账本不完整 → 工具拒绝给数字，而不是用裸 transactions 硬算。
-    public var verifiedView: VerifiedLedgerView?
-
     public init(
-        transactions: [Transaction], categories: [CategoryRecord], accounts: [Account],
+        verifiedView: VerifiedLedgerView?,
         goals: [(goal: GoalDefinition, progress: GoalProgress)], recurring: [RecurringSeries],
         incomeModel: IncomeModel?, forecast: ExpenseForecast?, profile: PersonalProfile?,
         sheet: BalanceSheet?, timeline: CashFlowTimeline?, bufferMinor: Int64?,
@@ -43,12 +46,9 @@ public struct AgentSnapshot: Sendable {
         merchantNames: [MerchantID: String] = [:],
         reference: Date, timeZone: TimeZone,
         availableCashMinor: Int64? = nil,
-        dataCompleteness: FinancialSnapshot.Completeness = .unknown,
-        verifiedView: VerifiedLedgerView? = nil
+        dataCompleteness: FinancialSnapshot.Completeness = .unknown
     ) {
-        self.transactions = transactions
-        self.categories = categories
-        self.accounts = accounts
+        self.verifiedView = verifiedView
         self.goals = goals
         self.recurring = recurring
         self.incomeModel = incomeModel
@@ -95,6 +95,9 @@ public enum AgentTools {
                 description: "当前财务状态：净值、流动性覆盖天数、负债、本月储蓄率、健康度",
                 arguments: []
             ) { _ in
+                guard snapshot.verifiedView != nil else {
+                    return "{\"available\":false,\"reason\":\"账本数据不完整，暂不给财务状态\"}"
+                }
                 let savings = SavingsEngine.summary(
                     transactions: snapshot.transactions,
                     period: Self.monthInterval(reference: snapshot.reference, calendar: calendar),
@@ -117,6 +120,9 @@ public enum AgentTools {
                 description: "本月收入/支出/结余（周期扣费与预测请用别的工具）",
                 arguments: []
             ) { _ in
+                guard snapshot.verifiedView != nil else {
+                    return "{\"available\":false,\"reason\":\"账本数据不完整，暂不给现金流\"}"
+                }
                 let flow = CashflowEngine.cashflow(
                     transactions: snapshot.transactions,
                     period: Self.monthInterval(reference: snapshot.reference, calendar: calendar),
@@ -133,6 +139,9 @@ public enum AgentTools {
                 description: "支出结构：分类金额与环比、消费去向 Top 商户",
                 arguments: []
             ) { _ in
+                guard snapshot.verifiedView != nil else {
+                    return "{\"available\":false,\"reason\":\"账本数据不完整，暂不给支出结构\"}"
+                }
                 let interval = Self.monthInterval(reference: snapshot.reference, calendar: calendar)
                 let previous = DateInterval(
                     start: interval.start.addingTimeInterval(-interval.duration), end: interval.start
@@ -175,6 +184,9 @@ public enum AgentTools {
                 description: "本月剩余支出预测 P10/P50/P90 与预计结余",
                 arguments: []
             ) { _ in
+                guard snapshot.verifiedView != nil else {
+                    return "{\"available\":false,\"reason\":\"账本数据不完整，暂不预测\"}"
+                }
                 guard let forecast = snapshot.forecast else {
                     return "{\"available\":false,\"reason\":\"记账不足一周，无法预测\"}"
                 }
