@@ -613,6 +613,49 @@ extension SourceHygieneTests {
     ///
     /// 为什么用静态检查而不是运行时断言：这个错误的症状很绕——
     /// 把新迁移插到旧迁移之前，运行时**不会**报错，而是把 `user_version`
+    /// **清空全部数据必须覆盖每一张用户数据表**（隐私承诺不能有漏项）。
+    ///
+    /// 这条门禁是因为一个真实漏项才写的：新增 `agent_runs/agent_tool_results`、
+    /// `import_batches`、`learning_outbox`、`beneficiary_tags` 之后，
+    /// `wipeAllData` 的清单没跟上——"已清空全部本地数据"就会留一份工具输出里的金额。
+    func testWipeCoversEveryUserDataTable() throws {
+        let migrations = try String(
+            contentsOf: repositoryRoot.appendingPathComponent("Sources/YuzhangData/Migrations.swift"),
+            encoding: .utf8
+        )
+        // schema 里的表（含迁移期的 *_new 临时表——它们只在迁移瞬间存在，不算用户数据）
+        var schemaTables = Set<String>()
+        let pattern = try NSRegularExpression(pattern: #"CREATE TABLE (?:IF NOT EXISTS )?([a-z_]+)"#)
+        for match in pattern.matches(in: migrations, range: NSRange(migrations.startIndex..., in: migrations)) {
+            if let range = Range(match.range(at: 1), in: migrations) {
+                let name = String(migrations[range])
+                if !name.hasSuffix("_new") { schemaTables.insert(name) }
+            }
+        }
+        let ports = try String(
+            contentsOf: repositoryRoot.appendingPathComponent("Sources/YuzhangData/LedgerStore+Ports.swift"),
+            encoding: .utf8
+        )
+        guard let wipeBlock = ports.range(of: "public func wipeAllData") else {
+            return XCTFail("找不到 wipeAllData")
+        }
+        let wiped = Set(
+            try NSRegularExpression(pattern: #""([a-z_]+)""#)
+                .matches(in: ports, range: NSRange(wipeBlock.lowerBound..., in: ports))
+                .compactMap { match -> String? in
+                    guard let range = Range(match.range(at: 1), in: ports) else { return nil }
+                    return String(ports[range])
+                }
+                .filter { $0.contains("_") || $0.count > 3 }   // 过滤掉非表名字面量
+        )
+        // 允许保留的：账本元数据（版本/世代）、sqlite 内部表
+        let allowedToKeep: Set<String> = ["ledger_metadata"]
+        let missing = schemaTables.subtracting(wiped).subtracting(allowedToKeep)
+        XCTAssertTrue(missing.isEmpty,
+                      "清空数据会漏掉这些表：\(missing.sorted())。"
+                      + "新增用户数据表时必须同步 wipeAllData（隐私承诺不能有漏项）。")
+    }
+
     /// 情景推演与现金流轨迹是**发布数字**的引擎：必须从 `VerifiedLedgerView` 算（C-45 类型约束）。
     /// 裸 `transactions/accounts` 入口留给纯计算与测试——生产路径用了就会让残缺数据变成预测。
     func testPublishEnginesUseVerifiedView() throws {

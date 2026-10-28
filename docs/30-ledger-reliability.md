@@ -947,6 +947,22 @@ public var accounts:    [Account]       { verifiedView?.accounts ?? [] }
 **测试**：`WidgetSnapshotTrendTests`（6：同日覆盖、7 天窗口升序、降级无趋势、
 换数组保字段、旧快照可解码、JSON 往返）、`AgentRunVersioningTests`（1：版本戳 + 最近 ID）。
 
+## 阶段 Q：清空数据补齐新表 + 防遗漏门禁（2026-10-28）
+
+发现一个真实隐私缺口：`wipeAllData` 的表清单没跟上新增表——
+Agent 留痕（**工具输出里是金额**）、导入批次（来源/计数）、学习观察、
+收款人标签（人名）、分类拆分、校准记录全都没被清掉。
+"已清空全部本地数据"于是留了半句假话。
+
+修法：
+- `wipeAllData` 清单补全 8 张表（按外键叶→根顺序：先 `agent_tool_results` 再 `agent_runs`）；
+- **防遗漏门禁** `SourceHygieneTests.testWipeCoversEveryUserDataTable`：
+  从 `Migrations.swift` 解析出 schema 里的全部表，与 `wipeAllData` 清单比对，
+  缺一张就失败（只允许保留 `ledger_metadata` 与迁移期 `*_new` 临时表）。
+
+**测试**：`WipeCoverageTests`（1 条：写入 Agent 留痕/导入批次/学习事件/收款人标签 → 清空 →
+逐表断言为 0，且 `ledger_metadata` 保留）。
+
 ## 下一步（阶段 B/C/D 的入口）
 
 按收敛方案与三份核实报告的交叉结论，优先级如下（**每条都要有失败注入或等价证明**）：

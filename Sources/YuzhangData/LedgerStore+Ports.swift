@@ -2644,14 +2644,22 @@ extension LedgerStore: DataWipingPort {
     }
 
     public func wipeAllData() async throws -> WipeReport {
+        // **每一张用户数据表都必须在这里**——包括 Agent 留痕（工具输出里有金额）、
+        // 导入批次（有账户名）、学习记录（有行为画像）、收款人标签（有人名）。
+        // `SourceHygieneTests.testWipeCoversEveryUserDataTable` 会对比 schema 自动检查漏项。
         let tables = [
             "economic_effects", "economic_events",          // 事件与效应（余额重放的来源）
+            "transaction_category_splits",                  // 先删子表再删交易
             "transaction_relations", "transaction_operations", "transactions",
             "recurring_occurrences", "recurring_plans",
             "category_budgets", "interventions", "priority_decisions", "financial_episodes",
-            "learning_log", "memory_items", "personal_model_snapshots",
+            "learning_outbox", "learning_events", "learning_applications",
+            "learned_category_keywords", "learning_log",
+            "memory_items", "personal_model_snapshots",
             "action_executions", "actions", "goals",
-            "ai_runs", "audit_events", "app_settings",
+            "agent_tool_results", "agent_runs",             // 先删子表（外键）
+            "ai_runs", "import_batches", "calibration_operations",
+            "audit_events", "app_settings", "beneficiary_tags",
             "merchants", "categories", "accounts",
         ]
         var report: WipeReport
