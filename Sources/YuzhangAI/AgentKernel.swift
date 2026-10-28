@@ -50,7 +50,7 @@ public struct ToolCall: Codable, Sendable, Hashable {
     }
 }
 
-public struct ToolResult: Sendable {
+public struct ToolResult: Sendable, Codable, Hashable {
     public let call: ToolCall
     /// 工具输出（JSON 字符串）。这是答案里唯一允许出现的数字来源。
     public let output: String

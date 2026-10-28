@@ -698,6 +698,10 @@ final class AppModel: RecordOrchestrationHost {
 
     /// 最近一次读取的完整性摘要（诊断用）。
     private(set) var integritySummary: LedgerIntegritySummary = .clean
+    /// 最近一次一致读得到的**已验证账本视图**（账户/交易/事件/版本同源 + 完整性干净）。
+    /// nil = 账本有坏行，发布路径应拒绝给数字。
+    private(set) var verifiedLedgerView: VerifiedLedgerView?
+
     /// 最近一次读取的**已验证事件集**（C-45 严格版）：只有完整性干净时才存在。
     /// 同步重放路径（账户余额/分布/资产负债表回退）只接受它——拿不到就说明账本不完整。
     private(set) var verifiedEvents: VerifiedEvents?
@@ -1663,10 +1667,25 @@ final class AppModel: RecordOrchestrationHost {
         let version: Int64
         let generation: Int64
         let analysis: Int64
+        // **一致读 + 完整性**（A-24 / C-45）：账户/交易/**事件**/版本必须来自同一个读事务。
+        // 修前事件是在快照之后另读一次——两次之间若有写入，"交易与事件"就来自不同版本。
+        var views: VerifiedLedgerView?
+        var fallbackEvents: [EconomicEvent] = []
+        var fallbackIntegrity = LedgerIntegritySummary.clean
         do {
-            // **一次一致读**（A-24）：分五次读时若期间有写入，
-            // 会出现"内容旧、版本新"或"内容新、版本旧"，缓存/Widget 就会用错版本判定数据。
             let snapshot = try await store.readLedgerSnapshot()
+            let integrity = await store.integrityReport().summary
+            fallbackIntegrity = integrity
+            views = VerifiedLedgerView(
+                accounts: snapshot.accounts, transactions: snapshot.transactions,
+                events: snapshot.events, categories: snapshot.categories,
+                beneficiaryTags: snapshot.beneficiaryTags,
+                ledgerVersion: snapshot.ledgerVersion,
+                ledgerGeneration: snapshot.ledgerGeneration,
+                analysisVersion: snapshot.analysisVersion,
+                integrity: integrity
+            )
+            fallbackEvents = snapshot.events
             loadedAccounts = snapshot.accounts
             loadedTransactions = snapshot.transactions
             loadedCategories = snapshot.categories
@@ -1694,16 +1713,16 @@ final class AppModel: RecordOrchestrationHost {
         // 构建财务快照（余额唯一来源 + 完整性传播）。
         // 失败时**不保留旧快照**：旧版本的余额用在新版本的数据上比"没有数字"更危险
         // （Safe-to-Spend 会因 completeness=.unknown 拒绝给数，而不是给出一个错的数）。
+        // 视图干净 → 发布路径全部用它（事件/交易同版本，且无需再做完整性判断）；
+        // 视图为 nil（有坏行被隔离）→ 仍构建 degraded 快照，让发布门把数字压成"暂定/不给"。
+        integritySummary = fallbackIntegrity
+        verifiedLedgerView = views
+        verifiedEvents = views?.verifiedEvents
+            ?? VerifiedEvents(events: fallbackEvents, ledgerVersion: version, integrity: fallbackIntegrity)
         do {
-            let events = try await store.fetchEvents()
-            let integrity = await store.integrityReport().summary
-            integritySummary = integrity
-            verifiedEvents = VerifiedEvents(
-                events: events, ledgerVersion: version, integrity: integrity
-            )
             financialSnapshot = try FinancialSnapshotBuilder.build(
-                accounts: loadedAccounts, events: events,
-                ledgerVersion: version, ledgerGeneration: generation, integrity: integrity
+                accounts: loadedAccounts, events: fallbackEvents,
+                ledgerVersion: version, ledgerGeneration: generation, integrity: fallbackIntegrity
             )
         } catch {
             financialSnapshot = nil

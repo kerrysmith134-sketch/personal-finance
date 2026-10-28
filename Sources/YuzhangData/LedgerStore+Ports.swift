@@ -502,6 +502,7 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory, Benefic
             let transactions = try await fetchTransactions()
             let categories = try await fetchCategories()
             let tags = try await fetchBeneficiaryTags()
+            let events = try fetchEventsLocked()   // 同步：同读事务内
             let version = try await currentLedgerVersion()
             let generation = try db.scalarInt(
                 "SELECT ledger_generation AS v FROM ledger_metadata WHERE id = 1"
@@ -512,7 +513,7 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory, Benefic
             try db.execute("COMMIT")
             return LedgerReadSnapshot(
                 accounts: accounts, transactions: transactions,
-                categories: categories, beneficiaryTags: tags,
+                categories: categories, beneficiaryTags: tags, events: events,
                 ledgerVersion: version, ledgerGeneration: generation,
                 analysisVersion: analysisVersion
             )
@@ -1456,12 +1457,34 @@ extension LedgerStore {
 // MARK: - 备份恢复（换手机 / 重装不丢数据）
 
 /// 恢复结果。诚实计数：新增 / 已存在 / 跳过，不谎报"全部恢复"。
+extension LedgerStore {
+    /// 一致读 + 完整性检查 → 已验证账本视图；账本不干净时返回 nil。
+    ///
+    /// 发布数字的入口应该拿这个（账户/交易/事件天然同版本），而不是各自分别读。
+    public func verifiedLedgerView() async throws -> VerifiedLedgerView? {
+        let snapshot = try await readLedgerSnapshot()
+        let integrity = await integrityReport().summary
+        return VerifiedLedgerView(
+            accounts: snapshot.accounts, transactions: snapshot.transactions,
+            events: snapshot.events, categories: snapshot.categories,
+            beneficiaryTags: snapshot.beneficiaryTags,
+            ledgerVersion: snapshot.ledgerVersion,
+            ledgerGeneration: snapshot.ledgerGeneration,
+            analysisVersion: snapshot.analysisVersion,
+            integrity: integrity
+        )
+    }
+}
+
 /// 一次一致读的结果（内容与版本必然对应同一次提交）。
 public struct LedgerReadSnapshot: Sendable {
     public let accounts: [Account]
     public let transactions: [Transaction]
     public let categories: [CategoryRecord]
     public let beneficiaryTags: [BeneficiaryTag]
+    /// 事件表（**与上面几项来自同一个读事务**）。此前 refresh 在快照之后另读一次，
+    /// 两次读取之间若有写入，"交易与事件"就会来自不同版本。
+    public let events: [EconomicEvent]
     public let ledgerVersion: Int64
     /// 账本世代（擦除时 +1）。快照/证据用它与版本共同判断"是否还是同一段账本"。
     public let ledgerGeneration: Int64
@@ -1471,6 +1494,7 @@ public struct LedgerReadSnapshot: Sendable {
     public init(
         accounts: [Account], transactions: [Transaction],
         categories: [CategoryRecord], beneficiaryTags: [BeneficiaryTag],
+        events: [EconomicEvent] = [],
         ledgerVersion: Int64, ledgerGeneration: Int64 = 0,
         analysisVersion: Int64 = 0
     ) {
@@ -1478,6 +1502,7 @@ public struct LedgerReadSnapshot: Sendable {
         self.transactions = transactions
         self.categories = categories
         self.beneficiaryTags = beneficiaryTags
+        self.events = events
         self.ledgerVersion = ledgerVersion
         self.ledgerGeneration = ledgerGeneration
         self.analysisVersion = analysisVersion

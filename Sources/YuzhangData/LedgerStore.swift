@@ -355,6 +355,12 @@ public actor LedgerStore {
     }
 
     public func fetchEvents() async throws -> [EconomicEvent] {
+        try fetchEventsLocked()
+    }
+
+    /// 事件读取的**同步核心**：一致读事务内必须用它（不能在读事务里 `await` 另一个 actor 方法，
+    /// 那会给重入留窗口——交易与事件就可能来自不同版本）。
+    func fetchEventsLocked() throws -> [EconomicEvent] {
         // 批量读取（TDD 战役三：原 N+1 模式——每事件一次效应查询，10 万笔会变成 20 万次）。
         // 两条查询 + 内存分组：重放路径从 O(n) 次查询降为 2 次。
         let eventRows = try db.rows("SELECT * FROM economic_events ORDER BY occurred_at, created_at")

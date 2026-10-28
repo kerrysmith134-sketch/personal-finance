@@ -43,18 +43,18 @@ public enum SpendingPace {
     ) -> Double {
         let days = max(1, lookbackDays)
         let start = reference.addingTimeInterval(-Double(days) * 86_400)
-        var daily: [Double] = []
-        for offset in 0..<days {
-            let interval = DateInterval(start: start.addingTimeInterval(Double(offset) * 86_400), duration: 86_400)
-            var total: Double = 0
-            for t in transactions {
-                guard t.countsTowardTotals, t.amount.currency == currency,
-                      t.type == .expense || t.type == .refund,
-                      containsHalfOpen(t.occurredAt, interval) else { continue }
-                total += t.type == .refund ? -Double(t.amount.minorUnits) : Double(t.amount.minorUnits)
-            }
-            daily.append(max(0, total))
+        // **单遍分桶**：早先是 30×n 次扫描（每个"日窗口"都遍历全部交易）。
+        // 10 万笔时那是 300 万次比较；分桶后是一次遍历 + 30 项统计。
+        var buckets = [Double](repeating: 0, count: days)
+        for t in transactions {
+            guard t.countsTowardTotals, t.amount.currency == currency,
+                  t.type == .expense || t.type == .refund else { continue }
+            let offset = Int(t.occurredAt.timeIntervalSince(start) / 86_400)
+            guard offset >= 0, offset < days else { continue }
+            buckets[offset] += t.type == .refund
+                ? -Double(t.amount.minorUnits) : Double(t.amount.minorUnits)
         }
+        let daily = buckets.map { max(0, $0) }
         let count = Double(daily.count)
         guard count > 0 else { return 0 }
         let mean = daily.reduce(0, +) / count

@@ -809,6 +809,35 @@ FinancialStateEngine.replayVerified(_ verified: VerifiedEvents, accounts:) // �
 
 这样"有人图省事绕过 `replayVerified`"会在 CI/门禁里立刻暴露，而不是等下一次审计。
 
+## 阶段 L：已验证账本视图、检查点续跑工具结果、节奏性能（2026-10-28）
+
+### ① `VerifiedLedgerView`：账户/交易/**事件**同源
+
+修前 `refresh()` 先用一致读拿账户/交易/版本，再**另读一次**事件表——两次之间若有写入，
+重放用的事件就不属于那批交易。现在：
+
+- `LedgerReadSnapshot` 增加 `events`（在同一个 `BEGIN DEFERRED` 内用同步 `fetchEventsLocked()` 读取，
+  不在读事务里 `await` 另一个 actor 方法，避免重入窗口）；
+- 新增 `VerifiedLedgerView`（Domain）：账户 + 交易 + 事件 + 分类 + 标签 + 三个版本 + 完整性，
+  `init?` 只在完整性干净时成功；
+- `LedgerStore.verifiedLedgerView()` 一次性提供；App refresh 优先用它，
+  `VerifiedEvents` 直接由视图派生（不再二次读取）。
+
+### ② 检查点携带工具结果
+
+`AgentCheckpoint` 增加 `toolResults`（`ToolResult` 改为 Codable + Hashable，旧检查点解码为 `[]`）。
+运行时在每个断点写入已拿到的真实输出；**续跑时优先复用它**——
+工具可能非纯（读库/依赖当前时间），重跑得到的未必是上次那一份。运行结束的 turn 也带上真实输出。
+
+### ③ 节奏计算的性能
+
+`SpendingPace.dailyExpenseVolatility` 从"30 个日窗口 × n 笔"改为**单遍分桶**（O(n)），
+并新增 `SpendingPacePerformanceTests`：2 万笔 × 5 轮 × 3 个函数 < 500ms（量级守卫，
+若退化成嵌套扫描会先失败）。
+
+**测试**：`VerifiedReplayTests`（+3）、`AgentCheckpointResultsTests`（3：
+往返/旧检查点兼容/运行时写入真实输出）、`SpendingPacePerformanceTests`（1）。
+
 ## 下一步（阶段 B/C/D 的入口）
 
 按收敛方案与三份核实报告的交叉结论，优先级如下（**每条都要有失败注入或等价证明**）：

@@ -11,15 +11,31 @@ public struct AgentCheckpoint: Codable, Sendable, Hashable {
     public let question: String
     public let phase: Phase
     public let executedCalls: [ToolCall]
+    /// 已执行的工具**结果**（P1-4）：进程被杀后恢复，不只是"调了什么"，
+    /// 连"拿到什么"也能续上——否则恢复后的 answer 无法解释数字来源。
+    public let toolResults: [ToolResult]
 
     public enum Phase: String, Codable, Sendable {
         case planning, toolExecution, composing, done
     }
 
-    public init(question: String, phase: Phase, executedCalls: [ToolCall]) {
+    public init(
+        question: String, phase: Phase, executedCalls: [ToolCall],
+        toolResults: [ToolResult] = []
+    ) {
         self.question = question
         self.phase = phase
         self.executedCalls = executedCalls
+        self.toolResults = toolResults
+    }
+
+    /// **向前兼容**：旧检查点没有 `toolResults` 字段 → 解码为空（不是解码失败）。
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        question = try container.decode(String.self, forKey: .question)
+        phase = try container.decode(Phase.self, forKey: .phase)
+        executedCalls = try container.decode([ToolCall].self, forKey: .executedCalls)
+        toolResults = try container.decodeIfPresent([ToolResult].self, forKey: .toolResults) ?? []
     }
 }
 
@@ -252,11 +268,14 @@ public enum AgentRuntime {
         // 0) 断点恢复：同问题的既有进度（未过期）可以续跑
         var resumed = false
         var executedCalls: [ToolCall] = []
+        var resumedToolResults: [ToolResult] = []
         if let store = checkpointStore,
            let checkpoint = await store.load(forKey: checkpointKey),
            checkpoint.question == question,
            checkpoint.phase != .done {
             executedCalls = checkpoint.executedCalls
+            // 检查点里若有上次的真实输出，续跑时直接复用（P1-4）
+            resumedToolResults = checkpoint.toolResults
             resumed = !executedCalls.isEmpty
         }
 
@@ -303,12 +322,17 @@ public enum AgentRuntime {
         )
 
         // 2) 工具执行：确定性、可重入——已执行过的调用跳过（断点续跑语义）
-        var results: [ToolResult] = []
+        // 续跑时先把检查点里的结果放进来：它们是**上次真实拿到的输出**。
+        var results: [ToolResult] = resumedToolResults
         for call in plannedCalls.prefix(AgentLoop.maxToolCalls) {
             if let outcome = checkCancellation("已取消") { return outcome }
             if executedCalls.contains(call) {
-                // 断点续跑：上一轮已执行过的调用直接复用确定性输出（同输入同输出）
-                if let tool = availableTools.first(where: { $0.name == call.tool }) {
+                // 断点续跑：**优先复用检查点里的真实输出**（P1-4）——
+                // 工具可能是非纯的（读库/依赖当前时间），重跑得到的未必是上次那一份；
+                // 检查点里有就用它，没有才退回确定性重跑。
+                if let saved = resumedToolResults.first(where: { $0.call == call }) {
+                    results.append(saved)
+                } else if let tool = availableTools.first(where: { $0.name == call.tool }) {
                     results.append(ToolResult(call: call, output: tool.handler(call.arguments), isError: false))
                 }
                 continue
@@ -320,7 +344,10 @@ public enum AgentRuntime {
             results.append(ToolResult(call: call, output: tool.handler(call.arguments), isError: false))
             executedCalls.append(call)
             await checkpointStore?.save(
-                AgentCheckpoint(question: question, phase: .toolExecution, executedCalls: executedCalls),
+                AgentCheckpoint(
+                    question: question, phase: .toolExecution,
+                    executedCalls: executedCalls, toolResults: results
+                ),
                 forKey: checkpointKey
             )
             if deadlineExceeded() {
@@ -367,13 +394,14 @@ public enum AgentRuntime {
         }
 
         await checkpointStore?.save(
-            AgentCheckpoint(question: question, phase: .done, executedCalls: executedCalls),
+            AgentCheckpoint(
+                question: question, phase: .done,
+                executedCalls: executedCalls, toolResults: results
+            ),
             forKey: checkpointKey
         )
         return AgentRunOutcome(
-            // 运行时的恢复路径只重放"调用轨迹"，不重放输出（输出不在检查点里）：
-            // 这里 toolResults 为空是**诚实**的——留痕会显示"调了什么、没拿到输出"。
-            turn: AgentTurn(answer: composed, toolCalls: executedCalls, toolResults: [],
+            turn: AgentTurn(answer: composed, toolCalls: executedCalls, toolResults: results,
                             usedAI: true, fallbackReason: nil),
             trace: AgentRuntimeTrace(resumed: resumed, planningRetries: retries,
                                      elapsedSeconds: clock.now().timeIntervalSince(startedAt),
