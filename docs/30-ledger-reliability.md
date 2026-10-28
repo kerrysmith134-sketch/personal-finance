@@ -1046,6 +1046,26 @@ Ask 空态除"上次回答的证据"外，还能展开「更早的运行（N 次
   → 清空账本后证据必须消失（缓存失效），不能继续展示旧数据。
 
 
+## 阶段 V：小组件视觉层可测化、事件重复读取消除（2026-10-28）
+
+### ① 小组件视觉层抽到 Product 并做**渲染级**验证
+
+- `WidgetSummaryView`（Product）：普通 SwiftUI 视图，小组件扩展只是包一层
+  `containerBackground`；抽出的理由——扩展 UI 在单测里跑不起来（需 WidgetKit 上下文），
+  而"数据不完整时是否还在显示金额"恰恰最不能出错；
+- `WidgetViewRenderTests`（App 宿主）：`ImageRenderer` 真渲染成图，断言
+  有数据 / 降级（"—"+说明）/ 无快照（引导文案）三种状态都能画出内容（非纯色）。
+
+### ② 事件表不再读两次
+
+阶段 L 之后一致读已带回事件，但 App 仍在账本页再全量读一次。现在 refresh 直接
+`cachedEvents = fallbackEvents`（CoW 共享内存，不重复拷贝），`loadEventsIfNeeded()` 正常路径为 no-op。
+
+修这条时踩到自己的坑：一开始把守卫改成"缓存为空才补读"，导致
+`RefreshFailureTests`（B-39：读取失败必须被标记）失败——**失败要能被标记，就必须真的去读**。
+已回退守卫语义；并用 `RefreshEventsConsistencyTests` 覆盖"刷新后事件已就绪 + 兜底补读仍可用"。
+
+
 ## 收尾状态与剩余可选方向
 
 **审计结论已收敛**：[recheck-final.md](reviews/recheck-final.md) 102 条 → 已修 101 / 误报 1 / 遗留 0。

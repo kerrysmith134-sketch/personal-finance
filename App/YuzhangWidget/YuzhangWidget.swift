@@ -50,78 +50,9 @@ struct YuzhangSummaryProvider: TimelineProvider {
 struct YuzhangSummaryWidgetView: View {
     let entry: YuzhangSummaryEntry
 
-    /// 数字旁的完整性标注（nil = 无需说明）。
-    private var completenessNote: String? {
-        guard let snapshot = entry.snapshot else { return nil }
-        return snapshot.completenessNote
-    }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("这个月还能放心花")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-
-            if let snapshot = entry.snapshot {
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text(snapshot.safeToSpendText)
-                        .font(.title3.weight(.semibold))
-                        .monospacedDigit()
-                    if let note = completenessNote {
-                        Text(note).font(.caption2).foregroundStyle(.secondary)
-                    }
-                }
-                Text("已花 " + snapshot.monthSpentText + " · 进度 " + "\(snapshot.monthProgressPercent)%")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                if let trend = snapshot.safeToSpendTrend, trend.count > 1 {
-                    TrendBars(points: trend)
-                        .frame(height: 18)
-                        // 趋势条本身是纯视觉元素：给 VoiceOver 一句话，而不是让它去读 7 个数字。
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel(WidgetSnapshot.trendSummary(trend) ?? "最近 7 天趋势")
-                }
-                if let alert = snapshot.budgetAlert {
-                    Text(alert).font(.caption2).foregroundStyle(.orange)
-                }
-                if let note = entry.note {
-                    Text(note).font(.caption2).foregroundStyle(.tertiary)
-                }
-            } else {
-                Text(entry.note ?? "打开 App 同步数据")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .padding(12)
-        .containerBackground(.fill.tertiary, for: .widget)
-    }
-}
-
-/// 7 天趋势：只画"有没有变多/变少"，不显示坐标轴（小组件空间有限）。
-/// 高度按当天文本里解析出的数字归一化；解析不出数字的点跳过。
-private struct TrendBars: View {
-    let points: [WidgetSnapshot.TrendPoint]
-
-    private func value(_ text: String) -> Double? {
-        let digits = text.filter { $0.isNumber || $0 == "." || $0 == "-" }
-        return Double(digits)
-    }
-
-    var body: some View {
-        let values = points.compactMap { value($0.text) }
-        let maxValue = values.max() ?? 1
-        let minValue = values.min() ?? 0
-        let span = max(maxValue - minValue, 1)
-        HStack(alignment: .bottom, spacing: 3) {
-            ForEach(Array(points.enumerated()), id: \.offset) { _, point in
-                let height = ((value(point.text) ?? minValue) - minValue) / span
-                RoundedRectangle(cornerRadius: 1.5)
-                    .fill(point.approximate ? Color.secondary.opacity(0.35) : Color.accentColor.opacity(0.75))
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 4 + 14 * height)
-            }
-        }
+        WidgetSummaryView(snapshot: entry.snapshot, note: entry.note)
+            .containerBackground(.fill.tertiary, for: .widget)
     }
 }
 

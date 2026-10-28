@@ -1805,6 +1805,11 @@ final class AppModel: RecordOrchestrationHost {
         verifiedLedgerView = views
         verifiedEvents = views?.verifiedEvents
             ?? VerifiedEvents(events: fallbackEvents, ledgerVersion: version, integrity: fallbackIntegrity)
+        // **事件表已经随一致读拿到了**（阶段 L），不必等账本页再全量读一次：
+        // 少一次 O(n) 查询，也避免"交易与事件来自两次读取"的隐患（同一份数组 CoW 共享内存）。
+        cachedEvents = fallbackEvents
+        eventsLoaded = !fallbackEvents.isEmpty
+        eventsLoadFailed = false
         do {
             financialSnapshot = try FinancialSnapshotBuilder.build(
                 accounts: loadedAccounts, events: fallbackEvents,
@@ -2607,7 +2612,8 @@ final class AppModel: RecordOrchestrationHost {
 
     private(set) var cachedEvents: [EconomicEvent] = []
     /// 事件表是否已加载（空表也要记，避免反复重查）。
-    private var eventsLoaded = false
+    /// 事件表是否已随刷新（一致读）进入内存；`private(set)` 便于 @testable 测试观察。
+    private(set) var eventsLoaded = false
 
     // MARK: - 智能快照（引擎 → 产品的可见层）
 
@@ -3048,6 +3054,8 @@ final class AppModel: RecordOrchestrationHost {
     /// 账本 Tab 专用的重活：事件表延迟加载（不阻塞首页首帧）。
     @MainActor
     func loadEventsIfNeeded() async {
+        // 刷新已把事件带回来了（见 refresh），正常路径不会进这里；
+        // 进入条件仍按 `eventsLoaded` 判断（而不是"缓存为空"）——否则读取失败无法被标记（B-39）。
         guard let store, !eventsLoaded else { return }
         do {
             cachedEvents = try await store.fetchEvents()
@@ -3068,6 +3076,8 @@ final class AppModel: RecordOrchestrationHost {
     private(set) var integrityIssueSummary: String?
 
     /// **仅供 @testable 测试**：强制下次 `loadEventsIfNeeded()` 重新读（模拟"重新进账本页"）。
+    /// **不清缓存**：失败路径的契约是"保留上一次成功的事件表"（B-39），
+    /// 清空会让"失败后仍是旧数据而不是空"这条无法验证。
     func reloadEventsForTesting() {
         eventsLoaded = false
     }
