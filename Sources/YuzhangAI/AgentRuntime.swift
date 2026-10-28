@@ -122,6 +122,21 @@ public final class FileAgentCheckpointStore: AgentCheckpointStore, @unchecked Se
     }
 
     /// 清理所有过期断点（启动时调用一次即可；失败不影响主链路）。
+    /// **清空全部断点**（隐私：用户点"清空本地数据"时必须连它一起清）。
+    /// 断点里现在带着工具输出（P1-4），那里面是金额——不能只清账本。
+    /// 返回删除的文件数（用于如实汇报"清掉了什么"）。
+    @discardableResult
+    public func clearAll() -> Int {
+        guard let urls = try? FileManager.default.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: nil
+        ) else { return 0 }
+        var removed = 0
+        for url in urls where url.pathExtension == "json" {
+            if (try? FileManager.default.removeItem(at: url)) != nil { removed += 1 }
+        }
+        return removed
+    }
+
     public func purgeExpired() {
         guard let urls = try? FileManager.default.contentsOfDirectory(
             at: directory, includingPropertiesForKeys: nil

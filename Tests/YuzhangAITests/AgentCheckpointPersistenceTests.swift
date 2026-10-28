@@ -90,3 +90,28 @@ final class AgentCheckpointPersistenceTests: XCTestCase {
         XCTAssertEqual(b?.question, "B")
     }
 }
+
+/// 隐私：清空本地数据时，问答断点（现在含工具输出金额）必须一并清掉。
+final class AgentCheckpointClearAllTests: XCTestCase {
+    func testClearAllRemovesEveryCheckpoint() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("yz-cp-clear-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let store = FileAgentCheckpointStore(directory: directory)
+        for key in ["a", "b", "c"] {
+            await store.save(AgentCheckpoint(
+                question: "q-\(key)", phase: .toolExecution, executedCalls: [],
+                toolResults: [ToolResult(call: ToolCall(tool: "get_cashflow"), output: "{\"m\":1}", isError: false)]
+            ), forKey: key)
+        }
+        let removed = store.clearAll()
+        XCTAssertEqual(removed, 3)
+        for key in ["a", "b", "c"] {
+            let loaded = await store.load(forKey: key)
+            XCTAssertNil(loaded, "清空后不应再读到断点（其中含金额）")
+        }
+        XCTAssertEqual(store.clearAll(), 0, "重复清空不报错、返回 0")
+    }
+}

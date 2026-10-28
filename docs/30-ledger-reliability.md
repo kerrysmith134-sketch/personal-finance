@@ -977,6 +977,19 @@ Agent 留痕（**工具输出里是金额**）、导入批次（来源/计数）
 **测试**：`RestoreClearsStaleTracesTests`（1 条：先造留痕 → 恢复 → 断言 agent 留痕/导入批次为 0、
 `ai_runs` 保留）；`AgentRunEvidenceTests.testHeadlineIncludesLedgerVersion`（证据标出「账本 v41」）。
 
+## 阶段 S：清空数据时连问答断点一起清（2026-10-28）
+
+P1-4 之后检查点里带上了**工具输出（金额）**，但 AppModel 的 `wipeAllData` 只清账本 +
+`LocalDataPurger` 的三个渠道（小票/Spotlight/小组件快照），**没清 `agent-checkpoints` 目录**——
+"已清空全部本地数据"又一次留了半句假话。
+
+- `FileAgentCheckpointStore.clearAll()`：删除全部断点文件并返回个数；
+- AppModel 清空流程调用它，并把「问答断点 N 个」写进如实汇报的一句话；
+- 边界说明：它不走 `LocalDataPurger`——那条管道管"账本之外的副本文件"，断点是 AI 层临时状态，
+  由它自己的 store 负责清（写进注释，避免下次又漏）。
+
+**测试**：`AgentCheckpointClearAllTests`（1 条：清 3 个断点 → 全部读不到、重复清空返回 0）。
+
 ## 下一步（阶段 B/C/D 的入口）
 
 按收敛方案与三份核实报告的交叉结论，优先级如下（**每条都要有失败注入或等价证明**）：

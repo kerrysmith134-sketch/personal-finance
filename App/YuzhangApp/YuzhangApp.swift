@@ -950,6 +950,11 @@ final class AppModel: RecordOrchestrationHost {
         let purgeReport = await LocalDataPurger.purge(
             sideChannels: [ReceiptImagePurger(directory: Self.receiptsDirectory()), SpotlightPurger(), WidgetSnapshotPurger()]
         )
+        // **问答断点**也要清（P1-4 之后断点里带工具输出=金额）。
+        // 它不在 LocalDataPurger 的三个渠道里——那条管道管的是"账本之外的副本文件"，
+        // 断点是 AI 层的临时状态，由它自己的 store 负责清。
+        let checkpointsRemoved = agentCheckpoints.clearAll()
+
         // 云端 AI 密钥也清掉（它属于"我的数据"）
         Self.secrets.delete(Self.legacyCloudKeyDefaultsKey)
         UserDefaults.standard.removeObject(forKey: Self.legacyCloudKeyDefaultsKey)
@@ -977,6 +982,7 @@ final class AppModel: RecordOrchestrationHost {
         if purgeReport.receiptImagesRemoved > 0 { summary += "（小票 \(purgeReport.receiptImagesRemoved) 张" }
         else { summary += "（" }
         summary += "、搜索索引、快照"
+        if checkpointsRemoved > 0 { summary += "、问答断点 \(checkpointsRemoved) 个" }
         if !purgeReport.preferenceKeysCleared.isEmpty { summary += "、设置里的金额" }
         summary += "）"
         notice(summary)
