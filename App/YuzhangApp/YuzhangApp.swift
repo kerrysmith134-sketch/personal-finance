@@ -426,12 +426,24 @@ final class AppModel: RecordOrchestrationHost {
         // 新用户没有收入记录，现金账户余额=0，Safe-to-Spend 无可避免地是 0。
         // 引导时问一句"现在现金有多少"，它立刻就活了。
         let trimmed = cashYuanText.replacingOccurrences(of: ",", with: "").trimmingCharacters(in: .whitespaces)
-        guard let yuan = Double(trimmed), yuan > 0 else { return }
+        // 空/非数字 = 用户选择跳过（合法路径，不是失败）
+        guard let yuan = Double(trimmed), yuan > 0,
+              let minor = YuanConversion.minorUnits(fromYuan: yuan) else { return }
+        guard let store = readyStore() else {
+            notice("存储未就绪，期初余额没设上。可在账本页「校准」补。", isError: true)
+            return
+        }
         do {
-            let accounts = try await store?.fetchAccounts() ?? []
-            guard let cash = accounts.first(where: { $0.isDefault }) ?? accounts.first,
-                  cash.type == .cash || cash.type == .eWallet else { return }
-            try await store?.setInitialBalance(accountID: cash.id, minor: Int64((yuan * 100).rounded()))
+            let accounts = try await store.fetchAccounts()
+            guard let cash = accounts.first(where: { $0.isDefault }) ?? accounts.first else {
+                notice("还没有账户，期初余额没处设。可在「我的」先建一个现金账户。", isError: true)
+                return
+            }
+            guard cash.type == .cash || cash.type == .eWallet else {
+                notice("期初余额只对现金/电子钱包类账户生效（\(cash.name) 是其它类型）。", isError: true)
+                return
+            }
+            try await store.setInitialBalance(accountID: cash.id, minor: minor)
             await refresh()
         } catch {
             notice("期初余额没设上（不影响其它功能）：\(error.localizedDescription)", isError: true)

@@ -1000,6 +1000,9 @@ extension SourceHygieneTests {
             "refreshAfterChange", "makeDraft", "record", "apply",
             "readyStore", "readyAPI", "readySubscriptions", "readyPipeline",
             "pendingDraftIndex", "validatedName", "loadEventsIfNeeded",
+            // completeOnboarding 的空输入 = 用户选择**跳过期初余额**（合法路径，界面无失败可言）；
+            // 真失败路径（存储未就绪/无账户/类型不符）都已 notice。
+            "completeOnboarding",
         ]
 
         // **只在 Button / Toggle 的动作块里直接调用的方法**才算"用户动作"。
