@@ -613,6 +613,61 @@ extension SourceHygieneTests {
     ///
     /// 为什么用静态检查而不是运行时断言：这个错误的症状很绕——
     /// 把新迁移插到旧迁移之前，运行时**不会**报错，而是把 `user_version`
+    /// **小组件不得打开账本数据库**：它只允许读 App 写出的快照 JSON。
+    /// 理由（写进代码注释也写进门禁）：小组件读时限极短，开 SQLite + 重放会超时；
+    /// 更重要的是账本本体不该离开 App 沙盒——这条一旦被绕过，隐私承诺就破了。
+    func testWidgetNeverOpensLedgerDatabase() throws {
+        let widgetDir = repositoryRoot.appendingPathComponent("App/YuzhangWidget")
+        var offenders: [String] = []
+        for file in swiftFiles(under: "App/YuzhangWidget") {
+            let content = try String(contentsOf: file, encoding: .utf8)
+            let relative = file.path.replacingOccurrences(of: widgetDir.path + "/", with: "")
+            // 只扫**代码行**：注释里解释"为什么不能开 SQLite"是正当的，不该被门禁误伤。
+            for (index, line) in content.components(separatedBy: .newlines).enumerated() {
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.hasPrefix("//") || trimmed.hasPrefix("*") || trimmed.hasPrefix("/*") { continue }
+                for banned in ["YuzhangData", "SQLite", "LedgerStore"] where line.contains(banned) {
+                    offenders.append("\(relative):\(index + 1)：出现了 \(banned)")
+                }
+            }
+        }
+        XCTAssertTrue(offenders.isEmpty,
+                      "小组件只能读快照（App Group JSON），不能接触账本库：\(offenders)")
+    }
+
+    /// 首页/决策这两个引擎**接受 degraded 输入是设计**（它们负责把降级标成"约/暂定"），
+    /// 但必须**显式收到完整性**：`SafeToSpendInputBuilder` 要 `snapshot:`，
+    /// `DecisionEngine` 要 `dataCompleteness:`（或走 `view:` 入口 = 数据已干净）。
+    /// 否则降级信息在调用点就被丢掉，引擎只能"假装一切都是确定的"。
+    func testPublishingEnginesReceiveCompleteness() throws {
+        // (调用名, 必需的完整性参数之一)
+        let requirements: [(String, [String])] = [
+            ("SafeToSpendInputBuilder.build(", ["snapshot:"]),
+            ("DecisionEngine.evaluate(", ["dataCompleteness:", "view:"]),
+        ]
+        var offenders: [String] = []
+        for directory in ["Sources", "App"] {
+            for file in swiftFiles(under: directory) {
+                let relative = file.path.replacingOccurrences(of: repositoryRoot.path + "/", with: "")
+                let content = try String(contentsOf: file, encoding: .utf8)
+                for (needle, accepted) in requirements {
+                    var searchRange = content.startIndex..<content.endIndex
+                    while let found = content.range(of: needle, range: searchRange) {
+                        let tail = content[found.upperBound...].prefix(500)
+                        if !accepted.contains(where: { tail.contains($0) }) {
+                            let line = content[content.startIndex..<found.lowerBound].filter { $0 == "\n" }.count + 1
+                            offenders.append("\(relative):\(line)  \(needle)缺少 \(accepted)")
+                        }
+                        searchRange = found.upperBound..<content.endIndex
+                    }
+                }
+            }
+        }
+        XCTAssertTrue(offenders.isEmpty,
+                      "完整性信息在调用点丢失（B-13/B-43）：\(offenders)。"
+                      + "要么传 snapshot:/dataCompleteness:，要么改用 view: 入口。")
+    }
+
     /// **清空全部数据必须覆盖每一张用户数据表**（隐私承诺不能有漏项）。
     ///
     /// 这条门禁是因为一个真实漏项才写的：新增 `agent_runs/agent_tool_results`、

@@ -295,8 +295,42 @@ final class AppModel: RecordOrchestrationHost {
     /// 让"昨天那个数怎么算的"在重启后仍能展开看（不只活到本次会话）。
     private(set) var lastRunEvidence: AgentRunEvidence?
 
+    /// 更早的几次运行（Ask 空态里可浏览"前几天那个数怎么来的"）。
+    private(set) var recentRunEvidence: [AgentRunEvidence] = []
+
     /// 已回读证据对应的运行 ID（缓存键：同一个 run 不必反复查库）。
     private var loadedEvidenceRunID: UUID?
+
+    /// 回读最近 N 次运行的证据（Ask 空态的历史浏览）。
+    ///
+    /// 每轮要读"运行 + 工具结果 + 模型调用"三次，5 条就是 15 次小查询——
+    /// 所以也按**最新运行 ID** 缓存：没新运行就直接返回。
+    @MainActor
+    func loadRecentRunEvidence(limit: Int = 5) async {
+        guard let store else { return }
+        do {
+            guard let latestID = try await store.latestAgentRunID() else {
+                recentRunEvidence = []
+                return
+            }
+            if latestID == recentRunEvidenceLoadedID, !recentRunEvidence.isEmpty { return }
+            let runs = try await store.fetchAgentRuns(limit: limit)
+            var evidences: [AgentRunEvidence] = []
+            for run in runs {
+                let tools = try await store.fetchAgentToolResults(runID: run.id)
+                let models = try await store.fetchAIRuns(agentRunID: run.id).map(\.model)
+                evidences.append(AgentRunEvidence.make(
+                    run: run, tools: tools, models: Array(Set(models)).sorted()
+                ))
+            }
+            recentRunEvidence = evidences
+            recentRunEvidenceLoadedID = latestID
+        } catch {
+            YuzhangLog.warning("回读历史 Agent 证据失败：\(error)")
+        }
+    }
+
+    private var recentRunEvidenceLoadedID: UUID?
 
     /// 回读最近一次 Agent 运行的证据。失败不打扰用户（只是没有这块信息）。
     @MainActor
@@ -4675,10 +4709,40 @@ struct RootView: View {
                                 }
                                 .padding(.top, 16)
                             }
+                            // 更早的运行：留痕不只是"最近一次"，历史也能翻
+                            if model.recentRunEvidence.count > 1 {
+                                DisclosureGroup {
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        ForEach(Array(model.recentRunEvidence.dropFirst().enumerated()), id: \.offset) { _, evidence in
+                                            VStack(alignment: .leading, spacing: 3) {
+                                                Text(evidence.headline)
+                                                    .font(YZTypography.meta).foregroundStyle(.secondary)
+                                                ForEach(evidence.rows) { row in
+                                                    Text(Self.toolLabel(row.tool) + "：" + row.preview)
+                                                        .font(.caption2).foregroundStyle(.tertiary)
+                                                }
+                                                if let note = evidence.degradedNote {
+                                                    Text(note).font(.caption2).foregroundStyle(.tertiary)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    .padding(.top, 4)
+                                } label: {
+                                    Label("更早的运行（\(model.recentRunEvidence.count - 1) 次）",
+                                          systemImage: "clock")
+                                        .font(YZTypography.meta)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .padding(.top, 12)
+                            }
                         }
                         .frame(maxWidth: .infinity)
                         .padding(.horizontal, YZSpacing.large)
-                        .task { await model.loadLastRunEvidence() }
+                        .task {
+                            await model.loadLastRunEvidence()
+                            await model.loadRecentRunEvidence()
+                        }
                     } else {
                         // 对话历史（最新在下），Ask 是对话而不是一次性查询
                         ForEach(model.askHistory) { exchange in

@@ -1000,6 +1000,41 @@ App 的恢复结果文案里明说「恢复语义是回到备份那一刻，已�
 
 **测试**：`RestoreClearsStaleTracesTests` 断言 `staleTracesCleared == 3`。
 
+## 阶段 U：WidgetKit 扩展目标、完整性门禁、历史证据、10 万笔基准（2026-10-28）
+
+### ① 小组件扩展目标（`yuzhangWidget`）
+
+之前只有数据层（`WidgetSnapshot` + 7 天趋势 + store），**没有扩展 target**。本轮补齐：
+
+- `App/YuzhangWidget/YuzhangWidget.swift`：`TimelineProvider` 只读 App Group 快照；
+  分组展示"本月可放心花 + 完整性标注 + 已花/进度 + 7 天趋势条 + 预算提醒"；
+  读不到快照 → 显示「打开 App 同步数据」，不编造数字；
+- `App/project.yml` 新增 `yuzhangWidget`（app-extension）+ App 侧 `embed: true`；
+  扩展 `Info.plist` **由 XcodeGen 生成**（手工写会缺 `CFBundlePackageType` 等键，
+  模拟器安装时判为无效扩展——本轮踩过一次）；
+- 门禁 `testWidgetNeverOpensLedgerDatabase`：小组件代码不得出现 `YuzhangData/SQLite/LedgerStore`
+  （只能读快照，账本不出沙盒）。
+- **App Groups 仍是关闭状态**（需账号持有者在开发者后台启用 profile 能力，项目注释有实测记录）：
+  授权到位前小组件显示"打开 App 同步数据"，授权后无需改代码。
+
+### ② 完整性传递门禁
+
+`testPublishingEnginesReceiveCompleteness`：`SafeToSpendInputBuilder.build(` 调用点必须带 `snapshot:`，
+`DecisionEngine.evaluate(` 必须带 `dataCompleteness:` 或走 `view:` 入口——
+否则降级信息在调用点就被丢掉，引擎只能"假装一切都是确定的"。
+
+### ③ Ask 历史运行可浏览
+
+AppModel `loadRecentRunEvidence(limit:)` + `recentRunEvidence`（按最新运行 ID 缓存）：
+Ask 空态除"上次回答的证据"外，还能展开「更早的运行（N 次）」逐个看工具输出预览与降级原因。
+
+### ④ 10 万笔刷新基准
+
+`LargeLedgerRefreshBenchmarkTests`：10 万笔交易 + 事件，快照构建（重放）+ 两次节奏计算 < 5s（量级守卫）。
+
+**工具链**：`brew install xcodegen`（2.46.0）后 `cd App && xcodegen generate` 可重建工程。
+
+
 ## 收尾状态与剩余可选方向
 
 **审计结论已收敛**：[recheck-final.md](reviews/recheck-final.md) 102 条 → 已修 101 / 误报 1 / 遗留 0。

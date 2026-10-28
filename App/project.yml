@@ -30,6 +30,9 @@ targets:
           - YuzhangData
           - YuzhangProduct
           - YuzhangShared
+      # 小组件扩展：随 App 一起打包（Embed App Extensions）
+      - target: yuzhangWidget
+        embed: true
     # App Groups entitlement **仍未启用**——但原因与此前注释所写的不同，已按实测更正。
     #
     # 此前写的是"Personal Team（免费账号）不支持该能力，带上真机签名会直接失败"。
@@ -88,6 +91,41 @@ targets:
         # iPad 上必然被强制缩放出布局错乱，ASC 还会提示"需支持全部方向"。
         # 改 "1" 同时免掉 iPad 截图要求；要做 iPad 时改回 "1,2" 并补四方向 + 分栏布局。
         TARGETED_DEVICE_FAMILY: "1"
+  # 小组件扩展（WidgetKit）：只读 App 写进 App Group 的快照 JSON。
+  #
+  # 注意：App Groups entitlement 仍是关闭状态（见上方 yuzhang target 的注释——
+  # 需要账号持有者在开发者后台启用，命令行做不到）。所以当前小组件读到的是
+  # "容器不可用" → 显示"打开 App 同步数据"；数据层与降级文案都已就绪且可测，
+  # 授权一到位即生效，不需要改代码。
+  yuzhangWidget:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: YuzhangWidget
+    dependencies:
+      - package: YuzhangPackage
+        products:
+          - YuzhangProduct
+          - YuzhangShared
+    # 由 XcodeGen **生成完整 Info.plist**（CFBundlePackageType/Executable 等必需键
+    # 必须齐全，否则模拟器安装时会判为无效扩展：IXPlaceholder installType 错误）。
+    info:
+      path: YuzhangWidget/Info.plist
+      properties:
+        CFBundleDisplayName: 语账
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.yuzhang.app.widget
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "6.0"
+        SWIFT_STRICT_CONCURRENCY: complete
+        INFOPLIST_KEY_CFBundleDisplayName: 语账
+        SKIP_INSTALL: YES
+        APPLICATION_EXTENSION_API_ONLY: YES
+
   # 挂在 App 上的单元测试：StoreKit 需要 TEST_HOST 提供"这个商品属于哪个 App"的上下文。
   # SwiftPM 的独立测试 bundle 里 Product.products() 会返回空（见 docs/29 §7）。
   yuzhangTests:
@@ -111,6 +149,7 @@ schemes:
     build:
       targets:
         yuzhang: all
+        yuzhangWidget: all
         yuzhangTests: [test]
     test:
       targets:
