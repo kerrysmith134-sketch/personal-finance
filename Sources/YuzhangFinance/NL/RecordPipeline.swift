@@ -147,15 +147,14 @@ public final class RecordPipeline: Sendable {
         // 记账时的前置条件会拒绝这笔校准（B-08/B-26：并发校准不再各自基于旧余额各写一笔）。
         let versionBefore = try await ledger.currentLedgerVersion()
         let events = try await ledger.fetchEvents()
-        let state: FinancialState
-        do {
-            state = try FinancialStateEngine.replayVerified(
-                accounts: accounts, events: events,
-                ledgerVersion: versionBefore, integrity: integritySummary
+        guard let verified = VerifiedEvents(
+            events: events, ledgerVersion: versionBefore, integrity: integritySummary
+        ) else {
+            throw RecordPipelineError.ledgerIncomplete(
+                reason: integritySummary.degradationDescription ?? "账本存在被隔离的数据"
             )
-        } catch FinancialStateError.degradedLedger(let reason) {
-            throw RecordPipelineError.ledgerIncomplete(reason: reason)
         }
+        let state = try FinancialStateEngine.replayVerified(verified, accounts: accounts)
         guard let current = state.balance(of: accountID) else {
             throw LedgerError.accountNotFound(accountID)
         }

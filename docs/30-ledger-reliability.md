@@ -769,6 +769,23 @@ FinancialStateEngine.replayVerified(...)  生产发布路径：integrity 不干�
 **测试**：`VerifiedReplayTests`（3 条：干净账本通过、degraded 抛 `degradedLedger`、纯 replay 仍可诊断）、
 `CalibrationIntegrityGateTests`（校准拒绝残缺账本）。
 
+## 阶段 I：类型级已验证事件（`VerifiedEvents`，2026-10-28）
+
+C-45 裁决的严格版落地：**不再靠函数命名约定，而是让类型本身当证明**。
+
+```text
+VerifiedEvents(events:ledgerVersion:integrity:) -> VerifiedEvents?   // init?：不干净即 nil
+FinancialStateEngine.replayVerified(_ verified: VerifiedEvents, accounts:) // 只接受该类型
+```
+
+- 发布路径（余额校准、账户余额、余额分布、资产负债表回退）**拿不到 `VerifiedEvents` 就算不出数**——
+  "把裸 events 传进发布路径"在编译期不成立；
+- 纯 `replay` 仍在：性质测试、诊断/修复、构造 degraded 快照（如实标 completeness）用它；
+- App 在 refresh 时构造并缓存 `verifiedEvents`（仅完整性干净时非 nil），同步路径直接消费。
+
+**测试**：`VerifiedReplayTests`（3 条：degraded 时 `init?` 返回 nil = 类型级门禁、干净账本重放、
+纯 replay 仍可诊断）+ `CalibrationIntegrityGateTests` 保持通过。
+
 ## 下一步（阶段 B/C/D 的入口）
 
 按收敛方案与三份核实报告的交叉结论，优先级如下（**每条都要有失败注入或等价证明**）：

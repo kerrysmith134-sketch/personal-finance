@@ -695,8 +695,11 @@ final class AppModel: RecordOrchestrationHost {
     /// 以金融版本为键的报表会一直显示旧数据（A-12/A-22）。
     private(set) var analysisVersion: Int64 = 0
 
-    /// 最近一次读取的完整性摘要（供同步重放路径做门禁，C-45）。
+    /// 最近一次读取的完整性摘要（诊断用）。
     private(set) var integritySummary: LedgerIntegritySummary = .clean
+    /// 最近一次读取的**已验证事件集**（C-45 严格版）：只有完整性干净时才存在。
+    /// 同步重放路径（账户余额/分布/资产负债表回退）只接受它——拿不到就说明账本不完整。
+    private(set) var verifiedEvents: VerifiedEvents?
 
     enum RefreshState: Equatable {
         case idle
@@ -1694,6 +1697,9 @@ final class AppModel: RecordOrchestrationHost {
             let events = try await store.fetchEvents()
             let integrity = await store.integrityReport().summary
             integritySummary = integrity
+            verifiedEvents = VerifiedEvents(
+                events: events, ledgerVersion: version, integrity: integrity
+            )
             financialSnapshot = try FinancialSnapshotBuilder.build(
                 accounts: loadedAccounts, events: events,
                 ledgerVersion: version, ledgerGeneration: generation, integrity: integrity
@@ -2998,10 +3004,9 @@ final class AppModel: RecordOrchestrationHost {
     /// 拿它冒充当前余额，用户会以为账户里真有这些钱。
     @MainActor
     func balanceYuan(for account: Account) -> Double? {
-        guard let state = try? FinancialStateEngine.replayVerified(
-            accounts: accounts, events: cachedEvents,
-            ledgerVersion: ledgerVersion, integrity: integritySummary
-        ), let balance = state.balance(of: account.id) else {
+        guard let verifiedEvents,
+              let state = try? FinancialStateEngine.replayVerified(verifiedEvents, accounts: accounts),
+              let balance = state.balance(of: account.id) else {
             return nil
         }
         return Double(balance.minorUnits) / 100
@@ -3016,10 +3021,9 @@ final class AppModel: RecordOrchestrationHost {
     }
 
     func accountBalances() -> [AccountBalanceView] {
-        guard let state = try? FinancialStateEngine.replayVerified(
-            accounts: accounts, events: cachedEvents,
-            ledgerVersion: ledgerVersion, integrity: integritySummary
-        ) else {
+        guard let verifiedEvents,
+              let state = try? FinancialStateEngine.replayVerified(verifiedEvents, accounts: accounts)
+        else {
             return []
         }
         return accounts.compactMap { account in
@@ -3073,11 +3077,11 @@ final class AppModel: RecordOrchestrationHost {
                 balances[accountID] = SignedAmount(minorUnits: minor, currency: currency)
             }
         } else {
-            // 快照不可信时才回退；回退也要**已验证**（C-45）：脏账本不算报表。
-            guard let state = try? FinancialStateEngine.replayVerified(
-                accounts: accounts, events: cachedEvents,
-                ledgerVersion: ledgerVersion, integrity: integritySummary
-            ) else { return nil }
+            // 快照不可信时才回退；回退也必须**已验证**（C-45 严格版）：
+            // 没有 VerifiedEvents 就说明账本不完整 → 不算报表，而不是算个残缺的。
+            guard let verifiedEvents,
+                  let state = try? FinancialStateEngine.replayVerified(verifiedEvents, accounts: accounts)
+            else { return nil }
             for account in accounts {
                 if let balance = state.balance(of: account.id) { balances[account.id] = balance }
             }

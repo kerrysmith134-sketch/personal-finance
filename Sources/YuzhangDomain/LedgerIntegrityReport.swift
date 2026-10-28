@@ -81,3 +81,26 @@ public extension LedgerIntegrityReport.Issue.Kind {
 public protocol LedgerIntegrityReporting: Sendable {
     func integritySummary() async -> LedgerIntegritySummary
 }
+
+/// **已验证的事件集**：只有"事件与完整性一起被检查过"才能构造出来。
+///
+/// 为什么需要类型而不是只靠函数命名（C-45 的严格版）：
+/// 命名约定挡不住"有人把裸 events 传进发布路径"，而类型可以——
+/// `FinancialStateEngine.replayVerified` 只接受本类型，调用方必须先拿到它。
+///
+/// 构造的 `init?` 就是门禁：完整性不干净返回 nil（调用方必须显式处理"账本不完整"），
+/// 而不是悄悄降级成一个"看起来能发布"的对象。
+public struct VerifiedEvents: Sendable {
+    public let events: [EconomicEvent]
+    public let ledgerVersion: Int64
+
+    public init?(
+        events: [EconomicEvent],
+        ledgerVersion: Int64,
+        integrity: LedgerIntegritySummary
+    ) {
+        guard integrity.isClean else { return nil }
+        self.events = events
+        self.ledgerVersion = ledgerVersion
+    }
+}
