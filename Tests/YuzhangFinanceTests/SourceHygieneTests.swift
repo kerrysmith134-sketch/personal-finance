@@ -613,6 +613,32 @@ extension SourceHygieneTests {
     ///
     /// 为什么用静态检查而不是运行时断言：这个错误的症状很绕——
     /// 把新迁移插到旧迁移之前，运行时**不会**报错，而是把 `user_version`
+    /// C-45 的分层约定：**发布数字**的路径只允许调 `replayVerified`，
+    /// 直接调纯 `replay` 必须显式登记并写明理由（否则就是"拿裸 events 当事实发布"）。
+    ///
+    /// 允许清单每一项都要回答："这里为什么不需要已验证？"
+    func testPublishPathsDoNotCallPureReplay() throws {
+        let allowed: [String: String] = [
+            // 快照构建器就是"完整性判定者"本身：它需要**构造 degraded 快照**才能如实标 completeness。
+            "Sources/YuzhangFinance/FinancialSnapshot.swift": "快照构建器负责判完整性，需支持 degraded",
+        ]
+        var offenders: [String] = []
+        for directory in ["Sources", "App"] {
+            for file in swiftFiles(under: directory) {
+                let relative = file.path.replacingOccurrences(of: repositoryRoot.path + "/", with: "")
+                if allowed[relative] != nil { continue }
+                let content = try String(contentsOf: file, encoding: .utf8)
+                for (index, line) in content.components(separatedBy: .newlines).enumerated()
+                where line.contains("FinancialStateEngine.replay(") && !line.trimmingCharacters(in: .whitespaces).hasPrefix("//") {
+                    offenders.append("\(relative):\(index + 1)  \(line.trimmingCharacters(in: .whitespaces))")
+                }
+            }
+        }
+        XCTAssertTrue(offenders.isEmpty,
+                      "发布路径必须用 replayVerified（C-45）。直接在 \(offenders) 调纯 replay 会让残缺余额被当事实发布；"
+                      + "若确需纯 replay（诊断/构造 degraded 快照），请加入本测试的允许清单并写明理由。")
+    }
+
     /// 先写成新版本、又被后续旧步骤改小；于是**下次打开数据库时旧迁移全部重跑**，
     /// 表现为 `duplicate column name` / `table already exists`——
     /// 排查时看到的是"迁移不幂等"，而真正的原因是"顺序错了"。

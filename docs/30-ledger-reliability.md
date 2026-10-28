@@ -801,6 +801,14 @@ FinancialStateEngine.replayVerified(_ verified: VerifiedEvents, accounts:) // �
 **测试**：`AgentRunRecordTests`（2 条：运行+工具结果往返、无工具的纯问答可读）、
 `AgentTurnToolResultExposureTests`（1 条：turn 真的带出了工具输出）。
 
+## 阶段 K：C-45 分层约定的防复发门禁（2026-10-28）
+
+`SourceHygieneTests.testPublishPathsDoNotCallPureReplay`：扫描 `Sources/` 与 `App/`，
+**发布路径直接调纯 `FinancialStateEngine.replay(` 一律失败**；确需调用的位置必须登记在允许清单
+并写明理由（当前只有快照构建器：它负责判定完整性，需要构造 degraded 快照）。
+
+这样"有人图省事绕过 `replayVerified`"会在 CI/门禁里立刻暴露，而不是等下一次审计。
+
 ## 下一步（阶段 B/C/D 的入口）
 
 按收敛方案与三份核实报告的交叉结论，优先级如下（**每条都要有失败注入或等价证明**）：
