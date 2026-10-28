@@ -2962,8 +2962,8 @@ extension LedgerStore: AgentRunDirectory {
             """
             INSERT OR REPLACE INTO agent_runs
               (id, question_hash, started_at, elapsed_seconds, planning_retries,
-               resumed, degraded_reason, used_ai, tool_names)
-            VALUES (?,?,?,?,?,?,?,?,?)
+               resumed, degraded_reason, used_ai, tool_names, ledger_version)
+            VALUES (?,?,?,?,?,?,?,?,?,?)
             """,
             [
                 .text(run.id.uuidString), .text(run.questionHash),
@@ -2973,6 +2973,7 @@ extension LedgerStore: AgentRunDirectory {
                 run.degradedReason.map { .text($0) } ?? .null,
                 .int(run.usedAI ? 1 : 0),
                 .text(run.toolNames.joined(separator: ",")),
+                run.ledgerVersion.map { .int($0) } ?? .null,
             ]
         )
     }
@@ -2992,6 +2993,12 @@ extension LedgerStore: AgentRunDirectory {
         )
     }
 
+    /// 最近一次运行的 ID（**便宜查询**：证据回读先用它判断"要不要重读明细"）。
+    public func latestAgentRunID() async throws -> UUID? {
+        try db.rows("SELECT id FROM agent_runs ORDER BY started_at DESC LIMIT 1")
+            .first?["id"]?.text.flatMap(UUID.init(uuidString:))
+    }
+
     public func fetchAgentRuns(limit: Int = 20) async throws -> [AgentRunRecord] {
         try db.rows("SELECT * FROM agent_runs ORDER BY started_at DESC LIMIT ?", [.int(Int64(limit))])
             .compactMap { row in
@@ -3006,7 +3013,8 @@ extension LedgerStore: AgentRunDirectory {
                     degradedReason: row["degraded_reason"]?.text,
                     usedAI: (row["used_ai"]?.int ?? 0) == 1,
                     toolNames: (row["tool_names"]?.text ?? "")
-                        .split(separator: ",").map(String.init)
+                        .split(separator: ",").map(String.init),
+                    ledgerVersion: row["ledger_version"]?.int
                 )
             }
     }

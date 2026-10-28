@@ -97,3 +97,30 @@ final class AIRunAgentLinkTests: XCTestCase {
         XCTAssertEqual(linked.first?.agentRunID, runID)
     }
 }
+
+/// 运行留痕的版本戳与"最近一次运行"的便宜查询。
+final class AgentRunVersioningTests: XCTestCase {
+    func testLedgerVersionRoundTripAndLatestID() async throws {
+        let store = try LedgerStore(inMemory: true)
+        let older = UUID(), newer = UUID()
+        try await store.recordAgentRun(AgentRunRecord(
+            id: older, questionHash: "old",
+            startedAt: Date(timeIntervalSince1970: 1_760_000_000), elapsedSeconds: 0,
+            planningRetries: 0, resumedFromCheckpoint: false, degradedReason: nil,
+            usedAI: true, toolNames: [], ledgerVersion: 41
+        ))
+        try await store.recordAgentRun(AgentRunRecord(
+            id: newer, questionHash: "new",
+            startedAt: Date(timeIntervalSince1970: 1_760_000_100), elapsedSeconds: 0,
+            planningRetries: 0, resumedFromCheckpoint: false, degradedReason: nil,
+            usedAI: true, toolNames: [], ledgerVersion: 42
+        ))
+
+        let latest = try await store.latestAgentRunID()
+        XCTAssertEqual(latest, newer, "latestAgentRunID 要按时间取最新")
+
+        let runs = try await store.fetchAgentRuns(limit: 2)
+        XCTAssertEqual(runs.first?.ledgerVersion, 42, "版本戳必须持久化")
+        XCTAssertEqual(runs.last?.ledgerVersion, 41)
+    }
+}

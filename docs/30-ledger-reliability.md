@@ -924,6 +924,29 @@ public var accounts:    [Account]       { verifiedView?.accounts ?? [] }
 **测试**：`AgentRunEvidenceTests`（3：总览、行预览/空参数、降级说明）、
 `AgentToolDetailTests`（3，复用）、`AgentToolGateTests` 工具拒绝路径保持。
 
+## 阶段 P：证据缓存与版本戳、小组件 7 天趋势（2026-10-28）
+
+### ① 证据回读不再每次查库
+
+- `LedgerStore.latestAgentRunID()`：便宜查询（只读一行 id）；
+- AppModel 缓存 `loadedEvidenceRunID`：进 Ask 页时先比 ID，**同一运行不重复读明细/模型调用**。
+
+### ② 证据带"当时是哪一版账本"
+
+- 迁移 **026**：`agent_runs.ledger_version`；
+- 留痕时写入当次 `ledgerVersion`，证据总览显示「账本 v41」——
+  否则事后看到的是"今天的界面 + 昨天的证据"，两版数据混在一起无法判断。
+
+### ③ 小组件 7 天「可放心花」趋势（schema v2）
+
+- `WidgetSnapshot.safeToSpendTrend: [TrendPoint]?`（当日零点 + 文本 + 是否近似）；
+- 纯函数 `appendingTrendPoint` / `replacingTrend`：**同日覆盖、只留 7 天、升序**；
+- App 写入时沿用旧趋势 + 追加当天点（读旧快照不设保鲜期——趋势本身就是跨天历史）；
+- 降级快照**不带趋势**（避免把旧趋势当现状）；schemaVersion 升到 2，旧快照无该字段 → 解码为 nil。
+
+**测试**：`WidgetSnapshotTrendTests`（6：同日覆盖、7 天窗口升序、降级无趋势、
+换数组保字段、旧快照可解码、JSON 往返）、`AgentRunVersioningTests`（1：版本戳 + 最近 ID）。
+
 ## 下一步（阶段 B/C/D 的入口）
 
 按收敛方案与三份核实报告的交叉结论，优先级如下（**每条都要有失败注入或等价证明**）：

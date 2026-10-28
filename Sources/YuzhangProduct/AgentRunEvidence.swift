@@ -54,6 +54,10 @@ public struct AgentRunEvidence: Sendable, Hashable {
         if !models.isEmpty {
             parts.append("模型 " + models.joined(separator: "、"))
         }
+        if let version = run.ledgerVersion {
+            // 证据必须能对应到"当时那一版账本"——否则事后看到的是两版数据混在一起的结论。
+            parts.append("账本 v\(version)")
+        }
         if run.resumedFromCheckpoint {
             parts.append("从断点续跑")
         }

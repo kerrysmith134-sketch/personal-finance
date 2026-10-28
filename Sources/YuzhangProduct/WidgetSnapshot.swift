@@ -14,7 +14,7 @@ import YuzhangShared
 
 public struct WidgetSnapshot: Codable, Sendable, Equatable {
     /// 快照结构版本：**加字段时必须递增**，并保证旧版本仍能解码（见 decode）。
-    public static let currentSchemaVersion = 1
+    public static let currentSchemaVersion = 2
 
     public let schemaVersion: Int
     public let safeToSpendText: String
@@ -37,6 +37,24 @@ public struct WidgetSnapshot: Codable, Sendable, Equatable {
     /// 旧快照没有这个字段 → 解码为 nil（显示时按 unknown 处理）。
     public let dataCompleteness: String?
 
+    /// 最近 7 天的「可放心花」（scheme v2 新增）。
+    /// 小组件据此展示迷你趋势——只放**已经写过的历史点**，不回算。
+    /// 旧快照没有这个字段 → 解码为 nil（小组件按"无趋势"处理）。
+    public let safeToSpendTrend: [TrendPoint]?
+
+    /// 一天一个点：金额文本 + 是否近似（与卡片同一口径，避免小组件自己换算）。
+    public struct TrendPoint: Codable, Sendable, Equatable, Hashable {
+        public let day: Date          // 当日零点（按写入时的日历）
+        public let text: String
+        public let approximate: Bool
+
+        public init(day: Date, text: String, approximate: Bool) {
+            self.day = day
+            self.text = text
+            self.approximate = approximate
+        }
+    }
+
     public static let fileName = "widget-snapshot.json"
 
     public init(
@@ -46,6 +64,7 @@ public struct WidgetSnapshot: Codable, Sendable, Equatable {
         safeToSpendIsApproximate: Bool? = nil,
         ledgerVersion: Int64? = nil,
         ledgerGeneration: Int64? = nil,
+        safeToSpendTrend: [TrendPoint]? = nil,
         schemaVersion: Int = WidgetSnapshot.currentSchemaVersion
     ) {
         self.schemaVersion = schemaVersion
@@ -59,6 +78,7 @@ public struct WidgetSnapshot: Codable, Sendable, Equatable {
         self.safeToSpendIsApproximate = safeToSpendIsApproximate
         self.ledgerVersion = ledgerVersion
         self.ledgerGeneration = ledgerGeneration
+        self.safeToSpendTrend = safeToSpendTrend
     }
 
     /// **向前兼容**：缺 `schemaVersion` 的旧快照按 1 处理；
@@ -76,6 +96,7 @@ public struct WidgetSnapshot: Codable, Sendable, Equatable {
         safeToSpendIsApproximate = try container.decodeIfPresent(Bool.self, forKey: .safeToSpendIsApproximate)
         ledgerVersion = try container.decodeIfPresent(Int64.self, forKey: .ledgerVersion)
         ledgerGeneration = try container.decodeIfPresent(Int64.self, forKey: .ledgerGeneration)
+        safeToSpendTrend = try container.decodeIfPresent([TrendPoint].self, forKey: .safeToSpendTrend)
     }
 }
 
@@ -197,6 +218,57 @@ public enum WidgetSnapshotStore {
 
 
 public extension WidgetSnapshot {
+    /// 换一份趋势数组（保留其他字段）。读写路径用：先沿用历史点，再追加当天点。
+    func replacingTrend(_ points: [TrendPoint]?) -> WidgetSnapshot {
+        WidgetSnapshot(
+            safeToSpendText: safeToSpendText,
+            monthSpentText: monthSpentText,
+            monthProgressPercent: monthProgressPercent,
+            healthText: healthText,
+            updatedAt: updatedAt,
+            budgetAlert: budgetAlert,
+            dataCompleteness: dataCompleteness,
+            safeToSpendIsApproximate: safeToSpendIsApproximate,
+            ledgerVersion: ledgerVersion,
+            ledgerGeneration: ledgerGeneration,
+            safeToSpendTrend: points
+        )
+    }
+
+    /// 追加一个趋势点并返回新快照（**纯函数**，便于测试）。
+    ///
+    /// 规则：
+    ///   · 同一天只保留一个点（后写覆盖先写——当天的"可放心花"会被重算）；
+    ///   · 只保留最近 7 个点，按日期升序；
+    ///   · 降级/无数字的快照不进入趋势（趋势里不该出现"—"）。
+    func appendingTrendPoint(
+        _ point: TrendPoint,
+        calendar: Calendar = .current,
+        maxPoints: Int = 7
+    ) -> WidgetSnapshot {
+        var points = (safeToSpendTrend ?? []).filter {
+            !calendar.isDate($0.day, inSameDayAs: point.day)
+        }
+        points.append(point)
+        points.sort { $0.day < $1.day }
+        if points.count > maxPoints {
+            points.removeFirst(points.count - maxPoints)
+        }
+        return WidgetSnapshot(
+            safeToSpendText: safeToSpendText,
+            monthSpentText: monthSpentText,
+            monthProgressPercent: monthProgressPercent,
+            healthText: healthText,
+            updatedAt: updatedAt,
+            budgetAlert: budgetAlert,
+            dataCompleteness: dataCompleteness,
+            safeToSpendIsApproximate: safeToSpendIsApproximate,
+            ledgerVersion: ledgerVersion,
+            ledgerGeneration: ledgerGeneration,
+            safeToSpendTrend: points
+        )
+    }
+
     /// **账本不完整时的降级快照**：只写"发生了什么"，不写任何金额。
     ///
     /// 为什么不保留上一次的数字：小组件上的数字会被当成"现在有多少钱"，

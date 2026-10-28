@@ -295,11 +295,21 @@ final class AppModel: RecordOrchestrationHost {
     /// 让"昨天那个数怎么算的"在重启后仍能展开看（不只活到本次会话）。
     private(set) var lastRunEvidence: AgentRunEvidence?
 
+    /// 已回读证据对应的运行 ID（缓存键：同一个 run 不必反复查库）。
+    private var loadedEvidenceRunID: UUID?
+
     /// 回读最近一次 Agent 运行的证据。失败不打扰用户（只是没有这块信息）。
     @MainActor
     func loadLastRunEvidence() async {
         guard let store else { return }
         do {
+            // **先查便宜的 ID**：进 Ask 页会反复调用，没必要每次都读明细/模型调用。
+            guard let latestID = try await store.latestAgentRunID() else {
+                lastRunEvidence = nil
+                loadedEvidenceRunID = nil
+                return
+            }
+            if latestID == loadedEvidenceRunID, lastRunEvidence != nil { return }
             guard let run = try await store.fetchAgentRuns(limit: 1).first else {
                 lastRunEvidence = nil
                 return
@@ -309,6 +319,7 @@ final class AppModel: RecordOrchestrationHost {
             lastRunEvidence = AgentRunEvidence.make(
                 run: run, tools: tools, models: Array(Set(models)).sorted()
             )
+            loadedEvidenceRunID = run.id
         } catch {
             YuzhangLog.warning("回读 Agent 证据失败：\(error)")
         }
@@ -2965,7 +2976,21 @@ final class AppModel: RecordOrchestrationHost {
             ledgerVersion: ledgerVersion,
             ledgerGeneration: ledgerGeneration
         )
-        WidgetSnapshotStore.write(snapshot)
+        // **7 天趋势**（scheme v2）：沿用历史点 + 追加/覆盖当天点。
+        // 只在有确定数字时记录（"—"不该进趋势）；读旧快照用"不设保鲜期"，
+        // 因为趋势就是跨天历史，不能因为它"旧"就丢掉。
+        var withTrend = snapshot
+        if let previousTrend = WidgetSnapshotStore.read(freshnessWindow: .infinity).snapshot?.safeToSpendTrend {
+            withTrend = withTrend.replacingTrend(previousTrend)
+        }
+        if let approximate = safeIsApproximate {
+            let day = appCalendar.startOfDay(for: clock.now())
+            withTrend = withTrend.appendingTrendPoint(
+                WidgetSnapshot.TrendPoint(day: day, text: safeText, approximate: approximate),
+                calendar: appCalendar
+            )
+        }
+        WidgetSnapshotStore.write(withTrend)
     }
 
     /// 存储占用（诊断/隐私页可展示）。
@@ -3696,7 +3721,8 @@ final class AppModel: RecordOrchestrationHost {
             resumedFromCheckpoint: outcome.trace.resumed,
             degradedReason: outcome.trace.degradedReason,
             usedAI: outcome.turn.usedAI,
-            toolNames: outcome.turn.toolCalls.map(\.tool)
+            toolNames: outcome.turn.toolCalls.map(\.tool),
+            ledgerVersion: ledgerVersion
         )
         do {
             try await store.recordAgentRun(run)

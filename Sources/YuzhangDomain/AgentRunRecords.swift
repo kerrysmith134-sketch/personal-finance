@@ -21,6 +21,8 @@ public struct AgentRunRecord: Hashable, Sendable, Codable, Identifiable {
     public let degradedReason: String?
     public let usedAI: Bool
     public let toolNames: [String]
+    /// 这次运行**看到的是哪一版账本**（追溯"那个数当时对应哪一版数据"）。
+    public let ledgerVersion: Int64?
 
     public init(
         id: UUID = UUID(),
@@ -31,7 +33,8 @@ public struct AgentRunRecord: Hashable, Sendable, Codable, Identifiable {
         resumedFromCheckpoint: Bool,
         degradedReason: String?,
         usedAI: Bool,
-        toolNames: [String]
+        toolNames: [String],
+        ledgerVersion: Int64? = nil
     ) {
         self.id = id
         self.questionHash = questionHash
@@ -42,6 +45,7 @@ public struct AgentRunRecord: Hashable, Sendable, Codable, Identifiable {
         self.degradedReason = degradedReason
         self.usedAI = usedAI
         self.toolNames = toolNames
+        self.ledgerVersion = ledgerVersion
     }
 }
 

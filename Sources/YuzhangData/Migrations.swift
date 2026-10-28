@@ -4,7 +4,7 @@ import Foundation
 // 001 基线对应 Migrations/001_initial.sql；两处必须同步维护（测试校验一致性）。
 
 enum Migrations {
-    static let latestVersion: Int64 = 25
+    static let latestVersion: Int64 = 26
 
     static let migration001 = """
     -- 语账 Ledger 基线（Truth 表族 + 版本表）
@@ -249,6 +249,13 @@ enum Migrations {
             ])
         }
 
+        if current < 26 {
+            // 026：运行留痕记下"看到的账本版本"（证据要能对应到具体一版数据）。
+            try applyAddColumn(db, migration026AgentRunLedgerVersion, toVersion: 26, guardedColumns: [
+                (table: "agent_runs", column: "ledger_version"),
+            ])
+        }
+
         // **每次打开都对账与校验**（不只升级时）：
         //  · 表重建类迁移会连带丢掉旧索引，而已经升到最新版的库不会重跑迁移——
         //    只靠迁移修不回来（版本号早就是 19 了）。
@@ -309,6 +316,7 @@ enum Migrations {
             ("ledger_metadata", "ledger_generation"),
             ("ledger_metadata", "analysis_version"),
             ("ai_runs", "agent_run_id"),
+            ("agent_runs", "ledger_version"),
         ]
         for expected in columns {
             let rows = try db.rows(
@@ -504,6 +512,9 @@ enum Migrations {
     -- 否则新装/升级用户的 schema 与版本号不一致（版本 19，索引缺失）。
     CREATE INDEX idx_transactions_beneficiary ON transactions(beneficiary_tag_id);
     """
+
+    /// 026：`agent_runs.ledger_version`。
+    static let migration026AgentRunLedgerVersion = "ALTER TABLE agent_runs ADD COLUMN ledger_version INTEGER"
 
     /// 025：`ai_runs.agent_run_id`。
     static let migration025AIRunAgentLink = "ALTER TABLE ai_runs ADD COLUMN agent_run_id TEXT"
