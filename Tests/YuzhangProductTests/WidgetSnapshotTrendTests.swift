@@ -81,3 +81,38 @@ final class WidgetSnapshotTrendTests: XCTestCase {
         XCTAssertEqual(decoded.schemaVersion, 2)
     }
 }
+
+/// 趋势的 VoiceOver 描述（纯逻辑，可测）。
+final class WidgetTrendSummaryTests: XCTestCase {
+    private let base = Date(timeIntervalSince1970: 1_760_000_000)
+
+    private func points(_ texts: [String]) -> [WidgetSnapshot.TrendPoint] {
+        texts.enumerated().map { index, text in
+            WidgetSnapshot.TrendPoint(
+                day: base.addingTimeInterval(Double(index) * 86_400),
+                text: text, approximate: false
+            )
+        }
+    }
+
+    func testRisingFallingAndFlat() {
+        XCTAssertEqual(
+            WidgetSnapshot.trendSummary(points(["¥1,000", "¥1,500"])),
+            "最近 2 天可放心花在上升"
+        )
+        XCTAssertEqual(
+            WidgetSnapshot.trendSummary(points(["¥2,000", "¥1,000"])),
+            "最近 2 天可放心花在下降"
+        )
+        XCTAssertEqual(
+            WidgetSnapshot.trendSummary(points(["¥1,000", "¥1,010"])),
+            "最近 2 天可放心花基本持平"
+        )
+    }
+
+    func testNotEnoughPointsMeansNoSummary() {
+        XCTAssertNil(WidgetSnapshot.trendSummary(nil))
+        XCTAssertNil(WidgetSnapshot.trendSummary([]))
+        XCTAssertNil(WidgetSnapshot.trendSummary(points(["¥1,000"])))
+    }
+}

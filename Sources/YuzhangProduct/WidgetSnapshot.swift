@@ -228,6 +228,29 @@ public enum WidgetSnapshotStore {
 
 
 public extension WidgetSnapshot {
+    /// 趋势的一句话描述（VoiceOver / 无障碍用，也是可测的纯逻辑）。
+    ///
+    /// 为什么放在 Product 而不是小组件视图里：方向判断要能被测试覆盖；
+    /// 而小组件视图在单元测试里跑不起来（需要 WidgetKit 上下文）。
+    /// 解析不出数字的点会被跳过（降级点不该参与比较）。
+    public static func trendSummary(_ points: [TrendPoint]?) -> String? {
+        guard let points, points.count >= 2 else { return nil }
+        let values = points.compactMap { point -> Double? in
+            let digits = point.text.filter { $0.isNumber || $0 == "." || $0 == "-" }
+            return Double(digits)
+        }
+        guard values.count >= 2, let first = values.first, let last = values.last else { return nil }
+        let delta = last - first
+        let tolerance = max(abs(first) * 0.02, 0.01)   // 2% 以内算持平（避免抖动被读成趋势）
+        let direction: String
+        if abs(delta) <= tolerance {
+            direction = "基本持平"
+        } else {
+            direction = delta > 0 ? "在上升" : "在下降"
+        }
+        return "最近 \(points.count) 天可放心花\(direction)"
+    }
+
     /// 换一份趋势数组（保留其他字段）。读写路径用：先沿用历史点，再追加当天点。
     func replacingTrend(_ points: [TrendPoint]?) -> WidgetSnapshot {
         WidgetSnapshot(

@@ -77,6 +77,9 @@ struct YuzhangSummaryWidgetView: View {
                 if let trend = snapshot.safeToSpendTrend, trend.count > 1 {
                     TrendBars(points: trend)
                         .frame(height: 18)
+                        // 趋势条本身是纯视觉元素：给 VoiceOver 一句话，而不是让它去读 7 个数字。
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(WidgetSnapshot.trendSummary(trend) ?? "最近 7 天趋势")
                 }
                 if let alert = snapshot.budgetAlert {
                     Text(alert).font(.caption2).foregroundStyle(.orange)
