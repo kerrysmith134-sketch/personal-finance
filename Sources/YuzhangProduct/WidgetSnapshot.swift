@@ -194,3 +194,32 @@ public enum WidgetSnapshotStore {
         return age <= freshnessWindow && age >= 0 ? .fresh(snapshot) : .stale(snapshot, age: age)
     }
 }
+
+
+public extension WidgetSnapshot {
+    /// **账本不完整时的降级快照**：只写"发生了什么"，不写任何金额。
+    ///
+    /// 为什么不保留上一次的数字：小组件上的数字会被当成"现在有多少钱"，
+    /// 而账本不干净时那个数已经不可信（B-23/B-43 的同一原则）。
+    /// 版本/世代仍然写出去——恢复干净后能判断"这份降级快照对应哪一版"。
+    static func degraded(
+        ledgerVersion: Int64,
+        ledgerGeneration: Int64,
+        updatedAt: Date
+    ) -> WidgetSnapshot {
+        WidgetSnapshot(
+            safeToSpendText: "—",
+            monthSpentText: "—",
+            monthProgressPercent: 0,
+            healthText: "账本数据不完整，打开 App 查看",
+            updatedAt: updatedAt,
+            budgetAlert: nil,
+            // 与 `FinancialSnapshot.Completeness.degraded.rawValue` 一致。
+            // Product 不依赖 Finance（小组件只读 JSON），所以这里写字面量并注释来源。
+            dataCompleteness: "degraded",
+            safeToSpendIsApproximate: nil,
+            ledgerVersion: ledgerVersion,
+            ledgerGeneration: ledgerGeneration
+        )
+    }
+}

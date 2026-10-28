@@ -291,6 +291,29 @@ final class AppModel: RecordOrchestrationHost {
     }
     private(set) var askHistory: [AskExchange] = []
 
+    /// **上次回答的证据（来自持久化留痕）**：Ask 页打开时回读，
+    /// 让"昨天那个数怎么算的"在重启后仍能展开看（不只活到本次会话）。
+    private(set) var lastRunEvidence: AgentRunEvidence?
+
+    /// 回读最近一次 Agent 运行的证据。失败不打扰用户（只是没有这块信息）。
+    @MainActor
+    func loadLastRunEvidence() async {
+        guard let store else { return }
+        do {
+            guard let run = try await store.fetchAgentRuns(limit: 1).first else {
+                lastRunEvidence = nil
+                return
+            }
+            let tools = try await store.fetchAgentToolResults(runID: run.id)
+            let models = try await store.fetchAIRuns(agentRunID: run.id).map(\.model)
+            lastRunEvidence = AgentRunEvidence.make(
+                run: run, tools: tools, models: Array(Set(models)).sorted()
+            )
+        } catch {
+            YuzhangLog.warning("回读 Agent 证据失败：\(error)")
+        }
+    }
+
     /// 追问建议：基于上一轮的问题类型给出下一步最可能想问的。
     /// **只给真能答的**（见 AskSuggestions：答不了的问题宁可不提出，也别让用户点出死胡同）。
     var followUps: [String] {
@@ -2888,6 +2911,14 @@ final class AppModel: RecordOrchestrationHost {
     /// 只写展示文本，不写账本本体——这是隐私承诺下的最小暴露面。
     @MainActor
     func writeWidgetSnapshot() {
+        // **账本不干净 → 只写降级快照**（C-45/B-43）：小组件不发布金额。
+        guard verifiedLedgerView != nil else {
+            WidgetSnapshotStore.write(WidgetSnapshot.degraded(
+                ledgerVersion: ledgerVersion, ledgerGeneration: ledgerGeneration,
+                updatedAt: clock.now()
+            ))
+            return
+        }
         guard let state = homeState else { return }
         let safeText: String
         var safeIsApproximate: Bool?
@@ -4579,9 +4610,39 @@ struct RootView: View {
                                 askSuggestion("如果每月少花 500 会怎样？", icon: "wand.and.stars")
                             }
                             .padding(.top, 10)
+                            // 上次回答的证据（来自留痕）：重启后也能回看"那个数怎么来的"
+                            if let evidence = model.lastRunEvidence {
+                                DisclosureGroup {
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        ForEach(evidence.rows) { row in
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(Self.toolLabel(row.tool))
+                                                    .font(YZTypography.meta).foregroundStyle(.secondary)
+                                                if row.hasArguments {
+                                                    Text("参数 " + row.argumentsJSON)
+                                                        .font(.caption2).foregroundStyle(.tertiary)
+                                                }
+                                                Text("结果 " + row.preview)
+                                                    .font(.caption2).foregroundStyle(.tertiary)
+                                            }
+                                        }
+                                        if let note = evidence.degradedNote {
+                                            Text(note).font(.caption2).foregroundStyle(.tertiary)
+                                        }
+                                    }
+                                    .padding(.top, 4)
+                                } label: {
+                                    Label("上次回答的证据（\(evidence.headline)）",
+                                          systemImage: "clock.arrow.circlepath")
+                                        .font(YZTypography.meta)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .padding(.top, 16)
+                            }
                         }
                         .frame(maxWidth: .infinity)
                         .padding(.horizontal, YZSpacing.large)
+                        .task { await model.loadLastRunEvidence() }
                     } else {
                         // 对话历史（最新在下），Ask 是对话而不是一次性查询
                         ForEach(model.askHistory) { exchange in

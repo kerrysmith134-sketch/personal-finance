@@ -98,7 +98,9 @@ final class StoreKitPurchaseE2ETests: XCTestCase {
         // 退款/撤销 —— "白送 Pro" 最容易发生的地方
         try session.refundTransaction(identifier: UInt(transaction.id))
 
-        let entitlement = await waitForEntitlement(store, expectsPro: false)
+        // 撤销事务的传播比购买更慢（实测偶发超过 5s，尤其紧跟全量单测之后跑）。
+        // 这不是放宽断言：期望值仍是 isPro == false，只是给 StoreKit 更长的时间把撤销推过来。
+        let entitlement = await waitForEntitlement(store, expectsPro: false, timeout: 20)
         XCTAssertFalse(entitlement.isPro, "退款后仍然放行 = 白送 Pro")
     }
 

@@ -127,23 +127,23 @@ final class AppServices: @unchecked Sendable {
         // **与 App 同一口径**（C-45/M）：优先用已验证账本视图——Siri 这条路径
         // 也要"账户/交易/事件同源且完整"才发布数字；没有视图就退回带 completeness 的入口
         //（快照会自己标 degraded，引擎只给"约"或拒绝）。
-        let view = try? await store.verifiedLedgerView()
-        let input: SafeToSpendInput
-        if let view {
-            input = SafeToSpendInputBuilder.build(
-                view: view,
-                recurring: recurring, incomeModel: incomeModel, goals: goals,
-                bufferMinor: buffer, reference: Date(), currency: .cny,
-                snapshot: snapshot
-            )
-        } else {
-            input = SafeToSpendInputBuilder.build(
-                transactions: transactions, accounts: accounts, categories: categories,
-                recurring: recurring, incomeModel: incomeModel, goals: goals,
-                bufferMinor: buffer, reference: Date(), currency: .cny,
-                snapshot: snapshot
-            )
+        // **没有干净视图就明说**（C-45）：Siri 这条路径也不拿残缺数据算数字。
+        // 少一个分支，也就少一条"看起来能答、其实用了脏数据"的路。
+        let view: VerifiedLedgerView
+        do {
+            guard let loaded = try await store.verifiedLedgerView() else {
+                return "你的账本里有没修好的数据，先打开 App 修一下，我才能算清楚。"
+            }
+            view = loaded
+        } catch {
+            return "暂时读不到你的账本（\(error.localizedDescription)）。打开 App 看一眼更清楚。"
         }
+        let input = SafeToSpendInputBuilder.build(
+            view: view,
+            recurring: recurring, incomeModel: incomeModel, goals: goals,
+            bufferMinor: buffer, reference: Date(), currency: .cny,
+            snapshot: snapshot
+        )
         switch SafeToSpendEngine.compute(input) {
         // 金额直接走 MoneyText（自带 ¥）——**调用点不要再补 ¥**。
         // 此前这里写的是 "约 ¥\(yuanText(...))"，而 yuanText 已经返回带 ¥ 的串，

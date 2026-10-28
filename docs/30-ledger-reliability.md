@@ -898,6 +898,32 @@ public var accounts:    [Account]       { verifiedView?.accounts ?? [] }
 
 **测试**：`AgentToolDetailTests`（3：折行截断、短串不截、空参数判定）+ AI 侧工具夹具改为传视图。
 
+## 阶段 O：小组件降级、证据回读、Siri 分支收敛（2026-10-28）
+
+### ① 小组件不再发布不干净账本的金额
+
+`WidgetSnapshot.degraded(ledgerVersion:ledgerGeneration:updatedAt:)`：只写"—"与
+"账本数据不完整，打开 App 查看"，`dataCompleteness = degraded`，不写任何金额。
+`writeWidgetSnapshot()` 在 `verifiedLedgerView == nil` 时直接写这份降级快照。
+
+> 为什么不保留上一次的数字：小组件上的数会被当成"现在有多少钱"，
+> 而账本不干净时那个数已经不可信（与 B-23/B-43 同一原则）。
+
+### ② Ask 证据可回读（重启后仍能看）
+
+- `AgentRunEvidence`（Product）：从 `agent_runs` + `agent_tool_results` + `ai_runs` 生成
+  一行总览（时间 · 工具数 · 模型 · 是否断点续跑）+ 每条工具的参数/输出预览 + 降级说明；
+- AppModel `loadLastRunEvidence()`：Ask 页 `.task` 时回读最近一次运行；
+- 空态页展示"上次回答的证据（…）"折叠区——**不再只活到本次会话**。
+
+### ③ Siri 分支收敛
+
+`QuickRecordIntent` 删掉"没有视图就退回裸入口"的分支：读不到 `verifiedLedgerView` 时
+直接回"账本里有没修好的数据，先打开 App 修一下"。少一个分支，就少一条"看起来能答、其实用了脏数据"的路。
+
+**测试**：`AgentRunEvidenceTests`（3：总览、行预览/空参数、降级说明）、
+`AgentToolDetailTests`（3，复用）、`AgentToolGateTests` 工具拒绝路径保持。
+
 ## 下一步（阶段 B/C/D 的入口）
 
 按收敛方案与三份核实报告的交叉结论，优先级如下（**每条都要有失败注入或等价证明**）：
