@@ -385,6 +385,26 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory, Benefic
         }
     }
 
+    /// 期初余额（onboarding / 用户在「我的」里改期初）：更新 `initial_balance_minor`。
+    /// **不产生经济事件**——期初是余额重放的起点（FinancialStateEngine 从它起算），
+    /// 改它 = 改所有余额的基准；和 renameAccount 一样 bump ledger 版本触发下游重算。
+    public func setInitialBalance(accountID: AccountID, minor: Int64) async throws {
+        guard minor >= 0 else { throw LedgerError.invalidAmount }
+        try db.execute("BEGIN IMMEDIATE")
+        do {
+            try db.run("UPDATE accounts SET initial_balance_minor = ?, updated_at = ? WHERE id = ?",
+                       [.int(minor), .text(ISO8601.string(from: Date())), .text(accountID.rawValue.uuidString)])
+            if db.changes > 0 {
+                _ = try advanceLedgerVersionLocked()
+                _ = try advanceAnalysisVersionLocked()
+            }
+            try db.execute("COMMIT")
+        } catch {
+            try? db.execute("ROLLBACK")
+            throw error
+        }
+    }
+
     /// 单笔交易元数据修正（分类/备注——金额与方向不可就地改：改金额 = 删除重记，
     /// 保持 Ledger 不变量；Correction 对象属 Sprint 97 缺环的后续实现）。
     public func updateTransactionMetadata(_ id: TransactionID, categoryID: CategoryID?, note: String?) async throws {

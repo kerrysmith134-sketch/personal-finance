@@ -11,6 +11,9 @@ struct OnboardingView: View {
     @Environment(AppModel.self) private var model
     /// QA/截图：yuzhang.debugOnboardingPage=N 直接从第 N 页开始（正常用户从 0 开始）。
     @State private var page = DebugFlags.int("yuzhang.debugOnboardingPage") ?? 0
+    /// 期初现金（可选）：用户实测"首屏可放心使用永远是 0"——新用户没有收入记录，
+    /// 余额必然是 0。引导时问一句，Safe-to-Spend 立刻就有意义。
+    @State private var cashYuanText = ""
 
     var body: some View {
         VStack(spacing: 28) {
@@ -32,8 +35,11 @@ struct OnboardingView: View {
                     withAnimation { page += 1 }
                 } else {
                     Haptics.success()
+                    let cash = cashYuanText
                     model.recordLegalConsent()
-                    model.completeOnboarding()
+                    Task {
+                        await model.completeOnboarding(cashYuanText: cash)
+                    }
                 }
             }
             .buttonStyle(.borderedProminent)
@@ -114,6 +120,16 @@ struct OnboardingView: View {
     private var getStarted: some View {
         VStack(alignment: .leading, spacing: 20) {
             Text("关于「智能」与边界").font(.title2.bold())
+            // 期初现金：让"可放心使用"从第一秒起就不是 0（可跳过）
+            VStack(alignment: .leading, spacing: 8) {
+                Text("现在手头的现金大约有多少？（可选）").font(.subheadline)
+                TextField("例如 5000", text: $cashYuanText)
+                    .keyboardType(.decimalPad)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(maxWidth: 180)
+                Text("填了它，「可放心使用」立刻就有意义；跳过则从 0 开始，随时可在账本页「校准」。")
+                    .font(YZTypography.meta).foregroundStyle(.tertiary)
+            }
             Text("建议开启每周财务摘要：每周日晚 8 点，一条消息告诉你这周的钱去了哪。随时可在「我的」里关闭。")
             Text(LegalText.aiOptionalNotice)
                 .font(.footnote).foregroundStyle(.secondary)

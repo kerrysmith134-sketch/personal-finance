@@ -419,9 +419,23 @@ final class AppModel: RecordOrchestrationHost {
         acceptedVersion: UserDefaults.standard.string(forKey: LegalConsent.acceptedPolicyVersionKey)
     )
 
-    func completeOnboarding() {
+    func completeOnboarding(cashYuanText: String = "") async {
         UserDefaults.standard.set(true, forKey: "yuzhang.onboarding.done")
         onboardingDone = true
+        // **期初余额**（用户实测：首屏可放心使用永远 0）——
+        // 新用户没有收入记录，现金账户余额=0，Safe-to-Spend 无可避免地是 0。
+        // 引导时问一句"现在现金有多少"，它立刻就活了。
+        let trimmed = cashYuanText.replacingOccurrences(of: ",", with: "").trimmingCharacters(in: .whitespaces)
+        guard let yuan = Double(trimmed), yuan > 0 else { return }
+        do {
+            let accounts = try await store?.fetchAccounts() ?? []
+            guard let cash = accounts.first(where: { $0.isDefault }) ?? accounts.first,
+                  cash.type == .cash || cash.type == .eWallet else { return }
+            try await store?.setInitialBalance(accountID: cash.id, minor: Int64((yuan * 100).rounded()))
+            await refresh()
+        } catch {
+            notice("期初余额没设上（不影响其它功能）：\(error.localizedDescription)", isError: true)
+        }
     }
 
     /// 同步系统通知权限状态（进入「我的」页时调用）。

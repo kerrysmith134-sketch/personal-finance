@@ -93,6 +93,9 @@ public protocol LedgerPort: Sendable {
     func fetchAccounts() async throws -> [Account]
     /// 单账户读取：余额校准要由此取账户币种（返回 nil = 不存在或坏行被隔离）。
     func fetchAccount(_ id: AccountID) async throws -> Account?
+    /// **期初余额**（onboarding/校准）：修正 `initial_balance_minor`。
+    /// 不产生任何经济事件——期初是重放的起点，改它 = 改所有余额的基准（重放口径随之正确）。
+    func setInitialBalance(accountID: AccountID, minor: Int64) async throws
     /// 事件重放输入：余额校准要由此算「系统当前余额」。
     func fetchEvents() async throws -> [EconomicEvent]
     func currentLedgerVersion() async throws -> Int64

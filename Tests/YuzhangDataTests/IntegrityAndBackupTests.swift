@@ -1,6 +1,8 @@
 import XCTest
 import Foundation
 import YuzhangDomain
+import YuzhangFinance
+import YuzhangShared
 @testable import YuzhangData
 
 /// 坏行隔离 + 迁移前备份（外部审阅 2026-10 抓到的两个数据完整性缺口）。
@@ -120,5 +122,43 @@ final class IntegrityAndBackupTests: XCTestCase {
         _ = try LedgerStore(path: freshPath)
         let backupPath = freshPath + ".backup-v0"
         XCTAssertFalse(FileManager.default.fileExists(atPath: backupPath))
+    }
+}
+
+// MARK: 期初余额（onboarding 的「现在手头有多少现金」）
+
+extension IntegrityAndBackupTests {
+    /// 期初余额改的是**重放起点**：余额立刻生效，且不产生任何经济事件
+    /// （期初不是收入——否则等于把家底记成一笔进账，Safe-to-Spend 虚高）。
+    func testSetInitialBalanceMovesReplayBaseWithoutEvents() async throws {
+        _ = try await recordCashExpense()
+        let accounts = try await store.fetchAccounts()
+        let cashID = try XCTUnwrap(accounts.first).id
+        let before = try await store.fetchEvents().count
+
+        try await store.setInitialBalance(accountID: cashID, minor: 5_000)
+
+        let events = try await store.fetchEvents()
+        XCTAssertEqual(events.count, before, "期初不是事件，绝不能被当成一笔收入")
+        let replayed = try FinancialStateEngine.replay(
+            accounts: try await store.fetchAccounts(), events: events, ledgerVersion: 0
+        )
+        // 期初改设 5000，覆盖创建时的 10000；再减此前那笔消费 4500 → 500
+        let balance = try XCTUnwrap(replayed.balance(of: cashID))
+        XCTAssertEqual(balance.minorUnits, 500, "实际：\(balance.minorUnits)")
+
+        // 期初必须持久化（重装后重放仍从它起算）
+        let reloaded = try LedgerStore(path: path)
+        let persisted = try await reloaded.fetchAccounts().first { $0.id == cashID }
+        XCTAssertEqual(persisted?.initialBalanceMinor, 5_000)
+    }
+
+    /// 期初余额非法输入（负数）拒绝。
+    func testNegativeInitialBalanceRejected() async throws {
+        let cashID = try await recordCashExpense()
+        do {
+            try await store.setInitialBalance(accountID: cashID, minor: -1)
+            XCTFail("负数期初应当抛错")
+        } catch { _ = error }
     }
 }
