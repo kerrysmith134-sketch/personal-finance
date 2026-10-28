@@ -65,7 +65,7 @@ final class RestoreClearsStaleTracesTests: XCTestCase {
         // 恢复
         let decoded = try LedgerExporter.decodeBackup(backup)
         _ = decoded
-        _ = try await target.restoreBackup(
+        let report = try await target.restoreBackup(
             accounts: decoded.accounts, transactions: decoded.transactions, events: decoded.events,
             categoryNames: decoded.categoryNames ?? [:], merchantNames: decoded.merchantNames ?? [:],
             personalization: decoded.personalization
@@ -74,6 +74,7 @@ final class RestoreClearsStaleTracesTests: XCTestCase {
         let runsAfter = try await count(target, "agent_runs")
         let toolsAfter = try await count(target, "agent_tool_results")
         let batchesAfter = try await count(target, "import_batches")
+        XCTAssertEqual(report.staleTracesCleared, 3, "报告要如实写出作废了几条（运行+工具结果+导入批次）")
         XCTAssertEqual(runsAfter, 0, "恢复后不得保留指向旧账本的运行留痕")
         XCTAssertEqual(toolsAfter, 0, "工具输出（含金额）必须作废")
         XCTAssertEqual(batchesAfter, 0, "恢复后导入批次上下文失效")

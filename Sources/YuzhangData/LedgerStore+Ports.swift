@@ -1571,6 +1571,12 @@ public struct RestoreReport: Hashable, Sendable {
     public var merchantsReused = 0
     public var danglingMerchantReferences = 0
 
+    /// 恢复时作废的旧留痕条数（Agent 运行 + 工具结果 + 导入批次）。
+    ///
+    /// 必须**报出来**：用户可能刚看到过"上次回答的证据"，恢复后它消失了——
+    /// 如果他不知道为什么，会以为程序丢数据；说清"这是恢复的语义"才是诚实的。
+    public var staleTracesCleared = 0
+
     /// 恢复后的账本版本。
     ///
     /// 为什么必须报出来：恢复是"账本内容整体变化"，若版本不变，
@@ -1790,7 +1796,9 @@ extension LedgerStore {
             // · import_batches 是"进行中的导入"上下文，恢复后必然失效。
             // · ai_runs **不清**：它只有哈希与模型标识（不含金额），属于审计链，恢复不该删审计。
             for table in ["agent_tool_results", "agent_runs", "import_batches"] {
+                let before = try db.scalarInt("SELECT COUNT(*) AS v FROM \(table)") ?? 0
                 try db.execute("DELETE FROM \(table)")
+                report.staleTracesCleared += Int(before)
             }
             if report.insertedTotal > 0 || report.personalizationRestored > 0 {
                 let version = try advanceLedgerVersionLocked()

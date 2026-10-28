@@ -2866,6 +2866,10 @@ final class AppModel: RecordOrchestrationHost {
             if !report.inconsistencies.isEmpty {
                 message += "。有 \(report.inconsistencies.count) 处不一致已跳过：\(report.inconsistencies.first ?? "")"
             }
+            // 旧留痕被作废要说原因：否则用户看到"上次回答的证据"消失，会以为程序丢数据
+            if report.staleTracesCleared > 0 {
+                message += "；恢复语义是回到备份那一刻，已作废 \(report.staleTracesCleared) 条旧问答留痕"
+            }
             // 个人化数据的恢复量要**如实报**：用户有权知道"学到的东西回来了多少"
             if report.personalizationRestored > 0 {
                 message += "；另恢复了 \(report.personalizationRestored) 项个人化数据（标签/学到的词/小票明细）"
