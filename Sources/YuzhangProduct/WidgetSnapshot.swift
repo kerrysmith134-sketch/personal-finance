@@ -164,6 +164,16 @@ public enum WidgetSnapshotStore {
     /// 而将来做小组件的人会以为通道已经通了。现在可以显式问它。
     public static var isAvailable: Bool { containerURL != nil }
 
+    /// 给设置页看的**一句话状态**：小组件到底能不能更新，以及为什么。
+    ///
+    /// 为什么必须写出来：App Groups 未启用时小组件永远显示"打开 App 同步"，
+    /// 用户会以为小组件坏了；而真正原因（签名里没有 application-groups）只有日志里有。
+    public static var availabilitySummary: String {
+        isAvailable
+            ? "可用（小组件会随记账更新）"
+            : "不可用：签名里没有 App Groups（需在开发者后台为 App ID 启用 group.app.yuzhang.shared）"
+    }
+
     /// App 侧：刷新/退后台时写快照。
     /// App Group 不可用时（未配置签名、或未在开发者后台创建该 Group）跳过并留日志——
     /// 小组件显示引导态，问题在日志里可见，而不是"悄悄没有数据"。

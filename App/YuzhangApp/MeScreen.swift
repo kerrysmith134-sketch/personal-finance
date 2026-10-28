@@ -690,6 +690,9 @@ struct AboutPrivacyScreen: View {
                 LabeledContent {
                     Text(model.networkUsageSummary).foregroundStyle(.secondary)
                 } label: { Label("联网状态", systemImage: "wifi") }
+                LabeledContent {
+                    Text(WidgetSnapshotStore.availabilitySummary).foregroundStyle(.secondary)
+                } label: { Label("小组件", systemImage: "square.grid.2x2") }
                 Toggle(isOn: Binding(
                     get: { model.spotlightIndexingEnabled },
                     set: { model.spotlightIndexingEnabled = $0 }

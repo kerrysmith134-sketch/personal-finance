@@ -34,3 +34,17 @@ final class WidgetSnapshotVersionAndPrecisionTests: XCTestCase {
         XCTAssertNil(snapshot.safeToSpendIsApproximate)
     }
 }
+
+/// 小组件在设置页的状态说明：必须**说清为什么不可用**，而不是只说"不可用"。
+final class WidgetAvailabilitySummaryTests: XCTestCase {
+    func testAvailabilitySummaryExplainsReasonWhenUnavailable() {
+        let summary = WidgetSnapshotStore.availabilitySummary
+        if WidgetSnapshotStore.isAvailable {
+            XCTAssertTrue(summary.contains("可用"), summary)
+        } else {
+            XCTAssertTrue(summary.contains("不可用"), summary)
+            XCTAssertTrue(summary.contains("App Groups"), "必须写出真正原因：\(summary)")
+            XCTAssertTrue(summary.contains("group.app.yuzhang.shared"), "指出具体要启用的 Group：\(summary)")
+        }
+    }
+}
