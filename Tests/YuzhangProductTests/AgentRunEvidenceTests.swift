@@ -7,13 +7,17 @@ import YuzhangDomain
 final class AgentRunEvidenceTests: XCTestCase {
     private let runID = UUID()
 
-    private func makeRun(usedAI: Bool = true, degraded: String? = nil, resumed: Bool = false) -> AgentRunRecord {
+    private func makeRun(
+        usedAI: Bool = true, degraded: String? = nil, resumed: Bool = false,
+        ledgerVersion: Int64? = nil
+    ) -> AgentRunRecord {
         AgentRunRecord(
             id: runID, questionHash: "h",
             startedAt: Date(timeIntervalSince1970: 1_760_000_000),
             elapsedSeconds: 1.2, planningRetries: 0,
             resumedFromCheckpoint: resumed, degradedReason: degraded,
-            usedAI: usedAI, toolNames: ["safe_to_spend", "get_budgets"]
+            usedAI: usedAI, toolNames: ["safe_to_spend", "get_budgets"],
+            ledgerVersion: ledgerVersion
         )
     }
 
@@ -32,6 +36,12 @@ final class AgentRunEvidenceTests: XCTestCase {
         XCTAssertTrue(evidence.headline.contains("2 个工具"), evidence.headline)
         XCTAssertTrue(evidence.headline.contains("deepseek-chat"), evidence.headline)
         XCTAssertNil(evidence.degradedNote)
+    }
+
+    /// 证据必须标出"当时是哪一版账本"，否则事后看到的是两版数据混在一起的结论。
+    func testHeadlineIncludesLedgerVersion() {
+        let evidence = AgentRunEvidence.make(run: makeRun(ledgerVersion: 41), tools: [], models: [])
+        XCTAssertTrue(evidence.headline.contains("账本 v41"), evidence.headline)
     }
 
     func testRowsCarryPreviewsAndArguments() {

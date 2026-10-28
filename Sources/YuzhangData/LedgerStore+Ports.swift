@@ -1783,6 +1783,15 @@ extension LedgerStore {
             // 此前恢复全程不更新 `current_version`：恢复成功但版本不变，
             // 于是缓存/Widget/快照继续认为"数据没变"，拿旧结论当新结论用。
             // 重复导入同一份备份（无新增）则不推进——版本单调性不能被无变化的操作打破。
+            // **旧留痕随账本一起作废**（恢复语义：回到备份那一刻）。
+            //
+            // · agent_runs / agent_tool_results 里有**工具输出（金额）**，且指向恢复前的那版账本：
+            //   留着会让证据面板展示"已经不存在的钱"。
+            // · import_batches 是"进行中的导入"上下文，恢复后必然失效。
+            // · ai_runs **不清**：它只有哈希与模型标识（不含金额），属于审计链，恢复不该删审计。
+            for table in ["agent_tool_results", "agent_runs", "import_batches"] {
+                try db.execute("DELETE FROM \(table)")
+            }
             if report.insertedTotal > 0 || report.personalizationRestored > 0 {
                 let version = try advanceLedgerVersionLocked()
                 report.resultingLedgerVersion = version
