@@ -695,6 +695,9 @@ final class AppModel: RecordOrchestrationHost {
     /// 以金融版本为键的报表会一直显示旧数据（A-12/A-22）。
     private(set) var analysisVersion: Int64 = 0
 
+    /// 最近一次读取的完整性摘要（供同步重放路径做门禁，C-45）。
+    private(set) var integritySummary: LedgerIntegritySummary = .clean
+
     enum RefreshState: Equatable {
         case idle
         case ready
@@ -1690,6 +1693,7 @@ final class AppModel: RecordOrchestrationHost {
         do {
             let events = try await store.fetchEvents()
             let integrity = await store.integrityReport().summary
+            integritySummary = integrity
             financialSnapshot = try FinancialSnapshotBuilder.build(
                 accounts: loadedAccounts, events: events,
                 ledgerVersion: version, ledgerGeneration: generation, integrity: integrity
@@ -2988,11 +2992,17 @@ final class AppModel: RecordOrchestrationHost {
     }
 
     /// 单账户当前余额（重放派生；无事件数据时退回期初）。
+    /// 单账户当前余额；nil = 算不出来（账本不完整/事件未加载）。
+    ///
+    /// **不再退回期初余额**（C-45/B-23）：期初是"记账起点的假设"，不是"现在有多少钱"。
+    /// 拿它冒充当前余额，用户会以为账户里真有这些钱。
     @MainActor
-    func balanceYuan(for account: Account) -> Double {
-        guard let state = try? FinancialStateEngine.replay(accounts: accounts, events: cachedEvents, ledgerVersion: ledgerVersion),
-              let balance = state.balance(of: account.id) else {
-            return Double(account.initialBalanceMinor) / 100
+    func balanceYuan(for account: Account) -> Double? {
+        guard let state = try? FinancialStateEngine.replayVerified(
+            accounts: accounts, events: cachedEvents,
+            ledgerVersion: ledgerVersion, integrity: integritySummary
+        ), let balance = state.balance(of: account.id) else {
+            return nil
         }
         return Double(balance.minorUnits) / 100
     }
@@ -3006,7 +3016,10 @@ final class AppModel: RecordOrchestrationHost {
     }
 
     func accountBalances() -> [AccountBalanceView] {
-        guard let state = try? FinancialStateEngine.replay(accounts: accounts, events: cachedEvents, ledgerVersion: ledgerVersion) else {
+        guard let state = try? FinancialStateEngine.replayVerified(
+            accounts: accounts, events: cachedEvents,
+            ledgerVersion: ledgerVersion, integrity: integritySummary
+        ) else {
             return []
         }
         return accounts.compactMap { account in
@@ -3060,8 +3073,10 @@ final class AppModel: RecordOrchestrationHost {
                 balances[accountID] = SignedAmount(minorUnits: minor, currency: currency)
             }
         } else {
-            guard let state = try? FinancialStateEngine.replay(
-                accounts: accounts, events: cachedEvents, ledgerVersion: ledgerVersion
+            // 快照不可信时才回退；回退也要**已验证**（C-45）：脏账本不算报表。
+            guard let state = try? FinancialStateEngine.replayVerified(
+                accounts: accounts, events: cachedEvents,
+                ledgerVersion: ledgerVersion, integrity: integritySummary
             ) else { return nil }
             for account in accounts {
                 if let balance = state.balance(of: account.id) { balances[account.id] = balance }

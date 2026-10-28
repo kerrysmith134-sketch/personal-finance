@@ -139,24 +139,23 @@ public final class RecordPipeline: Sendable {
         // **重放必须给全部账户**：此前只传 `[account]`，只要用户有第二个账户（或有转账），
         // 其它账户的效应就会让 `replay` 抛 `unknownAccount` —— 校准对多账户用户完全不可用，
         // 而单账户测试正好漏掉了这个场景。
-        // **账本不完整时不对账**（B-09/C-41）：重放会静默跳过被隔离的坏事件，
-        // 基于这种"残缺余额"算出的差额会把错账写进账本。宁可拒绝并让用户先修数据。
-        if let reporting = ledgerIntegrity {
-            let summary = await reporting.integritySummary()
-            if !summary.isClean {
-                throw RecordPipelineError.ledgerIncomplete(
-                    reason: summary.degradationDescription ?? "账本存在被隔离的数据"
-                )
-            }
-        }
+        // **账本不完整时不对账**（B-09/C-41）：残缺余额算出的差额会把错账写进账本。
+        // 用"已验证重放"统一门禁（C-45），错误映射成用户能行动的文案。
+        let integritySummary = await ledgerIntegrity?.integritySummary() ?? .clean
         let accounts = try await ledger.fetchAccounts()
         // 先记下"我是基于哪个版本读的"：重放后、写入前若有人记账，版本会变，
         // 记账时的前置条件会拒绝这笔校准（B-08/B-26：并发校准不再各自基于旧余额各写一笔）。
         let versionBefore = try await ledger.currentLedgerVersion()
         let events = try await ledger.fetchEvents()
-        let state = try FinancialStateEngine.replay(
-            accounts: accounts, events: events, ledgerVersion: versionBefore
-        )
+        let state: FinancialState
+        do {
+            state = try FinancialStateEngine.replayVerified(
+                accounts: accounts, events: events,
+                ledgerVersion: versionBefore, integrity: integritySummary
+            )
+        } catch FinancialStateError.degradedLedger(let reason) {
+            throw RecordPipelineError.ledgerIncomplete(reason: reason)
+        }
         guard let current = state.balance(of: accountID) else {
             throw LedgerError.accountNotFound(accountID)
         }

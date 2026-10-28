@@ -35,6 +35,9 @@ public enum FinancialStateError: Error, Equatable, Sendable {
     case currencyMismatch(account: CurrencyCode, effect: CurrencyCode)
     /// 余额累加溢出。**必须失败**：截断/回绕会得到一个"看起来正常"的余额。
     case amountOverflow(accountID: AccountID)
+    /// 账本数据不完整（有被隔离的坏行），而调用方要求"已验证"的重放。
+    /// 它回答的是：**这份余额能不能被当作事实发布**。
+    case degradedLedger(reason: String)
 }
 
 public enum FinancialStateEngine {
@@ -90,6 +93,30 @@ public enum FinancialStateEngine {
         }
 
         return FinancialState(ledgerVersion: state.ledgerVersion, balances: Array(balances.values))
+    }
+
+    /// **已验证重放**：所有"要把余额当事实发布"的入口都应该用这个。
+    ///
+    /// 设计取舍（审计 C-45）：
+    ///   · `replay` 保持**纯函数**——完整性不是重放的计算输入，而是"输入集合的属性"
+    ///     （坏行已在 `fetchEvents` 被隔离）。纯函数才能支撑"重放 ≡ 增量"的性质测试，
+    ///     也可以被诊断/修复流程用来算"残缺余额"。
+    ///   · 但**只靠调用方自觉检查会漏**（本轮审计里校准就漏过）。所以另设此入口：
+    ///     生产路径默认 fail-closed，任何未显式处理的调用点都会抛错而不是发布残缺数字。
+    ///   · 需要 degraded 结果的入口（快照构建，目的是如实标 completeness）
+    ///     显式调用纯 `replay`，这是有意的"我知道自己在做什么"。
+    public static func replayVerified(
+        accounts: [Account],
+        events: [EconomicEvent],
+        ledgerVersion: Int64,
+        integrity: LedgerIntegritySummary
+    ) throws -> FinancialState {
+        guard integrity.isClean else {
+            throw FinancialStateError.degradedLedger(
+                reason: integrity.degradationDescription ?? "账本存在被隔离的数据"
+            )
+        }
+        return try replay(accounts: accounts, events: events, ledgerVersion: ledgerVersion)
     }
 
     /// 全量重放：从期初余额开始按事件顺序重算全部状态。

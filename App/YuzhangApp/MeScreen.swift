@@ -188,8 +188,9 @@ struct MeScreen: View {
                             .foregroundStyle(Color.accentColor)
                     }
                     Spacer()
-                    // 显示重放后的当前余额（与账本页一致）；账户管理场景看的就是「现在有多少钱」
-                    Text(YZMoney.format(yuan: model.balanceYuan(for: account)))
+                    // 显示重放后的当前余额（与账本页一致）；账户管理场景看的就是「现在有多少钱」。
+                    // 算不出来时显示「—」而不是期初余额（B-23/C-45）。
+                    Text(model.balanceYuan(for: account).map { YZMoney.format(yuan: $0) } ?? "—")
                         .monospacedDigit().foregroundStyle(.secondary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.75)   // 辅助功能大字号下宁可缩一点也不折行
