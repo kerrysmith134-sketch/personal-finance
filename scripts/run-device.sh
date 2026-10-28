@@ -66,12 +66,15 @@ team = sys.argv[1]
 path = "App/project.yml"
 s = open(path).read()
 if "DEVELOPMENT_TEAM" not in s:
+    # 注入到**所有** target 的 settings.base（主 App + 小组件扩展——
+    # 平行会话加入 yuzhangWidget 后，只注主 target 会让扩展报
+    # "No profiles for com.yuzhang.app.widget"，整机构建失败）。
     s = s.replace("""    settings:
       base:""", f"""    settings:
       base:
-        # 由 scripts/run-device.sh 自动写入（真机安装用；免费 Personal Team 亦可）
+        # 由 scripts/run-device.sh 自动写入（真机安装用）
         DEVELOPMENT_TEAM: {team}
-        CODE_SIGN_STYLE: Automatic""", 1)
+        CODE_SIGN_STYLE: Automatic""")
     open(path, "w").write(s)
 PY
   fi
@@ -90,6 +93,21 @@ fi
 ok "团队 $TEAM_ID"
 
 # ---------- 3. 生成工程（带上签名设置）----------
+# YZ_SKIP_WIDGET=1：临时摘掉小组件扩展（它的 profile 需要账号在线生成；
+# 账号会话不可用时真机验证 App 本体不该被挡）。默认不摘。
+if [[ "${YZ_SKIP_WIDGET:-0}" == "1" ]]; then
+  python3 - <<'PYEOF'
+path = "App/project.yml"
+s = open(path).read()
+s = s.replace("""      - target: yuzhangWidget
+        embed: true""", """      # - target: yuzhangWidget
+      #   embed: true""")
+s = s.replace("""        yuzhang: all
+        yuzhangWidget: all""", """        yuzhang: all
+        # yuzhangWidget: all   # YZ_SKIP_WIDGET""")
+open(path, "w").write(s)
+PYEOF
+fi
 step "生成 Xcode 工程"
 (cd App && "$XCODEGEN" generate >/dev/null)
 ok "工程已生成"
