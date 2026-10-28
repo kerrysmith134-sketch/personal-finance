@@ -18,15 +18,21 @@ public final class RecordingLLMGateway: LLMGateway, @unchecked Sendable {
     /// 此前审计里 `ai_runs.model` 恒为 `*/router`，于是出了问题没人能回答
     /// "这条回答到底是哪个模型产出的"——审计链最关键的一问。
     private let modelName: String?
+    /// 当前 Agent 运行 ID 的提供者（线程安全由调用方保证）。
+    /// 为什么用闭包而不是构造参数：gateway 在启动时创建、被多次运行复用，
+    /// 而"这次调用属于哪次运行"只有调度方知道。
+    private let agentRunIDProvider: @Sendable () -> UUID?
 
     public init(
         inner: any LLMGateway, recorder: any AIRunRecordingPort,
-        agent: String = "TransactionAgent", modelName: String? = nil
+        agent: String = "TransactionAgent", modelName: String? = nil,
+        agentRunIDProvider: @escaping @Sendable () -> UUID? = { nil }
     ) {
         self.inner = inner
         self.recorder = recorder
         self.agent = agent
         self.modelName = modelName
+        self.agentRunIDProvider = agentRunIDProvider
     }
 
     /// 审计里显示的模型标识：优先真实模型名，否则退回"provider/model"。
@@ -48,7 +54,8 @@ public final class RecordingLLMGateway: LLMGateway, @unchecked Sendable {
             schemaVersion: request.schemaVersion,
             inputHash: inputHash,
             status: .running,
-            startedAt: startedAt
+            startedAt: startedAt,
+            agentRunID: agentRunIDProvider()
         )
         try? await recorder.recordAIRun(run)
         do {
@@ -57,7 +64,8 @@ public final class RecordingLLMGateway: LLMGateway, @unchecked Sendable {
                 id: run.id, agent: run.agent, model: run.model, modelVersion: run.modelVersion,
                 promptVersion: run.promptVersion, schemaVersion: run.schemaVersion,
                 inputHash: inputHash, outputHash: Self.hash(String(describing: result)),
-                status: .completed, startedAt: startedAt, completedAt: Date()
+                status: .completed, startedAt: startedAt, completedAt: Date(),
+                agentRunID: agentRunIDProvider()
             )
             try? await recorder.recordAIRun(run)
             return result
@@ -67,7 +75,8 @@ public final class RecordingLLMGateway: LLMGateway, @unchecked Sendable {
                 promptVersion: run.promptVersion, schemaVersion: run.schemaVersion,
                 inputHash: inputHash,
                 status: .failed, error: String(describing: error),
-                startedAt: startedAt, completedAt: Date()
+                startedAt: startedAt, completedAt: Date(),
+                agentRunID: agentRunIDProvider()
             )
             try? await recorder.recordAIRun(run)
             throw error

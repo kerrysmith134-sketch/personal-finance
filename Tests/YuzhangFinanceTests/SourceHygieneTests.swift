@@ -613,6 +613,33 @@ extension SourceHygieneTests {
     ///
     /// 为什么用静态检查而不是运行时断言：这个错误的症状很绕——
     /// 把新迁移插到旧迁移之前，运行时**不会**报错，而是把 `user_version`
+    /// 情景推演与现金流轨迹是**发布数字**的引擎：必须从 `VerifiedLedgerView` 算（C-45 类型约束）。
+    /// 裸 `transactions/accounts` 入口留给纯计算与测试——生产路径用了就会让残缺数据变成预测。
+    func testPublishEnginesUseVerifiedView() throws {
+        let banned = ["ScenarioEngine.simulate(", "CashFlowTimelineEngine.project("]
+        var offenders: [String] = []
+        for directory in ["Sources", "App"] {
+            for file in swiftFiles(under: directory) {
+                let relative = file.path.replacingOccurrences(of: repositoryRoot.path + "/", with: "")
+                let content = try String(contentsOf: file, encoding: .utf8)
+                for needle in banned {
+                    var searchRange = content.startIndex..<content.endIndex
+                    while let found = content.range(of: needle, range: searchRange) {
+                        // 调用点后 400 字符内必须出现 `view:`（覆盖多行参数）
+                        let tail = content[found.upperBound...].prefix(400)
+                        if !tail.contains("view:") {
+                            let line = content[content.startIndex..<found.lowerBound].filter { $0 == "\n" }.count + 1
+                            offenders.append("\(relative):\(line)  \(needle)没有用 view:")
+                        }
+                        searchRange = found.upperBound..<content.endIndex
+                    }
+                }
+            }
+        }
+        XCTAssertTrue(offenders.isEmpty,
+                      "发布引擎必须走 VerifiedLedgerView 入口（C-45）：\(offenders)")
+    }
+
     /// C-45 的分层约定：**发布数字**的路径只允许调 `replayVerified`，
     /// 直接调纯 `replay` 必须显式登记并写明理由（否则就是"拿裸 events 当事实发布"）。
     ///

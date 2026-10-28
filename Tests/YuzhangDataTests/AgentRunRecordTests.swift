@@ -70,3 +70,30 @@ final class AgentRunRecordTests: XCTestCase {
         XCTAssertTrue(results.isEmpty)
     }
 }
+
+/// ai_runs ↔ agent_runs 关联：按运行 ID 查该次运行的全部模型调用。
+final class AIRunAgentLinkTests: XCTestCase {
+    func testFetchAIRunsByAgentRunID() async throws {
+        let store = try LedgerStore(inMemory: true)
+        let runID = UUID()
+        try await store.recordAgentRun(AgentRunRecord(
+            id: runID, questionHash: "h", startedAt: Date(), elapsedSeconds: 0.1,
+            planningRetries: 0, resumedFromCheckpoint: false, degradedReason: nil,
+            usedAI: true, toolNames: []
+        ))
+        func airRun(_ id: String, agentRunID: UUID?) -> AIRun {
+            AIRun(
+                agent: "AskAgent", model: "m", promptVersion: "p",
+                schemaVersion: "s", inputHash: id,
+                status: .completed, startedAt: Date(), agentRunID: agentRunID
+            )
+        }
+        try await store.recordAIRun(airRun("in-run", agentRunID: runID))
+        try await store.recordAIRun(airRun("other", agentRunID: UUID()))
+
+        let linked = try await store.fetchAIRuns(agentRunID: runID)
+        XCTAssertEqual(linked.count, 1)
+        XCTAssertEqual(linked.first?.inputHash, "in-run")
+        XCTAssertEqual(linked.first?.agentRunID, runID)
+    }
+}

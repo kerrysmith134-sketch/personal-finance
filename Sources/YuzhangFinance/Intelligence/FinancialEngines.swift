@@ -689,6 +689,30 @@ public enum GoalEngine {
 /// 首页卡片、Siri 快捷指令、Agent 工具都必须经由此处，否则口径必然分叉
 /// （规格：禁止任何模块重造 Safe-to-Spend 公式）。
 public enum SafeToSpendInputBuilder {
+    /// **已验证账本视图**入口（发布路径首选）：账户/交易/事件/版本同源且完整性干净。
+    ///
+    /// 与下面 `build(transactions:…)` 的关系：那个版本是"纯计算入口"（测试与离线分析用），
+    /// 它无法在类型上保证数据干净；生产路径应走这个。
+    public static func build(
+        view: VerifiedLedgerView,
+        recurring: [RecurringSeries],
+        incomeModel: IncomeModel?,
+        goals: [GoalDefinition],
+        bufferMinor: Int64?,
+        reference: Date,
+        currency: CurrencyCode,
+        calendar: Calendar = .current,
+        snapshot: FinancialSnapshot? = nil
+    ) -> SafeToSpendInput {
+        build(
+            transactions: view.transactions, accounts: view.accounts,
+            categories: view.categories, recurring: recurring,
+            incomeModel: incomeModel, goals: goals, bufferMinor: bufferMinor,
+            reference: reference, currency: currency, calendar: calendar,
+            snapshot: snapshot
+        )
+    }
+
     public static func build(
         transactions: [Transaction],
         accounts: [Account],

@@ -25,6 +25,28 @@ public struct CashFlowTimeline: Sendable {
 }
 
 public enum CashFlowTimelineEngine {
+    /// **已验证账本视图**入口（发布路径首选）。
+    public static func project(
+        view: VerifiedLedgerView,
+        recurring: [RecurringSeries],
+        expectedIncomeMinor: Int64?,
+        incomeDueDate: Date?,
+        bufferMinor: Int64?,
+        days: Int = 30,
+        reference: Date,
+        currency: CurrencyCode,
+        calendar: Calendar = .current,
+        availableCashMinor: Int64? = nil
+    ) -> CashFlowTimeline {
+        project(
+            accounts: view.accounts, transactions: view.transactions,
+            recurring: recurring, expectedIncomeMinor: expectedIncomeMinor,
+            incomeDueDate: incomeDueDate, bufferMinor: bufferMinor,
+            days: days, reference: reference, currency: currency,
+            calendar: calendar, availableCashMinor: availableCashMinor
+        )
+    }
+
     /// 起始余额同 Safe-to-Spend 口径（现金类账户 + 本月净流），
     /// 按「日均净节奏 + 已知周期扣费 + 预期收入到账」逐日推演。
     /// 纯只读推演（INV-06），不影响账本。

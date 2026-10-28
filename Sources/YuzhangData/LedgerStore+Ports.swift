@@ -107,7 +107,12 @@ extension LedgerStore: AIRunRecordingPort {
 
     public func recordAIRun(_ run: AIRun) async throws {
         try db.run(
-            "INSERT OR REPLACE INTO ai_runs (id,agent,model,model_version,prompt_version,schema_version,input_hash,output_hash,status,error,started_at,completed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            """
+            INSERT OR REPLACE INTO ai_runs
+              (id,agent,model,model_version,prompt_version,schema_version,
+               input_hash,output_hash,status,error,started_at,completed_at,agent_run_id)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """,
             [
                 .text(run.id.uuidString), .text(run.agent), .text(run.model),
                 run.modelVersion.map { .text($0) } ?? .null,
@@ -116,8 +121,39 @@ extension LedgerStore: AIRunRecordingPort {
                 .text(run.status.rawValue), run.error.map { .text($0) } ?? .null,
                 .text(ISO8601.string(from: run.startedAt)),
                 run.completedAt.map { .text(ISO8601.string(from: $0)) } ?? .null,
+                run.agentRunID.map { .text($0.uuidString) } ?? .null,
             ]
         )
+    }
+
+    /// 某次 Agent 运行关联的模型调用（审计追溯用）。
+    public func fetchAIRuns(agentRunID: UUID) async throws -> [AIRun] {
+        try db.rows(
+            "SELECT * FROM ai_runs WHERE agent_run_id = ? ORDER BY started_at",
+            [.text(agentRunID.uuidString)]
+        ).compactMap { row in
+            guard let id = row["id"]?.text.flatMap(UUID.init(uuidString:)),
+                  let agent = row["agent"]?.text,
+                  let model = row["model"]?.text,
+                  let prompt = row["prompt_version"]?.text,
+                  let schema = row["schema_version"]?.text,
+                  let inputHash = row["input_hash"]?.text,
+                  let statusRaw = row["status"]?.text,
+                  let status = AIRun.Status(rawValue: statusRaw),
+                  let startedRaw = row["started_at"]?.text,
+                  let started = ISO8601.date(from: startedRaw) else { return nil }
+            return AIRun(
+                id: id, agent: agent, model: model,
+                modelVersion: row["model_version"]?.text,
+                promptVersion: prompt, schemaVersion: schema,
+                inputHash: inputHash,
+                outputHash: row["output_hash"]?.text,
+                status: status, error: row["error"]?.text,
+                startedAt: started,
+                completedAt: row["completed_at"]?.text.flatMap(ISO8601.date(from:)),
+                agentRunID: row["agent_run_id"]?.text.flatMap(UUID.init(uuidString:))
+            )
+        }
     }
 }
 

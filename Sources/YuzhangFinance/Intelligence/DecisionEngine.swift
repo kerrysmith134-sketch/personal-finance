@@ -90,6 +90,26 @@ public struct DecisionAnswer: Hashable, Sendable {
 }
 
 public enum DecisionEngine {
+    /// **已验证账本视图**入口（发布路径首选）：数据同源 + 完整性干净。
+    public static func evaluate(
+        question: String,
+        view: VerifiedLedgerView,
+        recurring: [RecurringSeries],
+        constitutionBufferMinor: Int64?,
+        reference: Date,
+        currency: CurrencyCode,
+        timeZone: TimeZone,
+        availableCashMinor: Int64?,
+        dataCompleteness: FinancialSnapshot.Completeness
+    ) -> DecisionAnswer {
+        evaluate(
+            question: question, transactions: view.transactions, accounts: view.accounts,
+            recurring: recurring, constitutionBufferMinor: constitutionBufferMinor,
+            reference: reference, currency: currency, timeZone: timeZone,
+            availableCashMinor: availableCashMinor, dataCompleteness: dataCompleteness
+        )
+    }
+
     /// 是否为「能不能买/该不该」类问题（路由）。
     public static func isDecisionQuestion(_ question: String) -> Bool {
         let q = question.lowercased()

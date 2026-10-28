@@ -328,8 +328,9 @@ public enum AgentRuntime {
             if let outcome = checkCancellation("已取消") { return outcome }
             if executedCalls.contains(call) {
                 // 断点续跑：**优先复用检查点里的真实输出**（P1-4）——
-                // 工具可能是非纯的（读库/依赖当前时间），重跑得到的未必是上次那一份；
-                // 检查点里有就用它，没有才退回确定性重跑。
+                // 工具可能是非纯的（读库/依赖当前时间），重跑得到的未必是上次那一份。
+                // `results` 已从检查点预填，这里避免重复追加。
+                if results.contains(where: { $0.call == call }) { continue }
                 if let saved = resumedToolResults.first(where: { $0.call == call }) {
                     results.append(saved)
                 } else if let tool = availableTools.first(where: { $0.name == call.tool }) {

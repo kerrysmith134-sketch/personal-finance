@@ -86,7 +86,13 @@ final class AgentToolContractTests: XCTestCase {
             merchantNames: [:],
             reference: reference, timeZone: TimeZone(identifier: "Asia/Shanghai")!,
             availableCashMinor: 0,
-            dataCompleteness: .complete
+            dataCompleteness: .complete,
+            verifiedView: VerifiedLedgerView(
+                accounts: [account], transactions: txs, events: [],
+                categories: categories, beneficiaryTags: [],
+                ledgerVersion: 1, ledgerGeneration: 0, analysisVersion: 0,
+                integrity: .clean
+            )
         )
     }
 

@@ -30,6 +30,9 @@ public struct AgentSnapshot: Sendable {
     public var availableCashMinor: Int64? = nil
     /// 账本完整性：`unknown`/`degraded` 时不该发布确定性推演（B-40/B-43）。
     public var dataCompleteness: FinancialSnapshot.Completeness = .unknown
+    /// **已验证账本视图**：情景推演必须从它算（C-45 类型约束）。
+    /// nil = 账本不完整 → 工具拒绝给数字，而不是用裸 transactions 硬算。
+    public var verifiedView: VerifiedLedgerView?
 
     public init(
         transactions: [Transaction], categories: [CategoryRecord], accounts: [Account],
@@ -40,7 +43,8 @@ public struct AgentSnapshot: Sendable {
         merchantNames: [MerchantID: String] = [:],
         reference: Date, timeZone: TimeZone,
         availableCashMinor: Int64? = nil,
-        dataCompleteness: FinancialSnapshot.Completeness = .unknown
+        dataCompleteness: FinancialSnapshot.Completeness = .unknown,
+        verifiedView: VerifiedLedgerView? = nil
     ) {
         self.transactions = transactions
         self.categories = categories
@@ -59,6 +63,7 @@ public struct AgentSnapshot: Sendable {
         self.timeZone = timeZone
         self.availableCashMinor = availableCashMinor
         self.dataCompleteness = dataCompleteness
+        self.verifiedView = verifiedView
     }
 }
 
@@ -294,10 +299,13 @@ public enum AgentTools {
                 guard verdict.allowsAnyConclusion else {
                     return "{\"available\":false,\"reason\":\"账本数据不完整，暂不做推演\"}"
                 }
+                // 只从已验证视图推演（C-45）：没有它就不给数字。
+                guard let view = snapshot.verifiedView else {
+                    return "{\"available\":false,\"reason\":\"账本数据不完整，暂不做推演\"}"
+                }
                 let result = ScenarioEngine.simulate(
                     question: question,
-                    transactions: snapshot.transactions,
-                    accounts: snapshot.accounts,
+                    view: view,
                     goals: snapshot.goals.map(\.goal),
                     bufferMinor: snapshot.bufferMinor ?? 0,
                     reference: snapshot.reference,

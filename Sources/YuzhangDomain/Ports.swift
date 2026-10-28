@@ -442,12 +442,15 @@ public struct AIRun: Hashable, Codable, Sendable {
     public let error: String?
     public let startedAt: Date
     public let completedAt: Date?
+    /// 这条模型调用属于哪次 Agent 运行（`agent_runs.id`）。
+    /// 打通之后，"某次回答用了哪些模型调用"可一键追溯（此前两条链各自独立）。
+    public let agentRunID: UUID?
 
     public init(
         id: UUID = UUID(), agent: String, model: String, modelVersion: String? = nil,
         promptVersion: String, schemaVersion: String, inputHash: String,
         outputHash: String? = nil, status: Status, error: String? = nil,
-        startedAt: Date, completedAt: Date? = nil
+        startedAt: Date, completedAt: Date? = nil, agentRunID: UUID? = nil
     ) {
         self.id = id
         self.agent = agent
@@ -461,6 +464,7 @@ public struct AIRun: Hashable, Codable, Sendable {
         self.error = error
         self.startedAt = startedAt
         self.completedAt = completedAt
+        self.agentRunID = agentRunID
     }
 }
 

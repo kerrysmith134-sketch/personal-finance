@@ -4,7 +4,7 @@ import Foundation
 // 001 基线对应 Migrations/001_initial.sql；两处必须同步维护（测试校验一致性）。
 
 enum Migrations {
-    static let latestVersion: Int64 = 24
+    static let latestVersion: Int64 = 25
 
     static let migration001 = """
     -- 语账 Ledger 基线（Truth 表族 + 版本表）
@@ -240,6 +240,15 @@ enum Migrations {
             try applyStep(db, migration024AgentRunRecords, toVersion: 24)
         }
 
+        if current < 25 {
+            // 025：模型调用归属到 Agent 运行（ai_runs.agent_run_id）。
+            // 不用外键：ai_runs（003）早于 agent_runs（024）建表，SQLite 的 ALTER 加不了外键；
+            // 关联由写入方保证（RecordingLLMGateway 从当前运行上下文取）。
+            try applyAddColumn(db, migration025AIRunAgentLink, toVersion: 25, guardedColumns: [
+                (table: "ai_runs", column: "agent_run_id"),
+            ])
+        }
+
         // **每次打开都对账与校验**（不只升级时）：
         //  · 表重建类迁移会连带丢掉旧索引，而已经升到最新版的库不会重跑迁移——
         //    只靠迁移修不回来（版本号早就是 19 了）。
@@ -299,6 +308,7 @@ enum Migrations {
             ("recurring_plans", "beneficiary_tag_id"),
             ("ledger_metadata", "ledger_generation"),
             ("ledger_metadata", "analysis_version"),
+            ("ai_runs", "agent_run_id"),
         ]
         for expected in columns {
             let rows = try db.rows(
@@ -494,6 +504,9 @@ enum Migrations {
     -- 否则新装/升级用户的 schema 与版本号不一致（版本 19，索引缺失）。
     CREATE INDEX idx_transactions_beneficiary ON transactions(beneficiary_tag_id);
     """
+
+    /// 025：`ai_runs.agent_run_id`。
+    static let migration025AIRunAgentLink = "ALTER TABLE ai_runs ADD COLUMN agent_run_id TEXT"
 
     /// 024：Agent 运行与工具结果留痕。
     static let migration024AgentRunRecords = """

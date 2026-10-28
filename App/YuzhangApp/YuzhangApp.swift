@@ -698,6 +698,10 @@ final class AppModel: RecordOrchestrationHost {
 
     /// 最近一次读取的完整性摘要（诊断用）。
     private(set) var integritySummary: LedgerIntegritySummary = .clean
+    /// 当前正在执行的 Agent 运行 ID（供 `RecordingLLMGateway` 给模型调用打归属）。
+    /// 用锁而不是 actor：provider 是同步闭包，会在任意异步点被调用。
+    private let currentAgentRunID = OSAllocatedUnfairLock<UUID?>(initialState: nil)
+
     /// 最近一次一致读得到的**已验证账本视图**（账户/交易/事件/版本同源 + 完整性干净）。
     /// nil = 账本有坏行，发布路径应拒绝给数字。
     private(set) var verifiedLedgerView: VerifiedLedgerView?
@@ -1417,7 +1421,8 @@ final class AppModel: RecordOrchestrationHost {
         let probe = PCCModelsProvider()
         guard probe.availability.isAvailable, let store else { return nil }
         return RecordingLLMGateway(
-            inner: probe, recorder: store, agent: "AskAgent", modelName: "pcc-foundation-model"
+            inner: probe, recorder: store, agent: "AskAgent", modelName: "pcc-foundation-model",
+            agentRunIDProvider: { [currentAgentRunID] in currentAgentRunID.withLock { $0 } }
         )
     }
 
@@ -1458,7 +1463,8 @@ final class AppModel: RecordOrchestrationHost {
         // 出问题时无法回答"这条回答是哪个模型产出的"（审计链最关键的一问）。
         let modelName = cloudTier == .relay ? CloudAIService.relayModel : cloudModel
         return RecordingLLMGateway(
-            inner: gateway, recorder: store, agent: "AskAgent", modelName: modelName
+            inner: gateway, recorder: store, agent: "AskAgent", modelName: modelName,
+            agentRunIDProvider: { [currentAgentRunID] in currentAgentRunID.withLock { $0 } }
         )
     }
 
@@ -1814,17 +1820,21 @@ final class AppModel: RecordOrchestrationHost {
             let days = model.nextExpectedAt.timeIntervalSince(Date()) / 86_400
             return (days >= -7 && days <= 30) ? model.nextExpectedAt : nil
         }
-        // 起点现金来自快照（与首页/决策/情景同一口径；版本不符视为不可信 → 回退旧口径并在快照里已标记降级）
+        // 起点现金来自快照（与首页/决策/情景同一口径）。
         let timelineCash = financialSnapshot.flatMap {
             ($0.ledgerVersion == ledgerVersion && $0.ledgerGeneration == ledgerGeneration)
                 ? $0.cashTotalMinor : nil
         }
-        cashTimeline = CashFlowTimelineEngine.project(
-            accounts: accounts, transactions: transactions, recurring: recurring,
-            expectedIncomeMinor: expectedIncome30d(), incomeDueDate: expectedIncomeDue,
-            bufferMinor: bufferMinor, days: 30, reference: Date(), currency: .cny, calendar: calendar,
-            availableCashMinor: timelineCash
-        )
+        // **30 天现金流轨迹是"发布数字"**：只从已验证账本视图算（C-45 的类型约束）。
+        // 账本不完整时宁可不画这条线，也不拿残缺数据预测"哪天会击穿缓冲"。
+        cashTimeline = verifiedLedgerView.map {
+            CashFlowTimelineEngine.project(
+                view: $0, recurring: recurring,
+                expectedIncomeMinor: expectedIncome30d(), incomeDueDate: expectedIncomeDue,
+                bufferMinor: bufferMinor, days: 30, reference: Date(), currency: .cny,
+                calendar: calendar, availableCashMinor: timelineCash
+            )
+        }
 
         // 控制塔候选（全部来自确定性产物，按优先级分级；P0 只在真危险时出现）
         var candidates: [IntelligenceCandidate] = []
@@ -3636,9 +3646,8 @@ final class AppModel: RecordOrchestrationHost {
     /// 写失败**不阻断回答**（留痕是审计数据，不是用户要的结果），但必须留日志——
     /// 不能用 `try?` 静默吞掉（项目红线）。
     @MainActor
-    private func persistAgentRun(question: String, outcome: AgentRunOutcome) async {
+    private func persistAgentRun(question: String, outcome: AgentRunOutcome, runID: UUID) async {
         guard let store else { return }
-        let runID = UUID()
         let digest = SHA256.hash(data: Data(question.utf8))
         let questionHash = digest.map { String(format: "%02x", $0) }.joined()
         let run = AgentRunRecord(
@@ -3888,10 +3897,10 @@ final class AppModel: RecordOrchestrationHost {
             askHistory.append(AskExchange(question: question, result: .decision(answer), grounded: nil, at: Date()))
             return
         }
-        if let (delta, horizon) = Self.parseWhatIf(question) {
+        if let (delta, horizon) = Self.parseWhatIf(question), let view = verifiedLedgerView {
             let questionModel = ScenarioQuestion(monthlyExpenseDeltaMinor: delta, horizonDays: horizon)
             let result = ScenarioEngine.simulate(
-                question: questionModel, transactions: transactions, accounts: accounts,
+                question: questionModel, view: view,
                 goals: goalProgress.map(\.goal), bufferMinor: bufferMinorValue() ?? 0,
                 reference: Date(), currency: .cny,
                 availableCashMinor: trustSnapshot?.cashTotalMinor
@@ -3979,11 +3988,17 @@ final class AppModel: RecordOrchestrationHost {
                     budgetStatuses: budgetStatuses, merchantNames: merchantNames,
                     reference: Date(), timeZone: timeZone,
                     availableCashMinor: agentTrustSnapshot?.cashTotalMinor,
-                    dataCompleteness: agentTrustSnapshot?.completeness ?? .unknown
+                    dataCompleteness: agentTrustSnapshot?.completeness ?? .unknown,
+                    verifiedView: verifiedLedgerView
                 )
                 // 用 AgentRuntime（带租期/断点/重试）而不是裸 AgentLoop：
                 // 规划+作答是两次推理模型调用，可能很慢——租期到了就快速降级，
                 // 让用户拿到确定性答案，而不是长时间干等（此前正是这个问题）。
+                // 先把"当前运行 ID"放进上下文：这次运行里的每次模型调用都会带上它，
+                // 于是 ai_runs 与 agent_runs 能对上（追溯"某次回答用了哪些调用"）。
+                let agentRunID = UUID()
+                currentAgentRunID.withLock { $0 = agentRunID }
+                defer { currentAgentRunID.withLock { $0 = nil } }
                 let outcome = await AgentRuntime.run(
                     question: question,
                     availableTools: AgentTools.registry(for: snapshot),
@@ -3999,7 +4014,7 @@ final class AppModel: RecordOrchestrationHost {
                 let turn = outcome.turn
                 // **运行留痕**（P1-4）：检查点已落盘，这里补"AI 查了什么、拿到什么"。
                 // 出问题时能复现"模型看到了什么"，而不是只剩一句最终文本。
-                await persistAgentRun(question: question, outcome: outcome)
+                await persistAgentRun(question: question, outcome: outcome, runID: agentRunID)
                 if turn.usedAI {
                     exchange.explanation = turn.answer
                     exchange.explanationIsAI = true

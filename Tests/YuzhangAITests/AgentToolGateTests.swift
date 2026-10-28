@@ -17,7 +17,16 @@ final class AgentToolGateTests: XCTestCase {
             goals: [], recurring: [], incomeModel: nil, forecast: nil, profile: nil,
             sheet: nil, timeline: nil, bufferMinor: 0,
             reference: now, timeZone: TimeZone(identifier: "Asia/Shanghai")!,
-            availableCashMinor: cash, dataCompleteness: completeness
+            availableCashMinor: cash, dataCompleteness: completeness,
+            // 情景推演只从已验证视图算（C-45）；这里给一份干净视图
+            verifiedView: completeness == .complete
+                ? VerifiedLedgerView(
+                    accounts: [account], transactions: [], events: [],
+                    categories: [], beneficiaryTags: [],
+                    ledgerVersion: 1, ledgerGeneration: 0, analysisVersion: 0,
+                    integrity: .clean
+                )
+                : nil
         )
     }
 

@@ -30,6 +30,23 @@ public struct ScenarioResult: Hashable, Sendable {
 }
 
 public enum ScenarioEngine {
+    /// **已验证账本视图**入口（发布路径首选）。
+    public static func simulate(
+        question: ScenarioQuestion,
+        view: VerifiedLedgerView,
+        goals: [GoalDefinition],
+        bufferMinor: Int64,
+        reference: Date,
+        currency: CurrencyCode,
+        availableCashMinor: Int64? = nil
+    ) -> ScenarioResult? {
+        simulate(
+            question: question, transactions: view.transactions, accounts: view.accounts,
+            goals: goals, bufferMinor: bufferMinor, reference: reference,
+            currency: currency, availableCashMinor: availableCashMinor
+        )
+    }
+
     /// What-if：在当前节奏上叠加假设变化，推演 30 天现金路径与目标完成时间。
     /// 隔离保证：纯函数，输入输出皆是值，不触碰任何存储（INV-06）。
     public static func simulate(

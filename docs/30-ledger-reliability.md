@@ -838,6 +838,37 @@ FinancialStateEngine.replayVerified(_ verified: VerifiedEvents, accounts:) // �
 **测试**：`VerifiedReplayTests`（+3）、`AgentCheckpointResultsTests`（3：
 往返/旧检查点兼容/运行时写入真实输出）、`SpendingPacePerformanceTests`（1）。
 
+## 阶段 M：引擎吃视图、恢复跨重启、运行与模型调用打通（2026-10-28）
+
+### ① 发布引擎的 `view:` 入口
+
+四个引擎新增 `VerifiedLedgerView` 入口（账户/交易/事件同源 + 完整性干净）：
+
+| 引擎 | 处理 |
+| --- | --- |
+| `SafeToSpendInputBuilder` / `DecisionEngine` | 提供 `view:` 入口；生产仍走带 `completeness` 的入口——**它们正是"把 degraded 标成暂定"的那一层**，不能强制干净 |
+| `ScenarioEngine` / `CashFlowTimelineEngine` | 生产路径**改走** `view:`（App 与 Agent 工具）；没有视图就不给数字 |
+
+`SourceHygieneTests.testPublishEnginesUseVerifiedView`：Sources/App 里这两个引擎的调用点
+必须在调用后 400 字符内出现 `view:`，否则门禁失败。
+
+### ② 检查点续跑跨重启
+
+`AgentResumeAfterRestartTests`：先用 `FileAgentCheckpointStore` 落一个 `.toolExecution` 检查点
+（含真实工具输出 "OLD-OUTPUT"），再**新建 store 实例**（模拟进程重启）继续跑——
+断言续跑复用旧输出而不是重跑工具。顺带修掉续跑时结果被重复追加（预填 + 循环追加）的 bug。
+
+### ③ `ai_runs ↔ agent_runs`
+
+- 迁移 **025**：`ai_runs.agent_run_id`（不用外键：`ai_runs` 早于 `agent_runs` 建表，SQLite 的 ALTER 加不了外键；
+  归属由写入方保证）；
+- `RecordingLLMGateway` 接受 `agentRunIDProvider` 闭包（gateway 启动时创建、被多次运行复用，
+  "这次调用属于哪次运行"只有调度方知道）；App 用 `OSAllocatedUnfairLock` 持有当前运行 ID；
+- `fetchAIRuns(agentRunID:)`：追溯"某次回答用了哪些模型调用（什么模型、什么状态、错误是什么）"。
+
+**测试**：`AgentRunAttributionTests`（2：带归属/无上下文不瞎指）、`AIRunAgentLinkTests`（1：按运行查调用）、
+`AgentResumeAfterRestartTests`（1）、`testPublishEnginesUseVerifiedView`（1）。
+
 ## 下一步（阶段 B/C/D 的入口）
 
 按收敛方案与三份核实报告的交叉结论，优先级如下（**每条都要有失败注入或等价证明**）：
