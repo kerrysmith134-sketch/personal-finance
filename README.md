@@ -91,6 +91,9 @@ swift build && swift test   # 内核与数据层（macOS 可跑）
 - [x] **v1.2** 小票 OCR（Vision + 可选百度云交叉验证）/ 债务决策 / 分类预算 / Spotlight / 报表增强 / 无障碍合规
 - [x] **v1.3 评审收口** ModelRouter 接线 / Agentic 上下文预算 / 云端金额证据门槛 / 隐私材料与代码对齐 / P2 细节全清（见 [评审报告](docs/reviews/REVIEW-2026-10-13.md)）
 - [ ] **Phase 4c** TestFlight（需 Apple 开发者账号——这是 TestFlight/真机/iCloud/小组件/StoreKit 的总闸门）
+  - 小组件扩展目标已就绪（`App/YuzhangWidget`，随 App 嵌入、发布断言会检查类型与 bundle id）；
+    但 App Groups 需在开发者后台为 App ID 启用 `group.app.yuzhang.shared`，
+    启用前小组件显示「打开 App 同步数据」，设置页「隐私事实 → 小组件」会写明原因。
 - [ ] **发布前收尾** 见 [docs/reviews/REVIEW-2026-10-13.md](docs/reviews/REVIEW-2026-10-13.md) §5
 
 ```bash
