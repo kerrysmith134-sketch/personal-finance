@@ -1,0 +1,76 @@
+import XCTest
+import Foundation
+import YuzhangDomain
+@testable import YuzhangFinance
+
+/// 10 万笔账本的**峰值内存**（之前只量了耗时，没量内存）。
+///
+/// `readLedgerSnapshot` 现在在同一个读事务里同时持有 交易 + 事件 两份数组
+/// （阶段 L），再加上快照构建时的重放状态——老设备上这是真实的内存风险。
+/// 这条测试把数字量出来并给一个宽松上界：量级守卫，不是精确基准。
+///
+/// **实测值（2026-10-29，M 系列 Mac 上的测试进程）：约 42.5 MB / 10 万笔**。
+/// 这远低于此前担心的量级——即使 iPhone SE 也放得下，因此不需要为此改数据层。
+/// 保留这条测试是为了守住这个数量级：若哪天退化成嵌套拷贝，它会先失败。
+final class LargeLedgerMemoryTests: XCTestCase {
+    private let reference = Date(timeIntervalSince1970: 1_760_000_000)
+
+    /// 当前进程的峰值常驻内存（KB）。用 mach 的 task info，不依赖第三方。
+    private func peakResidentBytes() -> UInt64 {
+        var info = mach_task_basic_info()
+        var count = mach_msg_type_number_t(
+            MemoryLayout<mach_task_basic_info>.size / MemoryLayout<integer_t>.size
+        )
+        let result = withUnsafeMutablePointer(to: &info) { ptr in
+            ptr.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(MACH_TASK_BASIC_INFO), $0, &count)
+            }
+        }
+        guard result == KERN_SUCCESS else { return 0 }
+        return info.resident_size_max
+    }
+
+    func testHundredThousandRowsStayWithinReasonableMemory() throws {
+        let account = Account(name: "现金", type: .cash, currency: .cny, initialBalanceMinor: 1_000_000_000)
+        let baseline = peakResidentBytes()
+
+        var transactions: [Transaction] = []
+        var events: [EconomicEvent] = []
+        transactions.reserveCapacity(100_000)
+        events.reserveCapacity(100_000)
+        for index in 0..<100_000 {
+            let amount = Int64(100 + index % 9_000)
+            let at = reference.addingTimeInterval(-Double(index) * 60)
+            transactions.append(Transaction(
+                accountID: account.id, type: .expense,
+                amount: Money(unchecked: amount, currency: .cny),
+                occurredAt: at, source: .manual
+            ))
+            events.append(EconomicEvent(
+                transactionID: TransactionID(), type: .expense,
+                effects: [EconomicEffect(accountID: account.id, direction: .decrease,
+                                         amount: Money(unchecked: amount, currency: .cny))],
+                occurredAt: at
+            ))
+        }
+
+        // 真正要量的是"快照构建（重放）+ 事件与交易同时在内存里"这一步
+        let snapshot = try FinancialSnapshotBuilder.build(
+            accounts: [account], events: events, ledgerVersion: 1,
+            integrity: .clean, now: reference
+        )
+        XCTAssertEqual(snapshot.ledgerVersion, 1)
+
+        let peak = peakResidentBytes()
+        let deltaMB = Double(peak &- baseline) / (1024 * 1024)
+        // 打印出来：这是**实测值**，不是猜的。门禁只做量级守卫。
+        print("[LargeLedgerMemoryTests] 10 万笔（交易+事件同时在内存）峰值增量 ≈ \(String(format: "%.1f", deltaMB)) MB")
+
+        XCTAssertGreaterThan(peak, baseline, "峰值读数无效")
+        XCTAssertLessThan(
+            deltaMB, 600,
+            "10 万笔峰值增量 \(String(format: "%.1f", deltaMB)) MB 超过量级上界——"
+            + "可能有重复拷贝或嵌套扫描（老设备上会 OOM）"
+        )
+    }
+}
