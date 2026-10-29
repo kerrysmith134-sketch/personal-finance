@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import YuzhangDomain
 import YuzhangTrust
 import YuzhangShared
@@ -77,6 +78,41 @@ public struct CreateGoalAction: Sendable {
         self.targetMinor = targetMinor
         self.currency = currency
         self.deadline = deadline
+    }
+
+    /// **内容派生**的建目标动作（幂等靠它）。
+    ///
+    /// 为什么需要这个工厂：`ActionKernel.perform` 去重靠 `GoalID(action.actionID)`，
+    /// 而 `actionID` 的默认值是**每次新 UUID**。若调用方按默认值构造，双击同一句话
+    /// 就会建出两个目标——幂等形同虚设（`idempotencyKey` 字段在 `perform` 里根本没用上）。
+    ///
+    /// 这里把 actionID 绑到**内容**（名字 + 金额 + 120 秒时间桶）：
+    ///   · 同一句话在两分钟内重复提交 → 同一个 actionID → 同一个目标 ID → 幂等命中；
+    ///   · 两分钟后再说一次，或换名字/金额 → 新目标（用户确实想再建一个）。
+    /// 与账本记录的幂等键同一口径（120 秒桶）。
+    public static func contentDerived(
+        name: String,
+        targetMinor: Int64,
+        currency: CurrencyCode,
+        deadline: Date?,
+        reference: Date,
+        bucketSeconds: TimeInterval = 120
+    ) -> CreateGoalAction {
+        let bucket = Int(reference.timeIntervalSince1970 / bucketSeconds)
+        let payload = "goal|\(name)|\(targetMinor)|\(bucket)"
+        var bytes = Array(SHA256.hash(data: Data(payload.utf8)).prefix(16))
+        bytes[6] = (bytes[6] & 0x0F) | 0x50   // UUID v5 位
+        bytes[8] = (bytes[8] & 0x3F) | 0x80   // RFC 4122 变体位
+        let hex = bytes.map { String(format: "%02x", $0) }.joined()
+        let uuid = UUID(uuidString:
+            "\(hex.prefix(8))-\(hex.dropFirst(8).prefix(4))-\(hex.dropFirst(12).prefix(4))"
+            + "-\(hex.dropFirst(16).prefix(4))-\(hex.dropFirst(20))"
+        )!
+        return CreateGoalAction(
+            actionID: ActionID(uuid),
+            idempotencyKey: IdempotencyKey("goal-\(hex)"),
+            name: name, targetMinor: targetMinor, currency: currency, deadline: deadline
+        )
     }
 }
 

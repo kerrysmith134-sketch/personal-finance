@@ -1149,6 +1149,36 @@ onboarding 收的是"手头现金"（`decimalPad`，只能输正数），语义�
 `LargeLedgerMemoryTests` 保留，是为了守住这个数量级。
 
 
+## 阶段 AA：建目标的幂等是假的（2026-10-29）
+
+顺着"新代码的错误路径"查下去，发现远程那批新代码里有一个幂等形同虚设的地方。
+
+`createGoal(from:)` 曾这样构造动作：
+
+```swift
+CreateGoalAction(idempotencyKey: IdempotencyKey("goal-\(UUID().uuidString)"), ...)
+```
+
+两处都错：
+- `idempotencyKey` 是**每次新的随机串**——且 `ActionKernel.perform` **根本没用它**；
+- `perform` 的去重靠 `GoalID(action.actionID)`，而 `actionID` 走默认值（也是新 UUID）。
+
+结果：双击「存 3 万旅行基金」会**建出两个目标**。
+已有的 `testR8_GoalActionIdempotentOnDuplicate` 用的是**同一个 action 实例**，
+所以测不到这条路径——幂等必须在"调用方每次新建 action"时也成立。
+
+修法：`CreateGoalAction.contentDerived(name:targetMinor:currency:deadline:reference:)`
+把 actionID 绑到**内容**（名字 + 金额 + 120 秒桶，与账本幂等键同口径）：
+两分钟内重复提交 = 同一个目标；两分钟后再说一次 = 用户真想再建一个。
+
+**测试**（分两层，都必要）：
+- `GoalIntentDedupTests`（Finance 层，3 条）：同一内容重复提交 = 1 个目标 / 不同名字各建一个 /
+  **对照测试**：按旧写法（默认 actionID）确实会建两个——记录缺陷本身，
+  证明前两条拦的是真问题而非纸面风险；
+- `GoalDedupE2ETests`（App 宿主层，2 条）：走**真实** `createGoal(from:)` 两次。
+  工厂函数的测试保护不了"App 有没有用它"，这条才是真正的防线。
+
+
 ## 收尾状态与剩余可选方向
 
 **审计结论已收敛**：[recheck-final.md](reviews/recheck-final.md) 102 条 → 已修 101 / 误报 1 / 遗留 0。

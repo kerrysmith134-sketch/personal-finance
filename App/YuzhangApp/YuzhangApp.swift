@@ -2573,9 +2573,13 @@ final class AppModel: RecordOrchestrationHost {
         let name = Knowledge.goalName(from: text) ?? "储蓄目标"
         guard let store else { return "存储未就绪" }
         let kernel = ActionKernel(goals: store, reminders: reminders, clock: clock)
-        let action = CreateGoalAction(
-            idempotencyKey: IdempotencyKey("goal-\(UUID().uuidString)"),
-            name: name, targetMinor: amount.minorUnits, currency: amount.currency ?? .cny, deadline: nil
+        // **幂等键绑内容**（B-02 同口径）：`ActionKernel.perform` 的去重靠 `GoalID(actionID)`，
+        // 而 `actionID` 默认值是每次新 UUID——按默认值构造，双击「存 3 万旅行基金」
+        // 会建出两个目标，幂等形同虚设。这里用内容派生（名字+金额+120 秒桶）：
+        // 两分钟内重复提交 = 同一个目标；两分钟后再说一次 = 用户真想再建一个。
+        let action = CreateGoalAction.contentDerived(
+            name: name, targetMinor: amount.minorUnits,
+            currency: amount.currency ?? .cny, deadline: nil, reference: clock.now()
         )
         let outcome = await kernel.perform(action, proof: .approved(actionID: action.actionID))
         await refresh()
