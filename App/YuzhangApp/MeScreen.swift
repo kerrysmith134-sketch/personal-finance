@@ -695,11 +695,12 @@ struct AboutPrivacyScreen: View {
                 } label: { Label("小组件", systemImage: "square.grid.2x2") }
                 // 启动自检的结论：此前它只存着从不显示（死状态）。
                 // 自检发现问题时用户有权知道——哪怕只是"有一处不一致"。
+                // 现在显示**具体几条**被隔离（每次刷新重建的计数），而不是笼统一句"有问题"。
                 LabeledContent {
-                    Text(model.integrityIssueSummary ?? "未发现问题")
+                    Text(model.integrityStatusText)
                         .foregroundStyle(.secondary)
                         // 有问题才上色（橙色 = 需注意，不是错误红）
-                        .foregroundStyle(model.integrityIssueSummary == nil ? .secondary : Color.orange)
+                        .foregroundStyle(model.integrityHasIssues ? Color.orange : Color.secondary)
                         .multilineTextAlignment(.trailing)
                 } label: { Label("账本自检", systemImage: "stethoscope") }
                 Toggle(isOn: Binding(

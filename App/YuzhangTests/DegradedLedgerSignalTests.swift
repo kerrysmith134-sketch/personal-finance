@@ -41,6 +41,8 @@ final class DegradedLedgerSignalTests: XCTestCase {
 
         XCTAssertEqual(model.refreshState, .ready)
         XCTAssertFalse(model.ledgerDataIsIncomplete, "干净账本不该显示数据不完整的提示")
+        XCTAssertFalse(model.integrityHasIssues, "干净账本的自检不该报问题")
+        XCTAssertEqual(model.integrityStatusText, "未发现问题")
     }
 
     /// 冷启动瞬间（还没刷新成功）不能误报"数据不完整"。
@@ -84,6 +86,12 @@ final class DegradedLedgerSignalTests: XCTestCase {
         XCTAssertTrue(
             model.ledgerDataIsIncomplete,
             "坏行被隔离后必须如实说统计可能偏低，而不是继续显示偏低的数字当真值"
+        )
+        // 设置页「账本自检」行要说**具体几条**被隔离（此前是算了从不显示的死状态）
+        XCTAssertTrue(model.integrityHasIssues, "自检行必须报告有问题")
+        XCTAssertTrue(
+            model.integrityStatusText.contains("1 条"),
+            "自检要给出具体条数，而不是笼统一句有问题：\(model.integrityStatusText)"
         )
     }
 }

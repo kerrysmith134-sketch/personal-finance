@@ -822,6 +822,20 @@ final class AppModel: RecordOrchestrationHost {
 
     /// 最近一次读取的完整性摘要（诊断用）。
     private(set) var integritySummary: LedgerIntegritySummary = .clean
+
+    /// 账本自检的一句话（设置页「隐私事实 → 账本自检」显示）。
+    ///
+    /// 优先用**每次刷新重建**的隔离计数（比启动时的一次性自检更新），
+    /// 其次才用启动自检的跨行检查结论（幽灵账/悬空关系那些，不一定会隔离行）。
+    var integrityStatusText: String {
+        integritySummary.degradationDescription ?? integrityIssueSummary ?? "未发现问题"
+    }
+
+    /// 自检是否有需要用户知道的问题。
+    var integrityHasIssues: Bool {
+        !integritySummary.isClean || integrityIssueSummary != nil
+    }
+
     /// 当前正在执行的 Agent 运行 ID（供 `RecordingLLMGateway` 给模型调用打归属）。
     /// 用锁而不是 actor：provider 是同步闭包，会在任意异步点被调用。
     private let currentAgentRunID = OSAllocatedUnfairLock<UUID?>(initialState: nil)

@@ -1119,10 +1119,18 @@ onboarding 收的是"手头现金"（`decimalPad`，只能输正数），语义�
 | **常驻提示条** | `AppModel.ledgerDataIsIncomplete`（`refreshState == .ready && verifiedLedgerView == nil`）；根视图 overlay 加一条**不自动消失**的琥珀色提示「部分账目暂时读不出来，下面的统计可能偏低」。判据用 `verifiedLedgerView`（每次刷新重建）而不是启动时的一次性自检，更"新"；`refreshState == .ready` 是前提，否则冷启动瞬间会误报 |
 | **设置页自检行** | 「隐私事实」加「账本自检」一行：显示上次自检结论（干净=「未发现问题」，有问题=摘要+橙色），并解释它检查什么 |
 
+### 顺带修掉第二个死状态
+
+`AppModel.integritySummary`（每次刷新都写、**从未被读**）与 `integrityIssueSummary` 同类。
+这次不删——它有真实价值（告诉用户"有几条被隔离"）。加 `integrityStatusText` /
+`integrityHasIssues` 两个计算属性消费它：优先用每次刷新重建的隔离计数，
+其次才用启动自检的跨行检查结论（幽灵账那些不一定会隔离行）。
+于是自检行从笼统一句"有问题"变成**具体几条**（"1 条交易类型无法识别（已隔离，未计入统计）"）。
+
 **测试**：`DegradedLedgerSignalTests`（3 条，故障注入）：
 干净账本不显示提示 / 冷启动未刷新前不误报 / **插入一笔 `type` 非法的坏行**后
-刷新仍成功但提示必须出现。注入用的是真坏行（迁移 019 去掉了 `type` 的 CHECK，
-坏行能进库、靠读取时隔离并计入 `unknownTransactionTypes`）。
+刷新仍成功但提示必须出现，且自检行给出**具体条数**。注入用的是真坏行
+（迁移 019 去掉了 `type` 的 CHECK，坏行能进库、靠读取时隔离并计入 `unknownTransactionTypes`）。
 
 
 ## 收尾状态与剩余可选方向
