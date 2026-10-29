@@ -220,3 +220,84 @@ public enum ReplanningEngine {
         }
     }
 }
+
+// MARK: - 方案式建议（Recommendation Agent 的产品面，docs/33 V4）
+
+// 洞察与助理的分界线：不是"外卖比上月多 ¥420"，而是
+// **"想省 ¥500，这里有三个选项 + 推荐哪个对你生活习惯影响最小"**。
+// 全部由确定性引擎从账本算出——LLM 只负责措辞（INV-02）。
+
+/// 一个可执行的削减选项。
+public struct ReductionOption: Hashable, Sendable, Identifiable {
+    public let id: String
+    /// 方案名（"少点外卖"）。
+    public let title: String
+    /// 分类名（用户能对上报表）。
+    public let categoryName: String
+    /// 建议减少的次数/笔数（基于该类近期笔数）。
+    public let reduceCount: Int
+    /// 预计每月节省（minor units）。
+    public let estimatedSavingMinor: Int64
+    /// 对生活习惯的影响分（0=几乎无感，越大越难）——推荐排序用。
+    public let disruptionScore: Int
+
+    public init(id: String, title: String, categoryName: String,
+                reduceCount: Int, estimatedSavingMinor: Int64, disruptionScore: Int) {
+        self.id = id
+        self.title = title
+        self.categoryName = categoryName
+        self.reduceCount = reduceCount
+        self.estimatedSavingMinor = estimatedSavingMinor
+        self.disruptionScore = disruptionScore
+    }
+}
+
+public enum RecommendationEngine {
+    /// 从近 30 天分类支出里生成 2-3 个削减选项，凑足目标节省额。
+    ///
+    /// 规则（全部确定性，可测）：
+    ///   · 只考虑**非固定**的可削减类目（排除住房/订阅这类周期承诺——砍房租不是选项）；
+    ///   · 每类候选削减 = 近 30 天笔数的 1/3（至少 1 笔），节省 = 平均单价 × 削减笔数；
+    ///   · 影响分 = 削减笔数（次数越多越难坚持），同分时优先单价高的（少做几件事省更多）；
+    ///   · 按影响分升序（最容易的在前），最多 3 个，凑够目标额即止。
+    public static func reductionOptions(
+        categorySpending: [SpendingSlice],
+        targetSavingMinor: Int64,
+        protectedCategories: Set<String> = ["住房", "订阅", "医疗", "教育"]
+    ) -> [ReductionOption] {
+        guard targetSavingMinor > 0 else { return [] }
+        var collected: [ReductionOption] = []
+        var gathered: Int64 = 0
+        // 排除周期承诺与必需类，且只要笔数 ≥3 的（1-2 笔的大额不是"习惯"，是事件）
+        let candidates = categorySpending
+            .filter { !protectedCategories.contains($0.categoryName) && $0.count >= 3 }
+            .sorted { $0.count > $1.count }
+        for slice in candidates where gathered < targetSavingMinor {
+            let reduce = max(1, slice.count / 3)
+            let average = slice.totalMinor / Int64(slice.count)
+            let saving = average * Int64(reduce)
+            guard saving > 0 else { continue }
+            let option = ReductionOption(
+                id: "reduce-\(slice.categoryName)",
+                title: "减少 \(slice.categoryName) 约 \(reduce) 次",
+                categoryName: slice.categoryName,
+                reduceCount: reduce,
+                estimatedSavingMinor: saving,
+                disruptionScore: reduce
+            )
+            collected.append(option)
+            gathered += saving
+        }
+        // 文档承诺"影响分升序（最容易的在前）"——生成序是按笔数降序，必须在此排序兑现
+        return Array(collected.sorted { $0.disruptionScore < $1.disruptionScore }.prefix(3))
+    }
+
+    /// 推荐：影响分最小的方案（对生活习惯影响最小优先；同分取节省更大的）。
+    public static func recommended(_ options: [ReductionOption]) -> ReductionOption? {
+        options.min { lhs, rhs in
+            lhs.disruptionScore != rhs.disruptionScore
+                ? lhs.disruptionScore < rhs.disruptionScore
+                : lhs.estimatedSavingMinor > rhs.estimatedSavingMinor
+        }
+    }
+}
