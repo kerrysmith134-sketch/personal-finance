@@ -30,11 +30,14 @@ targets:
           - YuzhangData
           - YuzhangProduct
           - YuzhangShared
-      # 小组件扩展：随 App 一起打包（Embed App Extensions）
-      # YZ_SKIP_WIDGET=1 时由 run-device.sh 注释掉这两行（真机快速验证：
-      # 小组件 profile 需要账号在线生成；App 本体验证不该被它挡）
-      # - target: yuzhangWidget
-      #   embed: true
+      # 小组件扩展：随 App 一起打包（Embed App Extensions）。
+      # **默认是嵌入的**——发布断言 §6.5 会检查 PlugIns/yuzhangWidget.appex 存在。
+      # YZ_SKIP_WIDGET=1 时由 run-device.sh 临时注释掉这两行（真机快速验证：
+      # 小组件 profile 需要账号在线生成；App 本体验证不该被它挡）。
+      # 注意：project.yml 是被 git 跟踪的，跑过 YZ_SKIP_WIDGET 后若把它一起提交，
+      # 就会让干净检出丢失 widget、发布断言失败——提交前记得恢复这两行。
+      - target: yuzhangWidget
+        embed: true
     # App Groups entitlement **仍未启用**——但原因与此前注释所写的不同，已按实测更正。
     #
     # 此前写的是"Personal Team（免费账号）不支持该能力，带上真机签名会直接失败"。
@@ -153,8 +156,9 @@ schemes:
     build:
       targets:
         yuzhang: all
-        # YZ_SKIP_WIDGET=1 时由 run-device.sh 注释掉（同 dependencies 的开关）
-        # yuzhangWidget: all
+        # YZ_SKIP_WIDGET=1 时由 run-device.sh 临时注释掉（同 dependencies 的开关）。
+        # 默认是构建的。
+        yuzhangWidget: all
         yuzhangTests: [test]
     test:
       targets:

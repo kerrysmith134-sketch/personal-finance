@@ -613,6 +613,31 @@ extension SourceHygieneTests {
     ///
     /// 为什么用静态检查而不是运行时断言：这个错误的症状很绕——
     /// 把新迁移插到旧迁移之前，运行时**不会**报错，而是把 `user_version`
+    /// **`project.yml` 里小组件必须是"默认嵌入"状态**。
+    ///
+    /// 背景：`scripts/run-device.sh` 有 `YZ_SKIP_WIDGET=1` 开关，会在真机构建前
+    /// **就地注释掉** `project.yml` 里的 widget 嵌入与构建目标。但 `project.yml`
+    /// 是被 git 跟踪的——如果跑过开关后忘了恢复就一起提交，干净检出就**永久丢失
+    /// 小组件**：重新生成工程后 `PlugIns/yuzhangWidget.appex` 不在包里，
+    /// 而发布断言 §6.5 会当场失败（这条坑真实发生过一次：合并时带进了"已摘除"的中间态）。
+    ///
+    /// 这条门禁盯住默认值：提交进来的 `project.yml` 必须含未注释的 widget 目标。
+    func testProjectYAMLEmbedsWidgetByDefault() throws {
+        let ymlPath = repositoryRoot.appendingPathComponent("App/project.yml")
+        let yml = try String(contentsOf: ymlPath, encoding: .utf8)
+        // 逐行看，跳过注释行：未注释的 embed 与 scheme 构建目标都必须存在
+        let activeLines = yml
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.hasPrefix("#") && !$0.isEmpty }
+        XCTAssertTrue(activeLines.contains("- target: yuzhangWidget"),
+                      "project.yml 的 App target 未嵌入小组件（YZ_SKIP_WIDGET 的中间态被提交了？）"
+                      + "——恢复 `- target: yuzhangWidget` / `embed: true` 两行再提交")
+        XCTAssertTrue(activeLines.contains("yuzhangWidget: all"),
+                      "project.yml 的 scheme 未构建小组件（YZ_SKIP_WIDGET 的中间态被提交了？）"
+                      + "——恢复 `yuzhangWidget: all` 一行再提交")
+    }
+
     /// **小组件不得打开账本数据库**：它只允许读 App 写出的快照 JSON。
     /// 理由（写进代码注释也写进门禁）：小组件读时限极短，开 SQLite + 重放会超时；
     /// 更重要的是账本本体不该离开 App 沙盒——这条一旦被绕过，隐私承诺就破了。
