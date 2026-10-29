@@ -4328,7 +4328,6 @@ final class AppModel: RecordOrchestrationHost {
     /// 解释层/工具轨迹/降级原因**不再放全局**——它们是每一轮自己的属性，
     /// 放全局会让旧卡片显示新内容（见 `AskExchange` 的注释）。
     private(set) var lastGrounded: GroundedAnswer?
-    /// Agent 运行断点（进程内；落盘实现留给后续）
     /// **落盘**断点：进程被杀后 Ask 的进度还能恢复（P1-4）。
     /// 放在 Application Support 下，与账本同目录族；TTL 10 分钟（问答不会跑这么久）。
     private let agentCheckpoints = FileAgentCheckpointStore(
