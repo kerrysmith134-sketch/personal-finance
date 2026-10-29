@@ -693,6 +693,15 @@ struct AboutPrivacyScreen: View {
                 LabeledContent {
                     Text(WidgetSnapshotStore.availabilitySummary).foregroundStyle(.secondary)
                 } label: { Label("小组件", systemImage: "square.grid.2x2") }
+                // 启动自检的结论：此前它只存着从不显示（死状态）。
+                // 自检发现问题时用户有权知道——哪怕只是"有一处不一致"。
+                LabeledContent {
+                    Text(model.integrityIssueSummary ?? "未发现问题")
+                        .foregroundStyle(.secondary)
+                        // 有问题才上色（橙色 = 需注意，不是错误红）
+                        .foregroundStyle(model.integrityIssueSummary == nil ? .secondary : Color.orange)
+                        .multilineTextAlignment(.trailing)
+                } label: { Label("账本自检", systemImage: "stethoscope") }
                 Toggle(isOn: Binding(
                     get: { model.spotlightIndexingEnabled },
                     set: { model.spotlightIndexingEnabled = $0 }
@@ -704,6 +713,8 @@ struct AboutPrivacyScreen: View {
             } footer: {
                 // 如实告知：这一项会把**商户与金额**写进 iOS 的搜索索引（可在锁屏搜索里被看到）。
                 Text("关闭后不会再写入，并会**删除已写入的索引**；系统搜索里将搜不到你的账目。")
+                Text("账本自检每次启动跑一次：核对账目与余额是否对得上。发现问题时顶部会提示，并把统计标成「可能偏低」。")
+                    .padding(.top, 4)
             }
 
             Section {

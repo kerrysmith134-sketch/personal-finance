@@ -794,6 +794,19 @@ final class AppModel: RecordOrchestrationHost {
     private(set) var refreshState: RefreshState = .idle
     private(set) var lastSuccessfulRefreshAt: Date?
 
+    /// **账本处于"不可发布数字"状态**（有坏行被隔离 → 已验证视图建不出来）。
+    ///
+    /// 为什么需要它：启动自检发现的问题此前只存在 `integrityIssueSummary` 里，
+    /// **从没显示给用户**——自检发现问题时，用户仍然看到预算/预测/画像的数字，
+    /// 而那些数字是从**残缺账本**算出来的。这正是整个审计一直在追的"静默失败"。
+    ///
+    /// 判据只认 `verifiedLedgerView`：它是每次刷新用一致读 + 完整性检查重建的，
+    /// 比启动时的一次性自检更"新"。`refreshState == .ready` 是前提——
+    /// 否则冷启动、刷新失败的瞬间也会误报"数据不完整"。
+    var ledgerDataIsIncomplete: Bool {
+        refreshState == .ready && verifiedLedgerView == nil
+    }
+
     /// 最近一次成功构建的财务快照（余额的唯一来源）。
     ///
     /// 为什么必须有它：审计 P0-3 要求"每份财务状态都能追溯到一个确定的账本版本、
@@ -4387,6 +4400,25 @@ struct RootView: View {
                         try? await Task.sleep(for: .seconds(2.6))
                         withAnimation(.snappy) { model.userNotice = nil }
                     }
+            }
+            // **常驻的"账本不完整"提示**（不是临时提示条）：坏行被隔离时，
+            // 预算/预测/画像/统计都会从残缺数据算出**偏低**的数字。
+            // 与其让用户以为那是真值，不如一直说清"这里有一部分账目没算进来"。
+            // 用琥珀色而不是红色：这是"数据不全"，不是"出错了"。
+            if model.ledgerDataIsIncomplete {
+                Label(
+                    "部分账目暂时读不出来，下面的统计可能偏低",
+                    systemImage: "exclamationmark.triangle"
+                )
+                .font(YZTypography.meta.weight(.medium))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 14).padding(.vertical, 10)
+                .background(AnyShapeStyle(Color.orange.gradient), in: Capsule())
+                .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
+                .padding(.horizontal, YZSpacing.large)
+                .padding(.top, model.userNotice != nil ? 62 : 0)
+                .accessibilityAddTraits(.isStaticText)
+                .accessibilityLabel("账本数据不完整：部分账目暂时读不出来，统计可能偏低")
             }
         }
         .onChange(of: selectedTab) { _, _ in
