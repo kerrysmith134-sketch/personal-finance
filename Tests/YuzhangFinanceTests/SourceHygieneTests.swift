@@ -638,6 +638,88 @@ extension SourceHygieneTests {
                       + "——恢复 `yuzhangWidget: all` 一行再提交")
     }
 
+    /// **已发布的法律页必须与 Swift 单一来源一致**（App Store 要求填 https 政策链接）。
+    ///
+    /// 政策正文在 `LegalText.swift`（App 内可离线读、且与代码行为由测试守着），
+    /// 网页由 `scripts/gen-legal-pages.py` 生成。**网页一旦过期就是隐患**：
+    /// 审核员看到的和 App 内读到的不是一份，而隐私承诺不一致是被拒的高危项。
+    ///
+    /// 判据：Swift 正文里的**每一行**都必须出现在生成的网页里（转义后）。
+    /// 政策改了、忘了重新生成 → 这条失败。
+    func testPublishedLegalPagesMatchSource() throws {
+        let source = try String(
+            contentsOf: repositoryRoot.appendingPathComponent("Sources/YuzhangProduct/LegalText.swift"),
+            encoding: String.Encoding.utf8
+        )
+        let policy = try XCTUnwrap(extractTripleQuoted(source, named: "privacyPolicy"))
+        let terms = try XCTUnwrap(extractTripleQuoted(source, named: "termsOfService"))
+        let version = try XCTUnwrap(constant(source, named: "privacyPolicyVersion"))
+        let effective = try XCTUnwrap(constant(source, named: "privacyPolicyEffectiveDate"))
+
+        let pages = [
+            ("privacy/index.html", policy, [version, effective]),
+            ("privacy/terms-of-service.html", terms, []),
+        ]
+        var missing: [String] = []
+        for (path, body, _) in pages {
+            let pageURL = repositoryRoot.appendingPathComponent(path)
+            guard FileManager.default.fileExists(atPath: pageURL.path) else {
+                missing.append("\(path) 不存在——跑 `python3 scripts/gen-legal-pages.py` 生成")
+                continue
+            }
+            let html = try String(contentsOf: pageURL, encoding: String.Encoding.utf8)
+            // 网页里有 `<strong>` 等标签会把一行**从中间**切开
+            //（「AI 解释与问答（**默认关闭**）」→ 「AI 解释与问答（<strong>默认关闭</strong>）」），
+            // 所以比对前把标签剥掉、实体还原——比的是**文本内容**，不是 HTML 结构。
+            let plainText = html
+                .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+                .replacingOccurrences(of: "&quot;", with: "\"")
+                .replacingOccurrences(of: "&amp;", with: "&")
+                .replacingOccurrences(of: "&lt;", with: "<")
+                .replacingOccurrences(of: "&gt;", with: ">")
+            for rawLine in body.split(separator: "\n") {
+                let line = rawLine.trimmingCharacters(in: .whitespaces)
+                guard !line.isEmpty, !line.hasPrefix("语账 ·") else { continue }   // 标题行单独渲染
+                // 生成器会剥掉列表/编号前缀（`· `、`1) `、`a. `）并把续行并入上一项，
+                // 所以比对的是**剥掉前缀后的正文**，而不是整行。
+                let content = line
+                    .replacingOccurrences(of: "^[·]\\s*", with: "", options: .regularExpression)
+                    .replacingOccurrences(of: "^\\d+\\)\\s*", with: "", options: .regularExpression)
+                    .replacingOccurrences(of: "^[a-z]\\.\\s*", with: "", options: .regularExpression)
+                    .trimmingCharacters(in: .whitespaces)
+                guard !content.isEmpty else { continue }
+                // 网页里 `<strong>` 会把一行从中间切开、实体也会转义，
+                // 所以比对的是**剥掉标签后的纯文本**（plainText）。
+                // 只需再剥掉源文本的粗体标记。
+                let plain = content.replacingOccurrences(of: "**", with: "")
+                if !plainText.contains(plain) {
+                    missing.append("\(path)：缺「\(content.prefix(40))…」")
+                }
+            }
+        }
+        XCTAssertTrue(missing.isEmpty,
+                      "已发布法律页与 LegalText.swift 不一致（政策改了但没重新生成网页）：\n"
+                      + missing.prefix(10).joined(separator: "\n")
+                      + (missing.count > 10 ? "\n…共 \(missing.count) 处" : "")
+                      + "\n→ 跑 `python3 scripts/gen-legal-pages.py` 后重新提交")
+    }
+
+    /// 从 Swift 源码里取三引号正文（含换行）。
+    private func extractTripleQuoted(_ source: String, named name: String) -> String? {
+        guard let start = source.range(of: "public static let \(name) = \"\"\"") else { return nil }
+        let rest = source[start.upperBound...]
+        guard let end = rest.range(of: "\n    \"\"\"") else { return nil }
+        return String(rest[..<end.lowerBound]).trimmingCharacters(in: .newlines)
+    }
+
+    /// 从 Swift 源码里取字符串常量。
+    private func constant(_ source: String, named name: String) -> String? {
+        guard let range = source.range(of: "public static let \(name) = \"") else { return nil }
+        let rest = source[range.upperBound...]
+        guard let end = rest.firstIndex(of: "\"") else { return nil }
+        return String(rest[..<end])
+    }
+
     /// **小组件不得打开账本数据库**：它只允许读 App 写出的快照 JSON。
     /// 理由（写进代码注释也写进门禁）：小组件读时限极短，开 SQLite + 重放会超时；
     /// 更重要的是账本本体不该离开 App 沙盒——这条一旦被绕过，隐私承诺就破了。

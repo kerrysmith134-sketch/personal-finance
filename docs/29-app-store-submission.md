@@ -32,6 +32,31 @@
 
 ---
 
+## A2. 提交链路已实测（2026-10-29）
+
+不只是"代码能编译"，而是把**真正会被提交挡住的三步**都跑过一遍：
+
+| 步骤 | 结果 |
+| --- | --- |
+| Release 构建（真机构建，非模拟器） | `xcodebuild -configuration Release build` → **BUILD SUCCEEDED** |
+| 归档 | `xcodebuild archive` → **ARCHIVE SUCCEEDED**，产物含 `yuzhang.app` |
+| 产物断言 | `assert-release-config.sh` 对归档产物**全通过**（版本、小组件扩展类型与 bundle id、无 .storekit、隐私清单随包） |
+
+### 法律页已生成（政策 URL 的硬阻塞之一已消除）
+
+`scripts/gen-legal-pages.py` 从 `LegalText.swift`（单一来源）生成 `privacy/index.html`
+与 `privacy/terms-of-service.html`，**可直接推到 GitHub Pages** 作为 ASC 的 https 链接。
+
+防漂移：`testPublishedLegalPagesMatchSource` 逐行比对**纯文本**内容——
+政策改了但忘了重新生成网页，这条会失败并指出缺哪一句。
+（实测过：故意改一行，测试精确报出「缺『不上传你的账目…（测试改动）』」。）
+
+生成器踩过的坑（记下来免得再犯）：源文本里节标题与列表项之间**没有空行**，
+按块渲染会把整节挤成一个巨型段落；必须逐行渲染，且用"续行缩进更深"来判断
+列表项的续行。
+
+---
+
 ## B. 只有你能做的外部步骤（代码无法代劳）
 
 按顺序做，缺一步就会在提交时被挡住：
