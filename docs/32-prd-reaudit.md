@@ -49,3 +49,32 @@
 2. **「需要你注意」提权**：工作队列条目直接在首页内联可操作（当前只有摘要行）。
 3. **Ask 端侧默认 + 证据链全部前置**（P0-3 余项）。
 4. **订阅半闭环**（P1-5，最大差异化项）。
+
+## 补记 2（10-30 最新评审 `ChatGPT_PRD与AI产品评估_20261030-0029.md` 逐项核实）
+
+该评审含两部分，均已对当前代码核实：
+
+**A. 账本可靠性整改总方案的 6 项 P0 —— 全部已修**（平行会话五阶段交付，逐项证据）：
+- P0-1 冲销关系写入事务：✅（LedgerStore+Ports.swift 注释明确"此前在 COMMIT 之后插入"，现为事务内）；
+- P0-1b amend 事务内 await：✅（fetch 移到锁外，注释记载该评审项）；
+- P0-1c 幂等冲突（同键不同内容）：✅（idempotencyConflict + recheck-final B-02 已修）；
+- P0-2 经济事件校验器：✅ `EconomicEventValidator`（Domain 层，写入校验 + 读取拒绝=坏行隔离）；
+- P0-3 版本元数据校验：✅ advanceLedgerVersionLocked 校验 affected==1/溢出/回读（C-51）；
+- P0-4 结论发布门：✅ recheck-final 102/102（含 Ask/SafeToSpend/Decision 数据完整性门）。
+
+**B. AI-native PRD v2.0 战略架构（Financial Brain / 7 Agent / 6 层 / 自主权分级）——引擎层已大部分落地，差距在产品面**：
+| v2.0 Agent | 现状 |
+| --- | --- |
+| Transaction Agent | ✅ 解析管线 + 云端分类候选 |
+| Financial Memory Agent | 🟡 PersonalModel+快照表已建，**无 UI 入口** |
+| Financial Analyst | ✅ AskEngine/归因引擎（模板+可选云端） |
+| Forecast Agent | ✅ ForecastEngine（P10/P50/P90 + 月末预测） |
+| Goal Agent | ✅ GoalEngine（进度/逾期/偏离预警） |
+| Recommendation Agent | 🟡 Replanning/WorkQueue 在，**未做成 A/B/C 方案式呈现** |
+| Action Agent | 🟡 ActionKernel+验证三段式在，动作限本地（提醒/目标/预算） |
+| Attention Management（触发器而非机械周报） | 🟡 ProactiveNudgeEngine 在，首页一小区 |
+| Adaptive Autonomy | ✅ AutonomyGate 分级+每能力开关（L0-L4 冻结设计） |
+
+**最终判断：v2.0 PRD 的架构层（六层/七代理/权限分级）在引擎层已系统性落地；
+剩余差距 = ①Memory/Recommendation 无产品面 ②默认智能需 Key ③外部执行（订阅取消等）未做。
+这与 docs/31 的 P0 排序一致——下一步按 docs/31 P0 余项 + docs/32 三类缺口执行。
