@@ -1,4 +1,5 @@
 import Foundation
+import YuzhangAI
 import YuzhangDomain
 import YuzhangFinance
 
@@ -40,6 +41,11 @@ public enum RecordFlow {
         /// 来自重复计划的那一期。
         public var recurringPlanID: RecurringPlanID?
         public var periodKey: String?
+        /// 云端智能分类的候选（置顶两猜）。空 = 没跑云端或云端不可用——
+        /// 展示层据此显示「也可能是 Y」，用户点一下即换。
+        public var categoryGuesses: [CategoryGuess] = []
+        /// 云端给出的一句话理由（界面展示用）。
+        public var categoryReason: String?
 
         /// 来自重复计划（界面标注"计划生成"）。
         public var isFromPlan: Bool { recurringPlanID != nil }
@@ -174,6 +180,9 @@ public protocol RecordOrchestrationHost: AnyObject {
 
     /// 一句话记多笔。默认退回单笔——宿主不实现也照常工作。
     func makeDrafts(from text: String) async throws -> [TransactionDraft]
+    /// 云端分类候选（按批内 index）。nil = 本批没有云端增强。
+    func categoryGuesses(forDraftAt index: Int, total: Int) -> [CategoryGuess]?
+    func categoryReason(forDraftAt index: Int, total: Int) -> String?
     /// 确认入账。`beneficiary` 为归属覆盖。
     func record(
         _ draft: TransactionDraft, raw: String, source: TransactionSource,
@@ -210,6 +219,10 @@ public enum RecordOrchestration {
                 if let name = host.beneficiaryName(in: raw) {
                     entry.beneficiaryName = name
                     entry.beneficiaryTagID = host.beneficiaryTagID(named: name)
+                }
+                if let guesses = host.categoryGuesses(forDraftAt: index, total: drafts.count) {
+                    entry.categoryGuesses = guesses
+                    entry.categoryReason = host.categoryReason(forDraftAt: index, total: drafts.count)
                 }
                 host.pendingDrafts.append(entry)
             }
@@ -329,4 +342,7 @@ public extension RecordOrchestrationHost {
     func makeDrafts(from text: String) async throws -> [TransactionDraft] {
         [try await makeDraft(from: text)]
     }
+    /// 云端分类候选默认空（宿主不接云端 AI 时，卡片不显示「也可能是」）。
+    func categoryGuesses(forDraftAt index: Int, total: Int) -> [CategoryGuess]? { nil }
+    func categoryReason(forDraftAt index: Int, total: Int) -> String? { nil }
 }

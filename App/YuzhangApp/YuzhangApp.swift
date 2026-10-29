@@ -3605,7 +3605,59 @@ final class AppModel: RecordOrchestrationHost {
             let sample = result.skippedSegments.prefix(2).joined(separator: "；")
             notice("有 \(result.skippedSegments.count) 句没读出金额，没有加入待确认：\(sample)", isError: true)
         }
-        return result.drafts
+        // 云端智能分类（默认承载；失败/未配置回落规则——绝不挡记账）
+        var drafts = result.drafts
+        if cloudAIEnabled {
+            var guessesByIndex: [Int: ([CategoryGuess], String?)] = [:]
+            let segments = ChineseRuleParser.splitIntoEntrySegments(text)
+            for index in drafts.indices {
+                let segmentText = drafts.count == 1 ? text
+                    : (index < segments.count ? segments[index] : drafts[index].extraction.merchant ?? text)
+                let (refined, guesses, reason) = await refineCategoryWithCloud(drafts[index], text: segmentText)
+                drafts[index] = refined
+                if !guesses.isEmpty { guessesByIndex[index] = (guesses, reason) }
+            }
+            if !guessesByIndex.isEmpty { refinedGuesses = guessesByIndex }
+        }
+        return drafts
+    }
+
+    /// 本批草稿的云端分类候选（index → guesses），供一步确认卡展示「也可能是 Y」。
+    /// 批次键：RecordOrchestration 入队后按顺序对齐 pendingDrafts 尾部。
+    var refinedGuesses: [Int: ([CategoryGuess], String?)]?
+
+    /// 云端智能分类增强（用户拍板：AI 功能默认由云端承载，规则回落）。
+    /// 返回 (草稿, 候选, 理由)；任何失败静默回落规则结果——AI 增强绝不挡记账。
+    private func refineCategoryWithCloud(
+        _ draft: TransactionDraft, text: String
+    ) async -> (TransactionDraft, [CategoryGuess], String?) {
+        guard let gateway = buildCloudGateway() else { return (draft, [], nil) }
+        let names = categories.map(\.name)
+        guard !names.isEmpty else { return (draft, [], nil) }
+        let categorizer = SmartCategorizer(gateway: gateway)
+        do {
+            let result = try await categorizer.categorize(
+                text: text, categories: names, ruleHint: draft.extraction.category
+            )
+            var draft = draft
+            // 覆盖判定：达门槛且与规则不同 → 换成云端主猜测（映射到本机分类）
+            if SmartCategorizer.shouldAdopt(result, ruleCategory: draft.extraction.category),
+               let topName = result.top?.name,
+               let resolved = categories.first(where: { $0.name == topName }) {
+                draft.resolvedCategoryID = resolved.id
+            }
+            return (draft, result.guesses, result.reason)
+        } catch {
+            YuzhangLog.info("云端分类回落规则：\(String(describing: error))")
+            return (draft, [], nil)
+        }
+    }
+
+    func categoryReason(forDraftAt index: Int, total: Int) -> String? {
+        refinedGuesses?[index]?.1
+    }
+    func categoryGuesses(forDraftAt index: Int, total: Int) -> [CategoryGuess]? {
+        refinedGuesses?[index]?.0
     }
 
     func makeDraft(from text: String) async throws -> TransactionDraft {
@@ -5408,6 +5460,8 @@ struct RootView: View {
                         Text(entry.draft.resolvedAmount.map { MoneyText.format(minor: $0.minorUnits) } ?? "—")
                             .font(YZTypography.title.weight(.bold)).monospacedDigit()
                     }
+                    // 云端第二意见：「也可能是 Y」点一下即换——Copilot 范式的备选置顶
+                    alternativeCategoryRow(entry: entry)
                     HStack(spacing: 10) {
                         Button {
                             Task {
@@ -5451,6 +5505,22 @@ struct RootView: View {
                 pageIndex += 1
             } else {
                 model.session.reset()
+            }
+        }
+
+        @ViewBuilder
+        private func alternativeCategoryRow(entry: AppModel.PendingDraft) -> some View {
+            let current = Self.categoryName(entry.draft, model: model)
+            if let second = entry.categoryGuesses.dropFirst().first,
+               let target = model.categories.first(where: { $0.name == second.name }),
+               current != target.name {
+                Button {
+                    model.updatePendingDraft(entry.id, amountMinor: nil, categoryID: target.id, accountID: nil)
+                } label: {
+                    Label("也可能是 \(target.name)", systemImage: "arrow.triangle.2.circlepath")
+                        .font(YZTypography.meta)
+                }
+                .buttonStyle(.borderless)
             }
         }
 

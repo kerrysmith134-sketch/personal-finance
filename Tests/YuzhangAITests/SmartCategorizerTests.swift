@@ -1,0 +1,92 @@
+import XCTest
+import Foundation
+@testable import YuzhangAI
+
+/// 云端智能分类：LLM 做选择题（类目名单本机给，逐字校验），本地规则回落。
+final class SmartCategorizerTests: XCTestCase {
+    /// 提示词捕获（Sendable 闭包 → 静态中转；测试串行执行）
+    final class PromptCapture: @unchecked Sendable {
+        var content: String?
+    }
+    nonisolated(unsafe) static let promptCapture = PromptCapture()
+    private let categories = ["餐饮", "交通", "咖啡饮品", "购物", "人情", "日用"]
+    private let decoder = JSONDecoder()
+
+    private func makeGateway(_ payload: String) -> MockLLMGateway {
+        let gateway = MockLLMGateway()
+        let decoder = JSONDecoder()   // 局部值，避免捕获 non-Sendable 的 self
+        gateway.register(type: SmartCategorization.self) { _ in
+            (try? decoder.decode(SmartCategorizationResponse.self, from: Data(payload.utf8)))
+                .map { SmartCategorization(guesses: $0.guesses.map { CategoryGuess(name: $0.name, confidence: $0.confidence) }, reason: $0.reason) }
+        }
+        return gateway
+    }
+
+    // 与网络响应同形的解码载体（SmartCategorization 的成员初始化是 internal）
+    private struct SmartCategorizationResponse: Decodable {
+        struct Guess: Decodable { let name: String; let confidence: Double }
+        let guesses: [Guess]
+        let reason: String?
+    }
+
+    private func makeCategorizer(_ payload: String) -> SmartCategorizer {
+        SmartCategorizer(gateway: makeGateway(payload))
+    }
+
+    /// 正常路径：两个逐字合法的候选，降序保留。
+    func testVerbatimGuessesPassThrough() async throws {
+        let result = try await makeCategorizer(#"""
+        {"guesses":[{"name":"咖啡饮品","confidence":0.9},{"name":"餐饮","confidence":0.4}],"reason":"咖啡是饮品"}
+        """#).categorize(text: "瑞幸 15", categories: categories, ruleHint: "咖啡饮品")
+        XCTAssertEqual(result.top?.name, "咖啡饮品")
+        XCTAssertEqual(result.second?.name, "餐饮")
+        XCTAssertEqual(result.top?.confidence, 0.9)
+    }
+
+    /// 防火墙：幻觉类目（名单外）整条丢弃；全不合法 → 抛错回落本地规则。
+    func testHallucinatedCategoriesAreDropped() async throws {
+        let hallucinated = #"""
+        {"guesses":[{"name":"美食","confidence":0.95},{"name":"餐饮-夜宵","confidence":0.5}],"reason":null}
+        """#
+        let categorizer = makeCategorizer(hallucinated)
+        do {
+            _ = try await categorizer.categorize(text: "烧烤 88", categories: categories, ruleHint: nil)
+            XCTFail("全部是幻觉类目，应当抛错")
+        } catch let error as SmartCategorizerError {
+            XCTAssertEqual(error, .noVerbatimMatch)
+        }
+    }
+
+    /// 降序不是模型的义务，是我们排序的义务（模型可能乱序返回）。
+    func testGuessesAreSortedByConfidenceLocally() async throws {
+        let result = try await makeCategorizer(#"""
+        {"guesses":[{"name":"交通","confidence":0.3},{"name":"餐饮","confidence":0.8}],"reason":null}
+        """#).categorize(text: "打车 26", categories: categories, ruleHint: nil)
+        XCTAssertEqual(result.top?.name, "餐饮", "实际：\(String(describing: result.top))")
+    }
+
+    /// 覆盖判定：达门槛且与规则不同才覆盖；规则命中时不折腾。
+    func testAdoptionThreshold() {
+        let high = SmartCategorization(guesses: [CategoryGuess(name: "人情", confidence: 0.85)], reason: nil)
+        let low = SmartCategorization(guesses: [CategoryGuess(name: "人情", confidence: 0.5)], reason: nil)
+        XCTAssertTrue(SmartCategorizer.shouldAdopt(high, ruleCategory: "餐饮"), "高置信且与规则不同 → 覆盖")
+        XCTAssertFalse(SmartCategorizer.shouldAdopt(low, ruleCategory: "餐饮"), "低置信只作备选展示")
+        XCTAssertFalse(SmartCategorizer.shouldAdopt(high, ruleCategory: "人情"), "与规则一致 → 不折腾")
+    }
+
+    /// 提示词必须带逐字名单约束——这是防幻觉的第一道防线。
+    func testPromptCarriesVerbatimConstraint() async throws {
+        let gateway = MockLLMGateway()
+        gateway.register(type: SmartCategorization.self) { content in
+            Self.promptCapture.content = content
+            return nil   // 返回 nil → 走到 providerUnavailable，不影响断言
+        }
+        _ = try? await SmartCategorizer(gateway: gateway)
+            .categorize(text: "午饭 30", categories: categories, ruleHint: "餐饮")
+        let prompt = try XCTUnwrap(Self.promptCapture.content)
+        XCTAssertTrue(prompt.contains("逐字"), "提示词要写明逐字约束：\(prompt)")
+        for category in categories {
+            XCTAssertTrue(prompt.contains(category), "名单类目 \(category) 必须在提示词里")
+        }
+    }
+}
