@@ -276,6 +276,10 @@ final class AppModel: RecordOrchestrationHost {
         let at: Date
         /// 这一轮的 AI 措辞（nil = 用确定性 headline）。
         var explanation: String?
+        /// 方案式建议（V4）：省钱类问题的 A/B/C 选项（确定性引擎算出）。
+        var reductionOptions: [ReductionOption] = []
+        /// 云端给出的一句话理由。
+        var categoryReason: String?
         var explanationIsAI = false
         /// 这一轮 Agent 实际调用的只读工具名（让「AI 在做什么」看得见）。
         var agentTools: [String] = []
@@ -4211,6 +4215,26 @@ final class AppModel: RecordOrchestrationHost {
             var exchange = AskExchange(question: question, result: .analysis(answer), grounded: grounded, at: Date())
             // 证据链不完整/有主张未支持 → 必须让用户看见（C-12：证据链必须控制输出）
             exchange.qualification = grounded.qualification
+            // V4 方案式建议：问"怎么省/降/减"时给出 A/B/C 选项（确定性算出，推荐影响最小）
+            if ["省", "降低", "减少", "砍", "少花"].contains(where: { question.contains($0) }),
+               let view = verifiedLedgerView {
+                var cal = Calendar(identifier: .gregorian)
+                cal.timeZone = timeZone
+                let monthStart = cal.date(from: cal.dateComponents([.year, .month], from: Date())) ?? Date()
+                let period = DateInterval(
+                    start: monthStart,
+                    end: min(Date(), cal.date(byAdding: .day, value: 31, to: monthStart) ?? Date())
+                )
+                let spending = SpendingEngine.byCategory(
+                    transactions: view.transactions, categories: view.categories,
+                    period: period, currency: .cny
+                )
+                let largest = spending.first?.totalMinor ?? 0
+                let target = min(50_000, max(10_000, largest / 10))
+                exchange.reductionOptions = RecommendationEngine.reductionOptions(
+                    categorySpending: spending, targetSavingMinor: target
+                )
+            }
             askHistory.append(exchange)
             // 云端解释（最长 12s）期间把这一轮标成"正在算"——否则屏幕上没有任何进度迹象
             if cloudAIEnabled {
@@ -5207,6 +5231,34 @@ struct RootView: View {
             // 证据行：**只有真有去处才给箭头**。此前不管能不能下钻都画箭头，
             // 于是「区间：…」「分类：…」这类行点开是一张空列表——会点没反应比不能点更糟。
             let knownCategories = Set(model.categories.map(\.name))
+                    // V4 方案式建议：问"怎么省"时的 A/B/C 选项（推荐 = 影响最小）
+                    if !exchange.reductionOptions.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Label("如果想省下来，有三个选项", systemImage: "list.number")
+                                .font(YZTypography.meta.weight(.semibold))
+                            ForEach(exchange.reductionOptions) { option in
+                                HStack(spacing: 8) {
+                                    let isRecommended = option.id == RecommendationEngine.recommended(exchange.reductionOptions)?.id
+                                    Image(systemName: isRecommended ? "star.fill" : "circle")
+                                        .font(YZTypography.meta)
+                                        .foregroundStyle(isRecommended ? Color.orange : Color.secondary)
+                                    Text(option.title).font(YZTypography.meta)
+                                    Spacer()
+                                    Text("约省 " + YZMoney.format(minor: option.estimatedSavingMinor) + "/月")
+                                        .font(YZTypography.meta).monospacedDigit()
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            if let recommended = RecommendationEngine.recommended(exchange.reductionOptions) {
+                                Text("推荐\"\(recommended.title)\"——对你的生活习惯影响最小。")
+                                    .font(YZTypography.meta).foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(YZSpacing.medium)
+                        .background(Color.accentColor.opacity(0.07),
+                                    in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
+                    }
+
             ForEach(answer.evidence, id: \.self) { line in
                 let link = AskEvidenceLink.resolve(line, knownCategories: knownCategories)
                 switch link {
