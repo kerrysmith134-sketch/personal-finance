@@ -4608,9 +4608,12 @@ struct RootView: View {
                     // **一步确认**：识别完成立即在输入条正下方给主卡——
                     // 大号「确认记账」+「不记」+「改细节」，不用去队列里找（用户实测反馈）。
                     if model.session.phase == .pendingConfirmation,
-                       let draft = model.session.draft,
-                       let entry = model.pendingDrafts.first(where: { $0.draft == draft }) {
-                        QuickConfirmCard(entry: entry)
+                       let draft = model.session.draft {
+                        // 一句话多笔：同批草稿（"午饭 30，晚饭 55"）**翻页式逐笔确认**——
+                        // 主卡一次只看一笔，确认/不记自动翻到下一张，最后一张自动收卡。
+                        if let firstIndex = model.pendingDrafts.firstIndex(where: { $0.draft == draft }) {
+                            QuickConfirmCard(entries: Array(model.pendingDrafts[firstIndex...]))
+                        }
                     }
 
                     RecordInputView(
@@ -5373,54 +5376,82 @@ struct RootView: View {
     /// 为什么不复用队列行：用户实测反馈"识别完要点好几步才确认"——主路径必须一次点击。
     struct QuickConfirmCard: View {
         @Environment(AppModel.self) private var model
-        let entry: AppModel.PendingDraft
+        /// 本批待确认草稿（从当前那笔起）；多笔时翻页。
+        let entries: [AppModel.PendingDraft]
+        @State private var pageIndex = 0
+
+        private var safeIndex: Int? {
+            entries.indices.contains(pageIndex) ? pageIndex : nil
+        }
 
         var body: some View {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 10) {
-                    Text(entry.draft.extraction.merchant ?? "这笔")
-                        .font(YZTypography.primary.weight(.semibold))
-                    if let category = Self.categoryName(entry.draft, model: model) {
-                        Text(category).font(YZTypography.meta).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Text(entry.draft.resolvedAmount.map { MoneyText.format(minor: $0.minorUnits) } ?? "—")
-                        .font(YZTypography.title.weight(.bold)).monospacedDigit()
-                }
-                HStack(spacing: 10) {
-                    Button {
-                        Task {
-                            await model.confirmPendingDraft(entry.id)
-                            model.session.reset()
+            if let index = safeIndex {
+                let entry = entries[index]
+                VStack(alignment: .leading, spacing: 10) {
+                    if entries.count > 1 {
+                        HStack {
+                            Text("第 \(index - entries.startIndex + 1)/\(entries.count) 笔")
+                                .font(YZTypography.meta.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Text("一句话识别出 \(entries.count) 笔，逐笔确认")
+                                .font(YZTypography.meta).foregroundStyle(.tertiary)
                         }
-                    } label: {
-                        Label("确认记账", systemImage: "checkmark.circle.fill")
-                            .font(.body.weight(.semibold))
-                            .frame(maxWidth: .infinity, minHeight: 44)
                     }
-                    .buttonStyle(.borderedProminent)
-                    Button {
-                        model.editingDraftID = entry.id
-                    } label: {
-                        Text("改细节")
-                            .frame(minHeight: 44)
+                    HStack(spacing: 10) {
+                        Text(entry.draft.extraction.merchant ?? "这笔")
+                            .font(YZTypography.primary.weight(.semibold))
+                        if let category = Self.categoryName(entry.draft, model: model) {
+                            Text(category).font(YZTypography.meta).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Text(entry.draft.resolvedAmount.map { MoneyText.format(minor: $0.minorUnits) } ?? "—")
+                            .font(YZTypography.title.weight(.bold)).monospacedDigit()
                     }
-                    .buttonStyle(.bordered)
-                    Button(role: .destructive) {
-                        model.discardDraft(entry.id)
-                        model.session.reset()
-                    } label: {
-                        Text("不记")
-                            .frame(minHeight: 44)
+                    HStack(spacing: 10) {
+                        Button {
+                            Task {
+                                await model.confirmPendingDraft(entry.id)
+                                advance()
+                            }
+                        } label: {
+                            Label("确认记账", systemImage: "checkmark.circle.fill")
+                                .font(.body.weight(.semibold))
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        Button {
+                            model.editingDraftID = entry.id
+                        } label: {
+                            Text("改细节")
+                                .frame(minHeight: 44)
+                        }
+                        .buttonStyle(.bordered)
+                        Button(role: .destructive) {
+                            model.discardDraft(entry.id)
+                            advance()
+                        } label: {
+                            Text("不记")
+                                .frame(minHeight: 44)
+                        }
+                        .buttonStyle(.bordered)
                     }
-                    .buttonStyle(.bordered)
                 }
+                .padding(YZSpacing.large)
+                .background(Color.accentColor.opacity(0.08),
+                            in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous)
+                    .strokeBorder(Color.accentColor.opacity(0.35), lineWidth: 1))
             }
-            .padding(YZSpacing.large)
-            .background(Color.accentColor.opacity(0.08),
-                        in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous)
-                .strokeBorder(Color.accentColor.opacity(0.35), lineWidth: 1))
+        }
+
+        /// 确认/不记之后翻到下一张；本批走完 → 收卡（session 复位）。
+        private func advance() {
+            if pageIndex + 1 < entries.count {
+                pageIndex += 1
+            } else {
+                model.session.reset()
+            }
         }
 
         static func categoryName(_ draft: TransactionDraft, model: AppModel) -> String? {
