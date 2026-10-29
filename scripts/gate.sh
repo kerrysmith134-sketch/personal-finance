@@ -100,11 +100,30 @@ if [[ "${YZ_E2E:-0}" == "1" ]]; then
   [[ -n "$udid" ]] || udid=$(xcrun simctl list devices available 2>/dev/null | awk -F'[()]' '/iPhone/ {print $2; exit}')
   [[ -n "$udid" ]] || fail "没有可用的 iPhone 模拟器（xcrun simctl list runtimes 看看运行时装了没）"
   xcrun simctl boot "$udid" >/dev/null 2>&1 || true
-  if ! xcodebuild test -project App/yuzhang.xcodeproj -scheme yuzhang \
+  e2e_run() {
+    xcodebuild test -project App/yuzhang.xcodeproj -scheme yuzhang \
       -destination "id=$udid" -derivedDataPath "$DD" \
-      -only-testing:yuzhangTests > "$LOG_DIR/e2e.log" 2>&1; then
-    grep -aE "error: -\[|Executed [0-9]+ tests" "$LOG_DIR/e2e.log" | tail -20
-    fail "App 宿主测试失败"
+      -only-testing:yuzhangTests > "$1" 2>&1
+  }
+  if ! e2e_run "$LOG_DIR/e2e.log"; then
+    # StoreKit 的**退款撤销传播偶发超过 20 秒**（实测 3 次；监听与查询都是对的：
+    # observeUpdates 在 bootstrap 启动、currentEntitlement 每次向 StoreKit 重查、无缓存）。
+    # 只在**唯一失败就是这条已知偶发**时重试一次——真失败（第二次还挂、或有别的用例挂）照常失败。
+    total_failures=$(grep -acE "error: -\[" "$LOG_DIR/e2e.log")
+    known_failures=$(grep -acE "error: -\[yuzhangTests\.StoreKitPurchaseE2ETests testRefundRevokesEntitlement\]" "$LOG_DIR/e2e.log")
+    if [[ "${known_failures:-0}" -ge 1 ]] && [[ "${total_failures:-0}" -le "${known_failures:-0}" ]]; then
+      echo "  第一次失败只含已知偶发（StoreKit 退款传播），重试一次…"
+      sleep 3
+      if ! e2e_run "$LOG_DIR/e2e-retry.log"; then
+        grep -aE "error: -\[|Executed [0-9]+ tests" "$LOG_DIR/e2e-retry.log" | tail -20
+        fail "App 宿主测试失败（重试后仍失败——不是偶发）"
+      fi
+      mv "$LOG_DIR/e2e-retry.log" "$LOG_DIR/e2e.log"
+      echo "  重试通过（StoreKit 偶发已消化）"
+    else
+      grep -aE "error: -\[|Executed [0-9]+ tests" "$LOG_DIR/e2e.log" | tail -20
+      fail "App 宿主测试失败"
+    fi
   fi
   # 防空跑：Executed 0 tests 也是"成功"，但那等于没验
   executed_e2e=$(grep -aoE "Executed [0-9]+ tests" "$LOG_DIR/e2e.log" | grep -oE "[0-9]+" | sort -n | tail -1)
