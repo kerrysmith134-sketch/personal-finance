@@ -151,6 +151,24 @@ targets:
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/yuzhang.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/yuzhang"
         BUNDLE_LOADER: "$(TEST_HOST)"
 
+  # UI 走查（XCUITest）：逐屏导航 + 截图，用来人工核对每个界面。
+  #
+  # 刻意**不进默认 test 动作**——它要一台已启动的模拟器、比单测慢一个量级，
+  # 放进 `gate.sh` 会把每次提交的等待拉长。单独跑：
+  #   xcodebuild test -project App/yuzhang.xcodeproj -scheme yuzhang \
+  #     -destination 'id=<模拟器>' -only-testing:yuzhangUITests
+  yuzhangUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: YuzhangUITests
+    dependencies:
+      - target: yuzhang
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: yuzhang
+
 schemes:
   yuzhang:
     build:
@@ -160,6 +178,8 @@ schemes:
         # 默认是构建的。
         yuzhangWidget: all
         yuzhangTests: [test]
+        # 只构建（编译期发现问题照样挡），不进 test 动作（见上方说明）
+        yuzhangUITests: [test]
     test:
       targets:
         - yuzhangTests
@@ -172,3 +192,17 @@ schemes:
     # 只能靠真金白银的沙盒账号验）。商品与代码里的三个 ID 一一对应。
     run:
       storeKitConfiguration: YuzhangApp/Products.storekit
+
+  # UI 走查专用 scheme：主 scheme 的 test 动作刻意**不含**它（gate 要快），
+  # 但 `-only-testing:yuzhangUITests` 又要求目标在某个 scheme 的 test 动作里，
+  # 所以给它一个独立入口：
+  #   xcodebuild test -project App/yuzhang.xcodeproj -scheme yuzhangUITests \
+  #     -destination 'id=<模拟器>' -only-testing:yuzhangUITests
+  yuzhangUITests:
+    build:
+      targets:
+        yuzhang: all
+        yuzhangUITests: [test]
+    test:
+      targets:
+        - yuzhangUITests
