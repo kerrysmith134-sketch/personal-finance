@@ -2908,9 +2908,13 @@ final class AppModel: RecordOrchestrationHost {
     /// 收入建模（IncomeModelEngine）
     private(set) var incomeModel: IncomeModel?
     /// 本周回顾（WeeklyReviewEngine，按需拉取）
-    func weeklyReview() -> WeeklyReview {
-        WeeklyReviewEngine.weekly(
-            transactions: transactions, goals: goalProgress.map(\.goal),
+    ///
+    /// 返回 nil = **账本不完整**，不给周报（周报里有真金额，和情景/时间线一样
+    /// 必须走已验证视图）。界面据此显示"数据不完整"，而不是一份残缺账本算出的错周报。
+    func weeklyReview() -> WeeklyReview? {
+        guard let view = verifiedLedgerView else { return nil }
+        return WeeklyReviewEngine.weekly(
+            view: view, goals: goalProgress.map(\.goal),
             recurring: recurring, reference: Date(), currency: .cny, timeZone: timeZone
         )
     }

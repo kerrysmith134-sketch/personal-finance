@@ -1426,17 +1426,29 @@ struct TransactionDetailSheet: View {
 
 struct WeeklyReviewSheet: View {
     @Environment(\.dismiss) private var dismiss
-    let review: WeeklyReview
+    /// nil = **账本不完整**：周报里有真金额，残缺数据算出的环比/结余会是错的
+    /// （与首页「可放心花」同一原则——宁可不给，也不给错的）。
+    let review: WeeklyReview?
 
     var body: some View {
         NavigationStack {
-            List {
-                ForEach(review.sections, id: \.title) { section in
-                    Section(section.title) {
-                        ForEach(section.lines, id: \.self) { line in
-                            Text(line).font(.subheadline)
+            Group {
+                if let review {
+                    List {
+                        ForEach(review.sections, id: \.title) { section in
+                            Section(section.title) {
+                                ForEach(section.lines, id: \.self) { line in
+                                    Text(line).font(.subheadline)
+                                }
+                            }
                         }
                     }
+                } else {
+                    ContentUnavailableView(
+                        "账本数据不完整",
+                        systemImage: "exclamationmark.triangle",
+                        description: Text("有一部分账目暂时读不出来，周报需要完整数据才算得准。修复后重试。")
+                    )
                 }
             }
             .navigationTitle("本周回顾")

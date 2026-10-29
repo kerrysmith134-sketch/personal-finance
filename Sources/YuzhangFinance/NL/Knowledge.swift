@@ -194,8 +194,26 @@ public enum Knowledge {
     /// 由 ChineseRuleParser.goalIntent 返回。
     static let goalIntentKeywords = ["存目标", "建目标", "目标", "攒钱", "攒", "存下", "存起来", "储蓄计划", "存个", "存 "]
 
+    /// **已发生/陈述**的标记：命中就不劫持，让用户的话按记账处理。
+    ///
+    /// 为什么必须有这层排除：触发词里有单字「攒」和带空格的「存 」，
+    /// 而检测是**子串匹配**。于是「买菜攒了不少」「上个月存了 5000 块」这类
+    /// **陈述句**也会被劫持成"建目标"——用户说的是已发生的账，却被路由去建一个
+    /// 他没说要建的东西（实测复现：`GoalIntentProbeTests`）。
+    ///
+    /// 语义判据不是猜语气，而是**完成时态标记**：
+    ///   · 「了/过/已经」→ 已发生，不是"打算存"；
+    ///   · 「上个月/昨天/上周/前天/去年」→ 明确指向过去。
+    /// 祈使句（「存 500」「帮我建个目标」「攒钱 5000」）不含这些，照常触发。
+    static let goalIntentPastTenseMarkers = [
+        "了", "过", "已经",
+        "上个月", "上月", "上周", "昨天", "前天", "去年", "之前", "刚",
+    ]
+
     public static func detectGoalIntent(in text: String) -> Bool {
-        goalIntentKeywords.contains { text.contains($0) }
+        guard goalIntentKeywords.contains(where: { text.contains($0) }) else { return false }
+        // 命中触发词，但句子在讲已发生的事 → 不劫持（这是记账，不是建目标）
+        return !goalIntentPastTenseMarkers.contains { text.contains($0) }
     }
 
     /// 从目标句里提取**目标名**：去掉触发词、金额、日期后的残余文字。

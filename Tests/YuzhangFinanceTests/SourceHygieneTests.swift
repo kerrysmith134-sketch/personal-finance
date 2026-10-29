@@ -739,7 +739,7 @@ extension SourceHygieneTests {
     /// 情景推演与现金流轨迹是**发布数字**的引擎：必须从 `VerifiedLedgerView` 算（C-45 类型约束）。
     /// 裸 `transactions/accounts` 入口留给纯计算与测试——生产路径用了就会让残缺数据变成预测。
     func testPublishEnginesUseVerifiedView() throws {
-        let banned = ["ScenarioEngine.simulate(", "CashFlowTimelineEngine.project("]
+        let banned = ["ScenarioEngine.simulate(", "CashFlowTimelineEngine.project(", "WeeklyReviewEngine.weekly("]
         var offenders: [String] = []
         for directory in ["Sources", "App"] {
             for file in swiftFiles(under: directory) {

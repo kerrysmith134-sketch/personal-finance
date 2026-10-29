@@ -17,6 +17,24 @@ public struct WeeklyReview: Hashable, Sendable {
 }
 
 public enum WeeklyReviewEngine {
+    /// **已验证账本视图**入口（发布路径首选）：账户/交易/事件同源且完整性干净。
+    ///
+    /// 周报里有真金额（本周收支、环比、下周预告），所以和情景/时间线一样，
+    /// 必须走这个入口——没有干净视图就别给周报，而不是拿残缺数据算一份错的。
+    public static func weekly(
+        view: VerifiedLedgerView,
+        goals: [GoalDefinition],
+        recurring: [RecurringSeries],
+        reference: Date,
+        currency: CurrencyCode,
+        timeZone: TimeZone
+    ) -> WeeklyReview {
+        weekly(
+            transactions: view.transactions, goals: goals, recurring: recurring,
+            reference: reference, currency: currency, timeZone: timeZone
+        )
+    }
+
     /// 近 7 天 vs 再前 7 天。sections 顺序冻结：收支 → 变化 → 目标 → 下周预告。
     public static func weekly(
         transactions: [Transaction],
