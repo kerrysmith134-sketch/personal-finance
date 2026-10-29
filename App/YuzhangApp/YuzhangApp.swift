@@ -5757,7 +5757,13 @@ struct RootView: View {
                 .background(.background.secondary, in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
             } else {
                 ForEach(briefItems.prefix(1), id: \.self) { briefCard($0) }
-                ForEach(queue.prefix(2)) { item in interventionRow(item) }
+                // V2：队列条目**内联可操作**（每条自带「知道了/不用了」按钮）——
+                // 此前只展示 2 条且无动作，用户得去别处处理。提到 4 条，并给出总量提示。
+                ForEach(queue.prefix(4)) { item in interventionRow(item) }
+                if queue.count > 4 {
+                    Label("还有 \(queue.count - 4) 条待处理，会在接下来几天陆续出现", systemImage: "tray.full")
+                        .font(YZTypography.meta).foregroundStyle(.tertiary)
+                }
             }
         }
         .padding(.horizontal, YZSpacing.large)
