@@ -1028,6 +1028,11 @@ extension SourceHygieneTests {
             // completeOnboarding 的空输入 = 用户选择**跳过期初余额**（合法路径，界面无失败可言）；
             // 真失败路径（存储未就绪/无账户/类型不符）都已 notice。
             "completeOnboarding",
+            // 确认入口的**防双击**：重复点被刻意静默丢弃，因为**第一次点击正在执行**——
+            // 用户动作是有反应的（不是"点了没反应"）。若这里弹"还在处理中"，
+            // 双击会看到一句噪声提示；而旁路动作（建重复计划/拆分落库）没有幂等键，
+            // 双击会真的执行两次（ConfirmDoubleTapTests 实测：摘掉防护会建出 2 个计划）。
+            "confirmPendingDraft", "confirmAll", "confirmDraft",
         ]
 
         // **只在 Button / Toggle 的动作块里直接调用的方法**才算"用户动作"。

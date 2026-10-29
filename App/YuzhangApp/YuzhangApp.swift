@@ -3586,6 +3586,14 @@ final class AppModel: RecordOrchestrationHost {
     /// 提交期间的错误路由开关（见 `notice`）。
     private var routingRecordErrorsToSession: Bool = false
 
+    /// **确认进行中**（防双击）。
+    ///
+    /// 为什么必须有：账本写入有内容幂等键挡着双击，但**旁路动作没有**——
+    /// `establishRecurringPlanIfNeeded` 建的 `RecurringPlanID` 是每次新 UUID、
+    /// 按 id upsert，双击就会建出两个重复计划；拆分落库同理。
+    /// 三个确认入口（逐笔/全部/会话）共用这一把锁。
+    private var isConfirming: Bool = false
+
     /// 说一句话 → 草稿。**与生产原有的调用完全一致**
     /// （同一套分类、同一个"是否允许新建分类"判定）。
     /// 一句话记多笔：经门面拿多笔草稿（单句时与 makeDraft 完全一致）。
@@ -3712,6 +3720,9 @@ final class AppModel: RecordOrchestrationHost {
     /// 确认队列里某一笔（其余保留）。
     @MainActor
     func confirmPendingDraft(_ id: UUID) async {
+        guard !isConfirming else { return }   // 双击：第二次直接忽略（见 isConfirming 注释）
+        isConfirming = true
+        defer { isConfirming = false }
         guard let api = readyAPI() else { return }
         // 草稿不在了要**说话**：用户点了"确认"，而它可能刚被"全部确认"或丢弃处理掉了，
         // 静默返回会让他以为"我点了确认但没记上"。
@@ -3801,6 +3812,9 @@ final class AppModel: RecordOrchestrationHost {
     /// 未写进账本的草稿保留在队列里，用户可以重试。
     @MainActor
     func confirmAll() async {
+        guard !isConfirming else { return }   // 双击"全部确认"会把整批跑两遍，旁路动作翻倍
+        isConfirming = true
+        defer { isConfirming = false }
         guard let api = readyAPI() else { return }
         var failed: [PendingDraft] = []
         var reasons: [String] = []
@@ -4055,6 +4069,9 @@ final class AppModel: RecordOrchestrationHost {
 
     @MainActor
     func confirmDraft() async {
+        guard !isConfirming else { return }
+        isConfirming = true
+        defer { isConfirming = false }
         guard let api, let draft = session.draft else { return }
         do {
             _ = try await api.confirm(draft, rawInput: session.lastInput, source: .text)

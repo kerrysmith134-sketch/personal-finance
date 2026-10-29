@@ -1198,6 +1198,30 @@ CreateGoalAction(idempotencyKey: IdempotencyKey("goal-\(UUID().uuidString)"), ..
 名字不残留触发词）。作者原有的 `GoalIntentTests` 三条仍全绿。
 
 
+## 阶段 AC：确认入口没有防双击（2026-10-29）
+
+沿阶段 AA 的线索（幂等/双击）继续查，发现三个确认入口**都没有"进行中"防护**：
+逐笔 `confirmPendingDraft` / 全部 `confirmAll` / 会话 `confirmDraft`。
+
+账本写入有内容幂等键挡着双击，但**旁路动作没有**：
+`establishRecurringPlanIfNeeded` 建的 `RecurringPlanID` 是每次新 UUID、按 id upsert
+——双击就建出两个重复计划；拆分落库同理。
+
+修法：一把 `isConfirming` 锁，三个入口共用（`guard` + `defer` 恢复）。
+
+**测试**：`ConfirmDoubleTapTests`（App 宿主，1 条）：注入一条「每个月15号还房租 3000」
+（触发显式重复），`withTaskGroup` 并发打两次确认 → 断言 1 笔交易、**1 个重复计划**。
+
+**做了破坏性验证**：临时摘掉逐笔入口的防护，测试当场失败（实际建了 2 个计划），
+恢复后通过——证明这条测试拦的是真问题。
+
+**门禁抓到了我自己**：`testButtonActionsNeverSilentlyReturnOnReadiness` 判定
+`guard !isConfirming else { return }` 是"用户动作静默返回"。它判得对——我确实写了静默返回。
+按它的要求加豁免并写明理由：重复点被刻意丢弃，因为**第一次点击正在执行**（用户动作有反应），
+而弹"还在处理中"只是双击时的噪声；真正要防的是旁路动作执行两次。
+这正是门禁存在的意义：新写的防护也要过一遍既有门禁。
+
+
 ## 收尾状态与剩余可选方向
 
 **审计结论已收敛**：[recheck-final.md](reviews/recheck-final.md) 102 条 → 已修 101 / 误报 1 / 遗留 0。
