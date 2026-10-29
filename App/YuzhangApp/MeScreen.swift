@@ -874,6 +874,38 @@ struct ProfileScreen: View {
                     } footer: {
                         Text("只有「证据充足、前后一致、与你显式设定不冲突」的行为才会记进来。")
                     }
+
+                // 决策与预测层（L4/L5）：个人模型的高层产物，此前只进了快照没有露脸。
+                if let decision = personal.decisionModel.decisionPattern
+                    ?? personal.decisionModel.tradeoffPattern
+                    ?? personal.decisionModel.effortPattern {
+                    Section("你的决策风格") {
+                        if let d = personal.decisionModel.decisionPattern {
+                            LabeledContent("决策", value: d)
+                        }
+                        if let t = personal.decisionModel.tradeoffPattern {
+                            LabeledContent("权衡", value: t)
+                        }
+                        if let e = personal.decisionModel.effortPattern {
+                            LabeledContent("习惯", value: e)
+                        }
+                    }
+                }
+                if let stability = personal.predictive.incomeStability,
+                   let volatility = personal.predictive.expenseVolatility {
+                    Section {
+                        LabeledContent("收入稳定度", value: "\(Int(stability * 100))%")
+                        LabeledContent("支出波动", value: volatility < 0.3 ? "低（好预测）" : (volatility < 0.6 ? "中等" : "高"))
+                        if let days = personal.predictive.incomeIntervalDays {
+                            LabeledContent("收入周期", value: "约 \(days) 天")
+                        }
+                        LabeledContent("周期承诺", value: YZMoney.format(minor: personal.predictive.recurringCommitmentsMinor) + "/月")
+                    } header: {
+                        Text("可预测性")
+                    } footer: {
+                        Text("这两项决定预测的可信度：越稳定，月末结余与目标进度预测越准。")
+                    }
+                }
                 }
             } else {
                 ContentUnavailableView(
