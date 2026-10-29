@@ -4699,10 +4699,11 @@ struct RootView: View {
             .refreshable { await model.refresh() }
             .task { await model.ensureFinancialStateLoaded() }
             // 触感分级（Apple 调性：成功一次轻脆反馈、失败一次错误反馈，不乱震）
-            // 通知点击深链：周报通知 → 账本 Tab（用户实测"点进来什么也没有"——
-            // 此前点通知只是打开 App 首页，周报区块在账本页，等于没到）
+            // 通知点击深链：周报通知 → **直接弹出本周回顾**（并切到账本 Tab 承接）。
+            // 用户实测"点进来什么也没有"——此前点通知只打开 App 停在首页。
             .onReceive(NotificationCenter.default.publisher(for: .init("yuzhang.notificationTap"))) { _ in
-                selectedTab = 1   // 账本
+                selectedTab = 1   // 账本（周报从账本页的「需要你注意」也能进）
+                showWeeklyReview = true
             }
             .sensoryFeedback(.success, trigger: model.session.phase == .recorded)
             .sensoryFeedback(.error, trigger: model.session.isFailed)
