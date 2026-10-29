@@ -235,14 +235,32 @@ public enum Knowledge {
         // 名字要像话：至少 2 个汉字、且不是纯"基金/存钱"这种残词也行——
         // 太短宁可用默认名，名字是给用户自己看的标签
         // 「存 3 万旅行基金」剥离触发词后开头残留「存」（触发的"存"和名字连在一起）——剥掉引导字头
+        //
+        // 只剥「存/攒」不够：请求语气词（「帮我建个目标」→ 会留下「帮我建个」）
+        // 与量词残留（「存一笔钱」→ 「一」被数字规则剥掉，剩「笔钱」）也会变成垃圾名。
+        // 按**长度优先**反复剥，剥完仍是空就用默认名。
         var trimmed = cleaned
-        while let first = trimmed.first, "存攒要想为给".contains(first), trimmed.count > 2 {
-            trimmed = String(trimmed.dropFirst())
+        for prefix in goalNameLeadingFillers {
+            while trimmed.hasPrefix(prefix), trimmed.count > prefix.count {
+                trimmed = String(trimmed.dropFirst(prefix.count))
+            }
         }
         let letters = trimmed.filter { $0.isLetter }
         guard letters.count >= 2 else { return nil }
         return trimmed
     }
+
+    /// 目标名提取时要剥掉的**非名字前缀**（长的在前，按前缀反复剥）。
+    ///
+    /// 这些词是用户说话时的请求语气或量词，不是名字的一部分。
+    /// 剥完如果没剩东西，`goalName` 返回 nil、调用方用默认名——
+    /// 「帮我建个目标」宁可叫「储蓄目标」，也不该叫「帮我建个」。
+    static let goalNameLeadingFillers: [String] = [
+        "帮我", "麻烦", "给我", "一下",
+        "建个", "搞个", "弄个", "开个", "立个", "设个", "存个", "攒个", "存下", "存起来",
+        "建", "开", "立", "设", "存", "攒", "想", "要", "为", "给", "来",
+        "一点", "一些", "一笔", "一笔钱", "点", "些", "笔",
+    ]
 
     /// 转账的"隐含对方"：说法本身已经指明钱挪到哪个账户，不必再问用户。
     /// 顺序即优先级（更长的短语先匹配：「还信用卡」优先于「信用卡」）。
