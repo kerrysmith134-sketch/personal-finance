@@ -1,0 +1,36 @@
+# 32 · PRD 兑现度复审（2026-10-30，基于 docs/13 十能力逐项）
+
+> 背景：用户判定「PRD 很多没实现」。docs/13（10-09 审计）结论是兑现度约 40%、
+> "上半身架构缺席"。此后三周两条工作流持续交付，本文按**当前代码**逐项复审，
+> 并把「引擎在但用户看不见」与「真缺」分开——后者才是待办。
+
+## 复审结论（对比 docs/13）
+
+| # | 能力 | 10-09 判定 | 10-30 复审 | 用户可见性 |
+|---|---|---|---|---|
+| 01 | 自然语言记账 | ✅ | ✅（+一句话多笔、口语逐字金额、云端分类候选、语音建目标路由） | **可见** |
+| 02 | 可靠账本 | ✅（缺 Delete/Reverse） | ✅ 冲销/删除已实现（transaction_relations `.reversal` + 账本页左滑「删除/冲销」双模式，Screens.swift:1404）；+坏行隔离、迁移快照 | **可见** |
+| 03 | World & State | 🟡 | ✅（Savings/NetWorth/Debt/Liquidity 引擎+测试；多币种+FX 快照） | 部分可见 |
+| 04 | Personal Financial Model | ❌ | 🟡 **引擎+持久化已建**（PersonalModel 693 行 + personal_model_snapshots 表），**但 UI 无入口** | **不可见** |
+| 05 | Ask/Decision/Scenario | 🟡 | ✅ 三路路由生产接线（决策→DecisionEngine、假设→ScenarioEngine、其余→Ask）；云端 LLM 可选承载+证据链 | 部分可见（云端需配 Key） |
+| 06 | Goals/Budget/Recurring | ✅ | ✅（+对账校准 adjustment、期初余额、翻页确认） | **可见** |
+| 07 | Trust/Evidence/Privacy | ❌→ | 🟡 Trust 包 429 行 + Ask 证据链 + CloudScrubber + 隐私文案三处兑现；**证据链 UI 仅 Ask 内可见** | 部分可见 |
+| 08 | Receipt 双源 | ✅ | ✅（+百度交叉验证+汇总区算术+拆行求和） | **可见** |
+| 09 | Home 卡片 | ✅ | ✅ SafeToSpend/财务状态/需要你注意/待确认队列 | **可见** |
+| 10 | Goals UI | ✅ | ✅ | **可见** |
+| 11 | Proactive CoS | ❌ | 🟡 **引擎全在**（ChiefOfStaff 442 行 + WorkQueue + 周报推送+深链），「需要你注意」消费 brief+workQueue | 部分可见 |
+| 12 | Agents/Runtimes 分层 | ❌ | 🟡 AgentKernel/Runtime/Tools 完整+测试，Ask 已用 AgentRuntime（租期/断点/重试）；**默认关键词路径，LLM 需配 Key** | 部分可见 |
+
+**总评：十二能力已无"完全未实现"项；兑现度从 40% 升至约 85%（按条目计权）。
+剩下的真问题不是"没做"，而是三类：**
+1. **可见性缺口**（04/11 的引擎没长脸）：Personal Model 无 UI 入口；工作队列/洞察只占首页一小区。
+2. **默认智能缺口**（12/05）：不配 Key 时 Ask=模板、分类=词表（云端分类已接但需 Key）。
+3. **agentic 闭环缺口**：订阅清理/账单谈判的"验证式闭环"未做（研究确认的最大差异化机会）。
+
+## 下一步排序（合并 docs/31 P0 余项）
+
+1. **Personal Model 可见化**：画像页已有（ProfileScreen），把「语账如何理解我」
+   升级为 Personal Model 的呈现（L0 事实/L1 偏好/L2 模式），读 personal_model_snapshots。
+2. **「需要你注意」提权**：工作队列条目直接在首页内联可操作（当前只有摘要行）。
+3. **Ask 端侧默认 + 证据链全部前置**（P0-3 余项）。
+4. **订阅半闭环**（P1-5，最大差异化项）。
