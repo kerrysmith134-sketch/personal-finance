@@ -230,6 +230,8 @@ struct LedgerScreen: View {
                                 Text(YZMoney.format(yuan: slice.yuan)).monospacedDigit()
                                     .contentTransition(.numericText())
                                 Image(systemName: "chevron.right").font(YZTypography.meta).foregroundStyle(.tertiary)
+                                    // 纯装饰箭头：旁边已有文字可读，VoiceOver 不该念"chevron right"
+                                    .accessibilityHidden(true)
                             }
                         }
                         .buttonStyle(YZPressable())
@@ -294,6 +296,8 @@ struct LedgerScreen: View {
                                 Label("查看全部 \(model.transactions.count) 笔", systemImage: "list.bullet.rectangle")
                                 Spacer()
                                 Image(systemName: "chevron.right").font(YZTypography.meta).foregroundStyle(.tertiary)
+                                    // 纯装饰箭头：旁边已有文字可读，VoiceOver 不该念"chevron right"
+                                    .accessibilityHidden(true)
                             }
                             .frame(minHeight: 44)
                         }
@@ -710,6 +714,8 @@ struct LedgerScreen: View {
                             .foregroundStyle(.white)
                             .frame(width: 28, height: 28)
                             .background(Color.orange.gradient, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            // 纯视觉强调（异常日有文字标题），不重复朗读
+                            .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(Self.dayLabel(anomaly.day)).font(.subheadline)
                             Text("日常约 \(MoneyText.format(minor: anomaly.baselineMinor)) · 当日 \(String(format: "%.1f", anomaly.multiple)) 倍")
