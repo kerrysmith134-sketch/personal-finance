@@ -433,6 +433,17 @@ struct LedgerScreen: View {
                         Text(nudge.actionHint)
                             .font(YZTypography.micro).foregroundStyle(.tertiary)
                             .fixedSize(horizontal: false, vertical: true)
+                        // V6 证据链：构成这条提醒的那几笔（点开即见来源，INV-16）
+                        if !nudge.evidence.isEmpty {
+                            DisclosureGroup {
+                                ForEach(nudge.evidence, id: \.self) { line in
+                                    Text(line).font(YZTypography.meta).foregroundStyle(.secondary)
+                                }
+                            } label: {
+                                Label("这些钱花在哪", systemImage: "list.bullet.rectangle")
+                                    .font(YZTypography.meta).foregroundStyle(.secondary)
+                            }
+                        }
                     }
                     .frame(minHeight: 44)
                 }

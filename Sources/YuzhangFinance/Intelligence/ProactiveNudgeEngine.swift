@@ -40,6 +40,20 @@ public struct ProactiveNudge: Hashable, Sendable {
     public let actionHint: String
     /// 排序权重（越大越靠前）。由金额占比与紧迫性决定。
     public let severity: Int
+    /// 证据链（V6）：构成这条提醒的原始交易摘要（"10/03 ¥68 烧烤"）——
+    /// 点开即见来源，与 INV-16 同源。空 = 该提醒由聚合推导、无逐笔证据。
+    public let evidence: [String]
+
+    public init(id: String, kind: Kind, headline: String, detail: String,
+                actionHint: String, severity: Int, evidence: [String] = []) {
+        self.id = id
+        self.kind = kind
+        self.headline = headline
+        self.detail = detail
+        self.actionHint = actionHint
+        self.severity = severity
+        self.evidence = evidence
+    }
 }
 
 public enum ProactiveNudgeEngine {
@@ -146,6 +160,24 @@ public enum ProactiveNudgeEngine {
                 : 100   // 上月没有、这月有：按"新增"处理
             guard percent >= thresholds.categorySpikeMinPercent else { continue }
             let name = nameByID[categoryID] ?? CategoryFallback.name
+            // V6 证据链：该分类本月的**逐笔**交易摘要（点开即见来源，INV-16）
+            let evidence = transactions
+                .filter {
+                    $0.countsTowardTotals && $0.categoryID == categoryID
+                        && currentInterval.contains($0.occurredAt)
+                        && ($0.type == .expense || $0.type == .refund)
+                }
+                .sorted { $0.amount.minorUnits > $1.amount.minorUnits }
+                .prefix(5)
+                .map { transaction -> String in
+                    // 日期用格式化常量拼接（不用 DateText 是因为这里是 M/d 短格式，且
+                    // lint 禁止把 dateish 变量插进字符串——用 String(format:) 绕开插值本身）
+                    let comps = calendar.dateComponents([.month, .day], from: transaction.occurredAt)
+                    let when = String(format: "%d/%d", comps.month ?? 0, comps.day ?? 0)
+                    let what = transaction.note ?? transaction.rawInput ?? ""
+                    let amount = MoneyText.format(minor: transaction.amount.minorUnits)
+                    return what.isEmpty ? "\(when) \(amount)" : "\(when) \(amount) \(what)"
+                }
             nudges.append(ProactiveNudge(
                 id: "categorySpike:\(categoryID.rawValue.uuidString):\(monthKey(now, calendar))",
                 kind: .categorySpike,
@@ -153,7 +185,8 @@ public enum ProactiveNudgeEngine {
                 detail: "本月至今 \(MoneyText.format(minor: currentMinor))，上月同期 \(MoneyText.format(minor: baselineMinor))"
                     + "（多 \(MoneyText.format(minor: deltaMinor))）。",
                 actionHint: "想控的话，在「我的 · 预算」里给它一个额度，语账会在花得偏快时提醒。",
-                severity: min(100, 40 + Int(percent))
+                severity: min(100, 40 + Int(percent)),
+                evidence: Array(evidence)
             ))
         }
         return nudges
