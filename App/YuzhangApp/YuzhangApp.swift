@@ -510,7 +510,7 @@ final class AppModel: RecordOrchestrationHost {
             // 立刻给一条本周摘要（时间触发的那条仍然照常在每周日）。
             await refreshWeeklySummaryContentIfNeeded()
             let body = WeeklySummaryContent.compose(from: proactiveNudges)
-            try await port.schedule(title: body.body, at: Date().addingTimeInterval(3))
+            _ = try await port.schedule(title: body.body, at: Date().addingTimeInterval(3))
             notice("已开启每周摘要（下周日起每周日 20:00），刚才已给你推了一条本周概览")
         } catch NotificationPermissionError.denied {
             notice("通知权限被拒了。去 系统设置 → 语账 → 通知 打开后再试。", isError: true)
@@ -1810,7 +1810,7 @@ final class AppModel: RecordOrchestrationHost {
 
     @MainActor
     func refresh() async {
-        guard let store, let api else { return }
+        guard let store else { return }
         // **先全部读到，再一次性发布**：任何一类核心数据读失败，都保留上一份成功快照，
         // 并把状态标为 failed（界面据此提示"这是上次的数据"）。
         // 绝不把"读取失败"翻译成"空账本"——那会静默生成一份看起来完整的错误结论。
@@ -2170,7 +2170,7 @@ final class AppModel: RecordOrchestrationHost {
         )
         for evaluation in learningEvaluations {
             if let memory = evaluation.memory {
-                try? await store.saveMemoryItem(memory)
+                _ = try? await store.saveMemoryItem(memory)
             }
             try? await store.logLearningVerdict(
                 key: evaluation.key, value: evaluation.candidate.value,
@@ -3398,7 +3398,6 @@ final class AppModel: RecordOrchestrationHost {
     /// 本月储蓄（独立状态量，与 Spending 并列）。
     @MainActor
     func savings() -> SavingsSummary {
-        let monthStart = calendar.date(from: calendar.dateComponents([.year, .month], from: Date())) ?? Date()
         return SavingsEngine.summary(
             transactions: transactions,
             period: currentMonthToDateInterval(reference: Date(), calendar: calendar),
@@ -3408,7 +3407,7 @@ final class AppModel: RecordOrchestrationHost {
 
     /// Ledger Tab：本月分类分布（金额降序前 8）。
     var categoryDistribution: [(name: String, yuan: Double)] {
-        guard let api else { return [] }
+        guard api != nil else { return [] }
         let slices = SpendingEngine.byCategory(
             transactions: transactions, categories: categories,
             period: currentMonthToDateInterval(reference: Date(), calendar: calendar),
@@ -4718,9 +4717,12 @@ struct RootView: View {
                     ) {
                         // 票据识别：用户只做「选一张图」，OCR/解析/容错在设备端完成。
                         // 外观走 yzBarControl()（与语音同尺寸、描边层级），否则会与条内其他控件脱节。
+                        // PhotosPicker 的 label 闭包按 SDK 声明是**非隔离**的——先把状态读成
+                        // 局部值（此处是 MainActor），闭包内只捕获 Sendable 的 Bool。
+                        let isBusy = modelRef.isScanningReceipt
                         PhotosPicker(selection: $receiptPickerItem, matching: .images, photoLibrary: .shared()) {
                             Group {
-                                if modelRef.isScanningReceipt {
+                                if isBusy {
                                     ProgressView().controlSize(.small)
                                 } else {
                                     Image(systemName: "doc.text.viewfinder")
@@ -4728,8 +4730,10 @@ struct RootView: View {
                                         .foregroundStyle(Color.accentColor)
                                 }
                             }
-                            .yzBarControl(isBusy: modelRef.isScanningReceipt)
                         }
+                        // 外观修饰挂在外层（而非 label 闭包内）——
+                        // PhotosPicker 的 label 闭包是非隔离上下文，MainActor 修饰符不能在里面求值。
+                        .yzBarControl(isBusy: modelRef.isScanningReceipt)
                         .disabled(modelRef.isScanningReceipt)
                         .accessibilityLabel("识别小票记账")
                         .tipIfEnabled(model.onboardingDone, ScanReceiptTip())
@@ -5777,7 +5781,7 @@ struct RootView: View {
     /// 否则回落到 AI 抽取的原始分类文本（extraction 是 let，不回写）。
     static func draftCategoryName(_ draft: TransactionDraft, model: AppModel) -> String {
         if let id = draft.resolvedCategoryID,
-           let name = model.categories.first { $0.id == id }?.name {
+           let name = model.categories.first(where: { $0.id == id })?.name {
             return name
         }
         return draft.extraction.category ?? "未分类"

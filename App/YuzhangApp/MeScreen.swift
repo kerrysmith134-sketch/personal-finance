@@ -510,7 +510,7 @@ struct MeScreen: View {
 
             Button {
                 Task {
-                    await model.exportBackup()
+                    model.exportBackup()
                     if model.exportFileURL != nil { showExportShare = true }
                 }
             } label: { Self.itemRow("导出 JSON 备份", icon: "shippingbox.fill", tint: .indigo) }

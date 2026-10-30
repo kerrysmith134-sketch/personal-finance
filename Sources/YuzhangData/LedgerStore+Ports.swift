@@ -1519,7 +1519,7 @@ extension LedgerStore {
     /// 发布数字的入口应该拿这个（账户/交易/事件天然同版本），而不是各自分别读。
     public func verifiedLedgerView() async throws -> VerifiedLedgerView? {
         let snapshot = try await readLedgerSnapshot()
-        let integrity = await integrityReport().summary
+        let integrity = integrityReport().summary
         return VerifiedLedgerView(
             accounts: snapshot.accounts, transactions: snapshot.transactions,
             events: snapshot.events, categories: snapshot.categories,
@@ -2995,7 +2995,7 @@ extension LedgerStore {
 
 extension LedgerStore: LedgerIntegrityReporting {
     public func integritySummary() async -> LedgerIntegritySummary {
-        await integrityReport().summary
+        integrityReport().summary
     }
 }
 

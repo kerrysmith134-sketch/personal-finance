@@ -45,7 +45,6 @@ public enum BudgetEngine {
         guard !budgets.isEmpty else { return [] }
         let nameByID = Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0.name) })
 
-        let monthStart = calendar.date(from: calendar.dateComponents([.year, .month], from: reference)) ?? reference
         // `+1` 秒：区间是半开的 [月初, 末端)，不加这一秒的话，
         // **"刚刚记下"的那笔**（时间戳恰好等于 reference）会被排除在本月之外——
         // 用户刚记完账，预算却不动。首页卡片那边本来就是这么写的（+1），
@@ -107,7 +106,6 @@ public enum BudgetEngine {
             case .onTrack, .noBudget:
                 return nil
             case .watch:
-                let overPercent = Int((status.usagePercent - status.monthProgressPercent / 100) * 100)
                 return IntelligenceCandidate(
                     source: "budget",
                     title: "「\(status.categoryName)」花得比计划快",

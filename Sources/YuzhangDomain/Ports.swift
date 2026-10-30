@@ -226,7 +226,7 @@ public enum ReimbursementMatcher {
         // 3) 关键词命中 + 金额不等 → 仅在**唯一**命中时才认，避免连错
         let keywordHits = eligible.filter(matchesKeyword)
         if keywordHits.count == 1 { return keywordHits[0] }
-        if let best = keywordHits.max(by: { $0.occurredAt < $1.occurredAt }), keywordHits.count > 1 {
+        if keywordHits.count > 1 {
             // 多笔命中同一关键词：只有其中一笔是 pending 时才敢认它
             let pending = keywordHits.filter { $0.reimbursement.isOutstanding }
             if pending.count == 1 { return pending[0] }

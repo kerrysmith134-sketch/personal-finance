@@ -181,7 +181,6 @@ public enum PlanningEngine {
         cal.timeZone = timeZone
         var milestones: [PlanMilestone] = []
         let months = max(1, Int(ceil(deadline.timeIntervalSince(goal.createdAt) / (30 * 86_400))))
-        let pace = Double(progress.savedMinor) / max(1, Double(Int(reference.timeIntervalSince(goal.createdAt) / 86_400)))
 
         for m in 1...months {
             let due = cal.date(byAdding: .month, value: m, to: goal.createdAt) ?? deadline

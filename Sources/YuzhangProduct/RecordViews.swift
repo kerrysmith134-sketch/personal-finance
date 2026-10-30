@@ -111,7 +111,8 @@ public struct RecordInputView<Accessory: View>: View {
     /// QA/截图用：直接摆出某个语音状态（listening/heardNothing/denied/autoFinished…）。
     let debugSpeechState: String?
     /// 附件槽：由 App 注入（如票据识别）。默认空，包内不依赖具体能力。
-    @ViewBuilder let accessory: () -> Accessory
+    /// 闭包在 MainActor 上求值（调用点全在 body 里）——闭包内可安全访问 MainActor 状态。
+    @ViewBuilder let accessory: @MainActor () -> Accessory
 
     /// 空态示例：与其让用户面对一个空框猜"能说什么"，不如给三句真话。
     /// 点一下**直接记账**（不是填进框里）——示例是安全的，一步出结果最顺。
@@ -123,7 +124,7 @@ public struct RecordInputView<Accessory: View>: View {
         onSubmit: @escaping (String) -> Void,
         autoStartListening: Binding<Bool> = .constant(false),
         debugSpeechState: String? = nil,
-        @ViewBuilder accessory: @escaping () -> Accessory = { EmptyView() }
+        @ViewBuilder accessory: @escaping @MainActor () -> Accessory = { EmptyView() }
     ) {
         _session = session
         self.onSubmit = onSubmit
@@ -490,7 +491,7 @@ public struct YZBarControl: ViewModifier {
 }
 
 public extension View {
-    nonisolated func yzBarControl(isBusy: Bool = false) -> some View { modifier(YZBarControl(isBusy: isBusy)) }
+    @MainActor func yzBarControl(isBusy: Bool = false) -> some View { modifier(YZBarControl(isBusy: isBusy)) }
 }
 
 /// 打开本 App 的系统设置（权限被拒后唯一的出路；不能只留一句"没权限"）。

@@ -252,7 +252,7 @@ extension ActionKernel {
             materialityMinor: action.isUserStated ? 0 : 100_000
         )
         let decision = LearningFirewall.evaluate(candidate)
-        let (proposedItem, rejection) = LearningFirewall.toMemory(candidate, createdAt: clock.now())
+        let (proposedItem, _) = LearningFirewall.toMemory(candidate, createdAt: clock.now())
         guard decision.accepted, let item = proposedItem else {
             return ActionOutcome(
                 status: .rejected,
