@@ -4469,6 +4469,9 @@ struct RootView: View {
         return tab >= 0 ? tab : nil
     }
     @State private var selectedTab: Int = RootView.debugTabOverride ?? 0
+    // 「最近上新」卡：已看条目 id（\u{1F} 分隔）持久化在 UserDefaults——
+    // 看过即隐，不与主流程抢位；格式编解码归 ReleaseHighlights（有单测）。
+    @AppStorage("yuzhang.releaseHighlights.seen.v1") private var highlightSeenRaw: String = ""
     /// QA/截图：语音自动开始聆听（`yuzhang.debugVoice`，直接读沙盒 plist）。由输入条消费后置回 false。
     @State private var voiceAutoStartRequested = DebugFlags.bool("yuzhang.debugVoice")
     /// 正在编辑的目标（点目标卡进入；此前目标只能创建）
@@ -4695,6 +4698,33 @@ struct RootView: View {
                     if let state = model.homeState {
                         SafeToSpendCard(state: state)
                             .onAppear { LaunchMetrics.mark("home-first-frame") }
+                    }
+
+                    // 「最近上新」卡（2026-10-31 用户反馈「做了这么久看不出差别」）：
+                    // 新能力不再指望用户自己撞见——主动亮相一次，看过即隐。
+                    // 挂在主卡正下方（第一眼视线内）；整卡可关，点条目直接跳去试。
+                    let unseenHighlights = ReleaseHighlights.unseen(
+                        all: ReleaseHighlights.all,
+                        seen: ReleaseHighlights.parseSeen(highlightSeenRaw)
+                    )
+                    if !unseenHighlights.isEmpty {
+                        ReleaseHighlightsCard(
+                            items: unseenHighlights,
+                            onOpen: { item in
+                                var seen = ReleaseHighlights.parseSeen(highlightSeenRaw)
+                                seen.insert(item.id)
+                                highlightSeenRaw = ReleaseHighlights.encodeSeen(seen.sorted())
+                                if let tab = item.tab, (0...3).contains(tab) {
+                                    selectedTab = tab
+                                }
+                            },
+                            onDismissAll: {
+                                // 只记当前这批已看：日后上新条目仍会再亮相，不连坐
+                                var seen = ReleaseHighlights.parseSeen(highlightSeenRaw)
+                                unseenHighlights.forEach { seen.insert($0.id) }
+                                highlightSeenRaw = ReleaseHighlights.encodeSeen(seen.sorted())
+                            }
+                        )
                     }
 
                     // **一步确认**：识别完成立即在输入条正下方给主卡——
