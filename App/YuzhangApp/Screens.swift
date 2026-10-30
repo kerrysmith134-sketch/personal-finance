@@ -458,6 +458,7 @@ struct LedgerScreen: View {
         case .categorySpike: return "chart.line.uptrend.xyaxis"
         case .budgetRunningOut: return "gauge.with.needle"
         case .staleReimbursement: return "doc.text.magnifyingglass"
+        case .verifiedSaving: return "checkmark.seal.fill"
         }
     }
 

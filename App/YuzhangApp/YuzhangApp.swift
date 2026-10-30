@@ -1957,6 +1957,22 @@ final class AppModel: RecordOrchestrationHost {
             transactions: transactions, categories: categories,
             budgetStatuses: budgetStatuses, now: Date(), calendar: calendar, currency: .cny
         )
+        // V5 验证半边：订阅本该扣款但账本里没再出现 → 「已验证节省」（年化，账本证实）
+        verifiedSavings = RecurringEngine.verifiedSavings(
+            series: recurring, transactions: transactions, now: Date()
+        )
+        for saving in verifiedSavings {
+            let name = merchantNames[saving.merchantID] ?? "订阅"
+            proactiveNudges.append(ProactiveNudge(
+                id: "verifiedSaving:\(saving.merchantID.rawValue.uuidString):\(Calendar.current.component(.month, from: Date()))",
+                kind: .verifiedSaving,
+                headline: "\(name) 没有如期扣款",
+                detail: "上次扣款是 \(DateFormatter.monthDay.string(from: saving.lastSeenAt))。如果你已取消，这就是省下来的钱。",
+                actionHint: "什么都不用做——下个月它也没再扣，就继续算作你的已验证节省。",
+                severity: 70,
+                evidence: ["年化约 \(MoneyText.format(minor: saving.annualMinor))（按周期折算）"]
+            ))
+        }
         await refreshWeeklySummaryContentIfNeeded()
 
         // 个人财务画像（收入结构/固定支出/储蓄率/行为特征）——后续多个环节依赖它
@@ -2940,6 +2956,8 @@ final class AppModel: RecordOrchestrationHost {
     private(set) var goalProgress: [(goal: GoalDefinition, progress: GoalProgress)] = []
     /// 周期义务（RecurringEngine）
     private(set) var recurring: [RecurringSeries] = []
+    /// V5 已验证节省（订阅停止扣款且账本证实）。
+    private(set) var verifiedSavings: [VerifiedSaving] = []
     /// 收入建模（IncomeModelEngine）
     private(set) var incomeModel: IncomeModel?
     /// 本周回顾（WeeklyReviewEngine，按需拉取）

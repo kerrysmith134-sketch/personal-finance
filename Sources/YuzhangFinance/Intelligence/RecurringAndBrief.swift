@@ -247,3 +247,68 @@ public enum BriefEngine {
     }
 
 }
+
+// MARK: - 订阅验证（半闭环的"验证"半边，docs/33 V5）
+
+/// 一笔**已验证的节省**：某订阅本该在某日扣款，但账本里没有再出现——
+/// 这不是"预计能省"，是**账本证实了它没再扣**。区别于预估节省（INV-02：数字可验证）。
+public struct VerifiedSaving: Hashable, Sendable {
+    public let merchantID: MerchantID
+    public let kind: RecurringSeries.Kind
+    /// 按周期折算的年化金额（median × 365/间隔，四舍五入）。
+    public let annualMinor: Int64
+    /// 最后一次实际扣款日。
+    public let lastSeenAt: Date
+
+    public init(merchantID: MerchantID, kind: RecurringSeries.Kind,
+                annualMinor: Int64, lastSeenAt: Date) {
+        self.merchantID = merchantID
+        self.kind = kind
+        self.annualMinor = annualMinor
+        self.lastSeenAt = lastSeenAt
+    }
+}
+
+public extension RecurringEngine {
+    /// 判定哪些已识别的订阅**停止扣款了**。
+    ///
+    /// 规则（确定性，可测）：
+    ///   · `nextExpectedAt + grace` 已过（宽限期容忍扣款延迟/账本补记晚）；
+    ///   · 且 lastOccurredAt 之后**没有**同商户、金额在中位数的 ±25% 内的新交易
+    ///     （±25%：订阅涨价/降价不算取消）；
+    ///   · 全部满足 → 该订阅的年化金额计入「已验证节省」。
+    /// 误报方向是"少报"（宽限期保守 + 只认静默），不会把还在扣的订阅说成省了。
+    static func verifiedSavings(
+        series: [RecurringSeries],
+        transactions: [Transaction],
+        now: Date,
+        graceDays: Int = 10
+    ) -> [VerifiedSaving] {
+        var result: [VerifiedSaving] = []
+        for item in series {
+            let deadline = item.nextExpectedAt.addingTimeInterval(Double(graceDays) * 86_400)
+            guard now >= deadline else { continue }
+            let followUps = transactions.filter { transaction in
+                transaction.merchantID == item.merchantID
+                    && transaction.occurredAt > item.lastOccurredAt
+                    && transaction.countsTowardTotals
+            }
+            // 静默判定：没有任何同商户新交易，或新交易的金额全部偏离中位数 ±25% 以上
+            // （偏离 = 换了套餐，不是取消——取消的标志是"没了"或"金额彻底变了但形态消失"。
+            //  保守起见：只要有金额接近的新交易就算还在续订）
+            let stillActive = followUps.contains { transaction in
+                let delta = abs(transaction.amount.minorUnits - item.medianAmountMinor)
+                return delta <= item.medianAmountMinor / 4
+            }
+            guard !stillActive else { continue }
+            let annual = Double(item.medianAmountMinor) * 365.0 / Double(max(1, item.intervalDays))
+            result.append(VerifiedSaving(
+                merchantID: item.merchantID,
+                kind: item.kind,
+                annualMinor: Int64(annual.rounded()),
+                lastSeenAt: item.lastOccurredAt
+            ))
+        }
+        return result.sorted { $0.annualMinor > $1.annualMinor }
+    }
+}

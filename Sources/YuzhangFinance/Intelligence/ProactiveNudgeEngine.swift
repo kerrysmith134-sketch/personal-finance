@@ -28,6 +28,8 @@ public struct ProactiveNudge: Hashable, Sendable {
         case budgetRunningOut
         /// 垫的钱很久没报（会被忘掉）。
         case staleReimbursement
+        /// 订阅本该扣款但账本里没再出现（V5 验证半边：已验证节省）。
+        case verifiedSaving
     }
 
     /// 稳定标识：**同一条提醒每天都是同一个 id**，用于"别再提示这一条"。

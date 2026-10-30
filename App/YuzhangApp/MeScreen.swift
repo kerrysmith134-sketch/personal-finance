@@ -909,6 +909,26 @@ struct ProfileScreen: View {
 
                 // V5 订阅看板（半闭环的"看"半边）：识别出的订阅/固定支出，
                 // 逐项列月费与下次预期日期——"取消后没再扣款"的验证 savings 由下次刷新自动算。
+                if !model.verifiedSavings.isEmpty {
+                    Section {
+                        ForEach(model.verifiedSavings, id: \.merchantID) { saving in
+                            let name = model.merchantNames[saving.merchantID] ?? "订阅"
+                            HStack {
+                                Image(systemName: "checkmark.seal.fill")
+                                    .foregroundStyle(.green).frame(width: 14)
+                                Text(name).font(YZTypography.meta)
+                                Spacer()
+                                Text("年化 " + YZMoney.format(minor: saving.annualMinor))
+                                    .font(YZTypography.meta).monospacedDigit()
+                            }
+                        }
+                    } header: {
+                        Text("已验证节省")
+                    } footer: {
+                        Text("这些订阅本该扣款，但账本里没有再出现——省下的钱是账本证实的，不是 AI 的口头承诺。")
+                    }
+                }
+
                 if !model.recurring.isEmpty {
                     Section {
                         ForEach(model.recurring, id: \.merchantID) { series in

@@ -77,3 +77,118 @@ final class RecommendationEngineTests: XCTestCase {
         ).isEmpty)
     }
 }
+
+// MARK: V5 验证半边：订阅停止扣款 → 已验证节省
+
+import YuzhangData
+
+final class VerifiedSavingsTests: XCTestCase {
+    private var directory: String!
+    private var store: LedgerStore!
+
+    override func setUpWithError() throws {
+        directory = NSTemporaryDirectory() + "yz-vsav-\(UUID().uuidString)"
+        try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
+        path = directory + "/led.sqlite"
+        store = try LedgerStore(path: path)
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(atPath: directory)
+    }
+
+    private var path: String!
+
+    /// 造一笔指定商户/日期/金额的订阅式支出。
+    private func recordSubscription(merchantID: MerchantID, minor: Int64, at date: Date) async throws {
+        let command = LedgerRecordCommand(
+            idempotencyKey: IdempotencyKey("sub-\(UUID().uuidString)"),
+            type: .expense, amount: Money(unchecked: minor, currency: .cny),
+            accountID: try await ensureCash(),
+            occurredAt: date, merchantID: merchantID, source: .text
+        )
+        _ = try await store.record(command)
+    }
+
+    private func ensureCash() async throws -> AccountID {
+        let existing = try await store.fetchAccounts()
+        if let cash = existing.first { return cash.id }
+        return try await store.createAccount(name: "现金", type: .cash, currency: .cny).id
+    }
+
+    /// 静默判定：nextExpectedAt + 宽限期已过且没有同商户近额新交易 → 已验证节省。
+    func testSilentCancellationCountsAsVerifiedSaving() {
+        let merchant = MerchantID()
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let monthly = RecurringSeries(
+            merchantID: merchant, kind: .subscription, medianAmountMinor: 600,
+            currency: .cny, intervalDays: 30, occurrences: 3,
+            lastOccurredAt: now.addingTimeInterval(-40 * 86_400),
+            nextExpectedAt: now.addingTimeInterval(-10 * 86_400)
+        )
+        // 没有任何后续交易 → 静默取消
+        let savings = RecurringEngine.verifiedSavings(
+            series: [monthly], transactions: [], now: now
+        )
+        XCTAssertEqual(savings.count, 1)
+        XCTAssertEqual(savings.first?.annualMinor, 7_300, "600/月 × 12 ≈ 7300/年")
+        XCTAssertEqual(savings.first?.kind, .subscription)
+    }
+
+    /// 还在续订（同商户、金额 ±25% 内的新交易）→ 不算节省。
+    func testStillActiveSubscriptionIsNotCounted() {
+        let merchant = MerchantID()
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let last = now.addingTimeInterval(-40 * 86_400)
+        let series = RecurringSeries(
+            merchantID: merchant, kind: .subscription, medianAmountMinor: 600,
+            currency: .cny, intervalDays: 30, occurrences: 3,
+            lastOccurredAt: last, nextExpectedAt: now.addingTimeInterval(-10 * 86_400)
+        )
+        let renewal = Transaction(
+            id: TransactionID(), accountID: AccountID(), type: .expense,
+            amount: Money(unchecked: 600, currency: .cny),
+            occurredAt: now.addingTimeInterval(-5 * 86_400),
+            merchantID: merchant, source: .text
+        )
+        XCTAssertNil(RecurringEngine.verifiedSavings(
+            series: [series], transactions: [renewal], now: now
+        ).first, "金额接近的新交易 = 还在续订")
+    }
+
+    /// 宽限期内（nextExpectedAt + grace 未到）不算——扣款可能只是延迟。
+    func testWithinGracePeriodIsNotCounted() {
+        let merchant = MerchantID()
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let series = RecurringSeries(
+            merchantID: merchant, kind: .recurringBill, medianAmountMinor: 5_500,
+            currency: .cny, intervalDays: 30, occurrences: 5,
+            lastOccurredAt: now.addingTimeInterval(-8 * 86_400),
+            nextExpectedAt: now.addingTimeInterval(-5 * 86_400)
+        )
+        XCTAssertNil(RecurringEngine.verifiedSavings(
+            series: [series], transactions: [], now: now
+        ).first, "宽限期 10 天内不该判定")
+    }
+
+    /// 换了套餐（新交易金额偏离中位数 ±25% 以上）也按静默算——保守方向的误报是少报。
+    func testPlanChangeStillCountsAsSilent() {
+        let merchant = MerchantID()
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let series = RecurringSeries(
+            merchantID: merchant, kind: .subscription, medianAmountMinor: 600,
+            currency: .cny, intervalDays: 30, occurrences: 3,
+            lastOccurredAt: now.addingTimeInterval(-40 * 86_400),
+            nextExpectedAt: now.addingTimeInterval(-10 * 86_400)
+        )
+        let upgrade = Transaction(
+            id: TransactionID(), accountID: AccountID(), type: .expense,
+            amount: Money(unchecked: 2_500, currency: .cny),
+            occurredAt: now.addingTimeInterval(-5 * 86_400),
+            merchantID: merchant, source: .text
+        )
+        XCTAssertEqual(RecurringEngine.verifiedSavings(
+            series: [series], transactions: [upgrade], now: now
+        ).count, 1, "金额彻底变了但形态消失——保守判定为静默（少报好过多报）")
+    }
+}
