@@ -389,23 +389,15 @@ public struct SafeToSpendCard: View {
             Text("本月已支出 \(YZMoney.format(minor: state.monthSpentMinor)) · 收入 \(YZMoney.format(minor: state.monthIncomeMinor))")
                 .font(YZTypography.meta)
                 .foregroundStyle(.secondary)
-            // 结果被截断为 0 时必须说明"是什么吃掉了额度"——
-            // 否则「净值 2 万多却可放心使用 ¥0」看起来就是坏了
-            if let explanation = state.explanation, explanation.isClamped {
-                let top = explanation.deductions.prefix(2)
-                    .map { "\($0.label) \(YZMoney.format(minor: $0.minor, approximate: true))" }
-                    .joined(separator: " · ")
-                if !top.isEmpty {
-                    Text("已优先留出：\(top)")
-                        .font(YZTypography.meta)
-                        .foregroundStyle(.secondary)
-                } else {
-                    // 被截断到 0，但没有可列的扣减项（新用户常见：没有目标也没有现金底线）。
-                    // 这时**不能留一个空的"已优先留出："**——那是半句话，看着像坏了。
-                    Text("可用现金不足，先按 0 计")
-                        .font(YZTypography.meta)
-                        .foregroundStyle(.secondary)
-                }
+            // 规则抽在 `HomeState.deductionFootnote`（可单测）；这里只负责显示。
+            if let footnote = state.deductionFootnote {
+                Text(footnote)
+                    .font(YZTypography.meta)
+                    .foregroundStyle(.secondary)
+            } else if let guidance = state.unavailableGuidance {
+                Text(guidance)
+                    .font(YZTypography.meta)
+                    .foregroundStyle(.secondary)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

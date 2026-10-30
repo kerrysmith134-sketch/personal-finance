@@ -43,6 +43,31 @@ public struct HomeState: Sendable {
         self.ledgerVersion = ledgerVersion
         self.explanation = explanation
     }
+
+    /// 卡片底部"扣减说明"该说什么；**nil = 不显示**。
+    ///
+    /// 为什么抽成属性而不是让视图自己判断：这条规则决定"**什么时候能摆出算好的数**"，
+    /// 而它曾出过矛盾——`compute()` 在义务未知时返回 `.insufficientData`（拒绝给数字），
+    /// `explain()` 却照样算出扣减明细，于是一边"暂无法可靠估算"、一边"已优先留出 ¥2.30"。
+    /// 抽成纯属性后，这条规则可被单测锁住（`SafeToSpendFootnoteTests`）。
+    public var deductionFootnote: String? {
+        guard let explanation, explanation.isClamped else { return nil }
+        // **拒绝给数字时不摆扣减明细**：那一串数正是被拒绝发布的估算，摆出来等于自相矛盾。
+        guard case .unavailable = safeToSpend else {
+            let top = explanation.deductions.prefix(2)
+                .map { "\($0.label) \(YZMoney.format(minor: $0.minor, approximate: true))" }
+                .joined(separator: " · ")
+            // 截断到 0 却没有可列的扣减项（新用户常见）——不能留半句话。
+            return top.isEmpty ? "可用现金不足，先按 0 计" : "已优先留出：\(top)"
+        }
+        return nil
+    }
+
+    /// 拒绝给数字时的引导语（告诉用户怎么才能拿到估算）。
+    public var unavailableGuidance: String? {
+        guard case .unavailable = safeToSpend else { return nil }
+        return "先记满一周、或在「我的」里设一个现金底线，就能给出估算。"
+    }
 }
 
 /// Product 层统一门面：记账 / 首页状态 / Ask。
