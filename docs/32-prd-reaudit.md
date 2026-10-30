@@ -78,3 +78,13 @@
 **最终判断：v2.0 PRD 的架构层（六层/七代理/权限分级）在引擎层已系统性落地；
 剩余差距 = ①Memory/Recommendation 无产品面 ②默认智能需 Key ③外部执行（订阅取消等）未做。
 这与 docs/31 的 P0 排序一致——下一步按 docs/31 P0 余项 + docs/32 三类缺口执行。
+
+## 补记 3（同日）：V3 核实为已接线——docs/33 可做项全部闭环
+
+核实 Ask 生产链路的智能层级：`buildAgentGateway()` 已实现**三级自动回落**
+（PCC 免费通道 → 用户自配 Key 的云端 → 确定性模板），TransactionAgent 同时持有
+`onDeviceGateway: FoundationModelsProvider()` 作端侧层；Ask 升级路径（explainIfCloudEnabled）
+用的正是这个三级网关，且回答 100% 过 AnswerGrounding 证据链（INV-16）。
+**因此 docs/33 十项能力中所有"可做项"（V1-V6）已全部落地；V3 剩余部分（PCC 中国不可用、
+转发服务端未部署）属于外部资源/服务器决策，不是代码缺口。**
+剩余三件均需外部输入：①ASC 两步 → TestFlight；②转发服务端部署决策；③真人数据标定 V7。
