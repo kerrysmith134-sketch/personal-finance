@@ -97,15 +97,32 @@ ok "团队 $TEAM_ID"
 # 账号会话不可用时真机验证 App 本体不该被挡）。默认不摘。
 if [[ "${YZ_SKIP_WIDGET:-0}" == "1" ]]; then
   python3 - <<'PYEOF'
+# 行级替换，不做精确文本匹配——此前的 s.replace("yuzhang: all\\n        yuzhangWidget: all")
+# 在 scheme 段插入注释行后就静默失配，widget scheme 没被摘掉，构建照样红
+# （2026-10-31 实测）。按"剥掉行首空白后整行等于"判定，注释行/空行插在中间都不影响。
 path = "App/project.yml"
-s = open(path).read()
-s = s.replace("""      - target: yuzhangWidget
-        embed: true""", """      # - target: yuzhangWidget
-      #   embed: true""")
-s = s.replace("""        yuzhang: all
-        yuzhangWidget: all""", """        yuzhang: all
-        # yuzhangWidget: all   # YZ_SKIP_WIDGET""")
-open(path, "w").write(s)
+lines = open(path).read().split("\n")
+out = []
+skip_embed_next = False
+hit_dep = hit_scheme = False
+for line in lines:
+    stripped = line.strip()
+    if skip_embed_next and stripped == "embed: true":
+        out.append("# " + line)
+        skip_embed_next = False
+        continue
+    if stripped == "- target: yuzhangWidget":
+        out.append("# " + line)
+        skip_embed_next = True
+        hit_dep = True
+        continue
+    if stripped == "yuzhangWidget: all":
+        out.append("# " + line + "   # YZ_SKIP_WIDGET")
+        hit_scheme = True
+        continue
+    out.append(line)
+open(path, "w").write("\n".join(out))
+assert hit_dep and hit_scheme, f"YZ_SKIP_WIDGET 替换未命中：dependencies={hit_dep} scheme={hit_scheme}（project.yml 结构变了，脚本要跟着改）"
 PYEOF
 fi
 step "生成 Xcode 工程"
