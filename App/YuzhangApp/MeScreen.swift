@@ -906,6 +906,38 @@ struct ProfileScreen: View {
                         Text("这两项决定预测的可信度：越稳定，月末结余与目标进度预测越准。")
                     }
                 }
+
+                // V5 订阅看板（半闭环的"看"半边）：识别出的订阅/固定支出，
+                // 逐项列月费与下次预期日期——"取消后没再扣款"的验证 savings 由下次刷新自动算。
+                if !model.recurring.isEmpty {
+                    Section {
+                        ForEach(model.recurring, id: \.merchantID) { series in
+                            let name = model.merchantNames[series.merchantID] ?? "商户"
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack {
+                                    Text(name).font(YZTypography.meta.weight(.medium))
+                                    Spacer()
+                                    Text(YZMoney.format(minor: series.medianAmountMinor) + "/月")
+                                        .font(YZTypography.meta).monospacedDigit()
+                                }
+                                Text(series.kind == .subscription ? "订阅" : "固定支出")
+                                    .font(YZTypography.micro).foregroundStyle(.tertiary)
+                                Text("下次预期：\(DateFormatter.monthDay.string(from: series.nextExpectedAt))")
+                                    .font(YZTypography.micro).foregroundStyle(.tertiary)
+                            }
+                            .frame(minHeight: 40)
+                        }
+                        let monthlyTotal = model.recurring
+                            .filter { $0.currency == .cny }
+                            .reduce(Int64(0)) { $0 + $1.medianAmountMinor }
+                        LabeledContent("合计", value: YZMoney.format(minor: monthlyTotal) + "/月")
+                            .font(YZTypography.meta.weight(.semibold))
+                    } header: {
+                        Text("订阅与固定支出（自动识别）")
+                    } footer: {
+                        Text("由语账从你的账本自动识别（同商户、金额相近、周期出现）。取消某项后，下月账本里没再出现，就算入「已验证节省」。")
+                    }
+                }
                 }
             } else {
                 ContentUnavailableView(
