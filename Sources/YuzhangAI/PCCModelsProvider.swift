@@ -110,8 +110,10 @@ public final class PCCModelsProvider: LLMGateway, @unchecked Sendable {
         \(request.systemPrompt)
 
         只输出 JSON，不要任何解释或 Markdown 代码块。
+
+        \(request.userContent)
         """
-        let response = try await session.respond(to: request.userContent, generating: PCCJSONText.self)
+        let response = try await session.respond(to: prompt, generating: PCCJSONText.self)
         let content = response.content.text
         guard let data = content.data(using: .utf8) else {
             throw LLMGatewayError.schemaViolation("PCC 返回内容不是 UTF-8")

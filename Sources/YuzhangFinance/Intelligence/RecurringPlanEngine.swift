@@ -156,7 +156,7 @@ public enum RecurringPlanEngine {
     /// 原始 day 重新夹取，而不是从上一个（已被夹取的）日期推算。
     public static func nextDue(after date: Date, cadence: RecurrenceCadence, calendar: Calendar = .current) -> Date {
         let components = calendar.dateComponents([.year, .month, .day], from: date)
-        guard let year = components.year, let month = components.month, let day = components.day else { return date }
+        guard let year = components.year, let month = components.month, components.day != nil else { return date }
 
         switch cadence {
         case .daily(let every):

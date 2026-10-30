@@ -196,10 +196,10 @@ public final class SpeechInputService {
         guard speechAuthorized else { state = .denied; return }
 
         let mic = AVAudioSession.sharedInstance()
-        var micAuthorized = mic.recordPermission == .granted
+        var micAuthorized = AVAudioApplication.shared.recordPermission == .granted
         if !micAuthorized {
             micAuthorized = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
-                mic.requestRecordPermission { @Sendable granted in
+                AVAudioApplication.requestRecordPermission { @Sendable granted in
                     continuation.resume(returning: granted)
                 }
             }

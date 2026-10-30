@@ -66,7 +66,6 @@ public enum ScenarioEngine {
                     && $0.currency == currency && $0.status == .active
             }
             .reduce(Int64(0)) { $0 + $1.initialBalanceMinor }
-        let monthStart = monthStart(of: reference)
         let flow = CashflowEngine.cashflow(
             transactions: transactions,
             period: currentMonthToDateInterval(reference: reference, calendar: .current),

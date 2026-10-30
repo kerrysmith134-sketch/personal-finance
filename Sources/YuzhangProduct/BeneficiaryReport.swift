@@ -64,7 +64,7 @@ public enum BeneficiaryReportBuilder {
         guard !summary.perTag.isEmpty else {
             return "还没有分给谁的花费。说「给儿子买书 68」就会自动记上。"
         }
-        let attributed = summary.perTag.reduce(0) { $0 + $1.amountMinor }
+        _ = summary.perTag.reduce(0) { $0 + $1.amountMinor }
         let uncovered = summary.unattributedMinor
         if uncovered == 0 {
             return "每笔都分好了。"

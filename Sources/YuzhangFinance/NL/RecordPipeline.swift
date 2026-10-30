@@ -282,7 +282,7 @@ public final class RecordPipeline: Sendable {
         rawInput: String,
         matchedLearnedKeyword: String? = nil
     ) async throws -> TransactionDraft {
-        var extraction = extraction
+        let extraction = extraction
         let reference = clock.now()
 
         var draft = TransactionDraft(
@@ -707,7 +707,7 @@ public final class RecordPipeline: Sendable {
         guard minor > 0 else {
             throw RecordPipelineError.fxRateUnavailable(from: amount.currency, to: accountCurrency)
         }
-        return (try Money(minorUnits: minor, currency: accountCurrency), rate)
+        return (Money(minorUnits: minor, currency: accountCurrency), rate)
     }
 
     private func resolveAccount(hint: String?, accounts: [Account]) -> Account? {

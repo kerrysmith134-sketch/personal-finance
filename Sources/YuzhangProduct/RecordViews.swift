@@ -6,6 +6,7 @@ import YuzhangFinance
 import UIKit
 
 /// 触觉反馈（iOS 原生体验的细节层）。
+@MainActor
 public enum Haptics {
     public static func success() {
         UINotificationFeedbackGenerator().notificationOccurred(.success)
@@ -21,6 +22,7 @@ public enum Haptics {
     }
 }
 #else
+@MainActor
 public enum Haptics {
     public static func success() {}
     public static func warning() {}
@@ -492,6 +494,7 @@ public extension View {
 }
 
 /// 打开本 App 的系统设置（权限被拒后唯一的出路；不能只留一句"没权限"）。
+@MainActor
 public enum SystemSettings {
     public static func open() {
         #if os(iOS)

@@ -1,5 +1,5 @@
 import Foundation
-import CoreSpotlight
+@preconcurrency import CoreSpotlight
 import UniformTypeIdentifiers
 import YuzhangDomain
 import YuzhangShared
@@ -58,10 +58,11 @@ enum SpotlightIndex {
         }
 
         // 批量删除 + 写入（失败静默：索引是增强能力，不能影响记账主链路）
+        let snapshot = items
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             index.deleteSearchableItems(withDomainIdentifiers: [domainIdentifier]) { _ in
-                guard !items.isEmpty else { continuation.resume(); return }
-                index.indexSearchableItems(items) { _ in continuation.resume() }
+                guard !snapshot.isEmpty else { continuation.resume(); return }
+                index.indexSearchableItems(snapshot) { _ in continuation.resume() }
             }
         }
     }

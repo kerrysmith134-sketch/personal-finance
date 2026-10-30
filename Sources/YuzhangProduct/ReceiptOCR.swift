@@ -2,7 +2,7 @@ import Foundation
 import YuzhangShared
 import os
 import ImageIO
-import Vision
+@preconcurrency import Vision
 
 // 票据识别记账的第一个环节：设备端 OCR（不上传图片）。
 //
@@ -214,7 +214,7 @@ public enum ReceiptOCR {
                 rowReference.append(fragment.box.midY)
             }
         }
-        var result = rows.map { row -> TextRow in
+        let result = rows.map { row -> TextRow in
             let text = row.sorted { $0.box.minX < $1.box.minX }.map(\.text).joined(separator: "  ")
             let height = row.map(\.box.height).max() ?? 0
             // 只看"含数字"的字块：金额的强调字号才是有效信号

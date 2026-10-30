@@ -173,7 +173,6 @@ public enum PersonalModelModulesBuilder {
         var labels: [String: String] = [:]
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = input.timeZone
-        let confirmed = input.transactions.filter { $0.countsTowardTotals }
 
         // ExpenseModel
         if let profile = input.profile, let avg = profile.monthlyAverageExpenseMinor {
@@ -250,7 +249,7 @@ public enum PersonalModelModulesBuilder {
         }
 
         // AttentionPreferenceModel（干预回流）
-        let resolved = input.interventionOutcomes.filter { $0.outcome != nil }
+        let resolved = input.interventionOutcomes.filter { !$0.outcome.isEmpty }
         let acted = resolved.filter { $0.outcome == "acted" || $0.outcome == "explicitlyHelpful" }.count
         let dismissed = resolved.filter { $0.outcome == "dismissed" }.count
         if !resolved.isEmpty {

@@ -233,7 +233,7 @@ public extension WidgetSnapshot {
     /// 为什么放在 Product 而不是小组件视图里：方向判断要能被测试覆盖；
     /// 而小组件视图在单元测试里跑不起来（需要 WidgetKit 上下文）。
     /// 解析不出数字的点会被跳过（降级点不该参与比较）。
-    public static func trendSummary(_ points: [TrendPoint]?) -> String? {
+    static func trendSummary(_ points: [TrendPoint]?) -> String? {
         guard let points, points.count >= 2 else { return nil }
         let values = points.compactMap { point -> Double? in
             let digits = point.text.filter { $0.isNumber || $0 == "." || $0 == "-" }

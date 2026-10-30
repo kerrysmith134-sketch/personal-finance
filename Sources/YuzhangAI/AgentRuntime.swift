@@ -52,13 +52,13 @@ public final class InMemoryCheckpointStore: AgentCheckpointStore, @unchecked Sen
     private var storage: [String: AgentCheckpoint] = [:]
     public init() {}
     public func save(_ checkpoint: AgentCheckpoint, forKey key: String) async {
-        lock.withLock { storage[key] = checkpoint }
+        _ = lock.withLock { storage[key] = checkpoint }
     }
     public func load(forKey key: String) async -> AgentCheckpoint? {
         lock.withLock { storage[key] }
     }
     public func clear(forKey key: String) async {
-        lock.withLock { storage.removeValue(forKey: key) }
+        _ = lock.withLock { storage.removeValue(forKey: key) }
     }
 }
 

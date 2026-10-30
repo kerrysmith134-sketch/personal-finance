@@ -876,9 +876,10 @@ struct ProfileScreen: View {
                     }
 
                 // 决策与预测层（L4/L5）：个人模型的高层产物，此前只进了快照没有露脸。
-                if let decision = personal.decisionModel.decisionPattern
+                let decisionStyle = personal.decisionModel.decisionPattern
                     ?? personal.decisionModel.tradeoffPattern
-                    ?? personal.decisionModel.effortPattern {
+                    ?? personal.decisionModel.effortPattern
+                if decisionStyle != nil {
                     Section("你的决策风格") {
                         if let d = personal.decisionModel.decisionPattern {
                             LabeledContent("决策", value: d)
