@@ -226,3 +226,61 @@ final class ProactiveNudgeEngineTests: XCTestCase {
         XCTAssertTrue(nudges.isEmpty)
     }
 }
+
+// MARK: - V6 证据链（点开提醒要能看到构成它的那几笔）
+
+extension ProactiveNudgeEngineTests {
+    /// 分类环比提醒必须带上**本月该分类的逐笔摘要**（日期 + 金额 + 备注），
+    /// 否则用户看到"外卖高了 100%"却无法核对是哪几笔。
+    func testCategorySpikeCarriesEvidenceOfSourceTransactions() {
+        let dining = category("外卖")
+        let now = date(2026, 9, 30)
+
+        func notedExpense(_ minor: Int64, _ when: Date, note: String) -> Transaction {
+            Transaction(
+                id: TransactionID(), accountID: AccountID(), type: .expense,
+                amount: Money(unchecked: minor, currency: .cny),
+                occurredAt: when, categoryID: dining.id, note: note, source: .manual
+            )
+        }
+
+        let nudges = ProactiveNudgeEngine.nudges(
+            transactions: [
+                expense(3_000, date(2026, 8, 10), category: dining.id),   // 上月：¥30
+                notedExpense(6_800, date(2026, 9, 5), note: "烧烤"),       // 本月合计 ¥188（涨 527%）
+                notedExpense(12_000, date(2026, 9, 12), note: "麻辣烫"),
+            ],
+            categories: [dining], budgetStatuses: [], now: now, calendar: calendar, currency: .cny
+        )
+
+        let spike = nudges.first { $0.kind == .categorySpike }
+        XCTAssertNotNil(spike, "应该产生分类环比提醒")
+        let evidence = spike?.evidence ?? []
+        XCTAssertFalse(evidence.isEmpty, "分类环比提醒没有证据链——用户无法核对是哪几笔")
+
+        // 证据必须指向**本月的那两笔**（不是上月那笔 8/10）
+        XCTAssertTrue(evidence.contains { $0.contains("烧烤") }, "证据里没有「烧烤」：\(evidence)")
+        XCTAssertTrue(evidence.contains { $0.contains("麻辣烫") }, "证据里没有「麻辣烫」：\(evidence)")
+        XCTAssertFalse(evidence.contains { $0.contains("8/10") }, "证据混入了上月的交易：\(evidence)")
+        // 金额要能对上（¥68.00 / ¥120.00）
+        XCTAssertTrue(evidence.contains { $0.contains("68") }, "证据里没有 ¥68：\(evidence)")
+    }
+
+    /// 证据条数有上限：提醒不该把整个月的流水都塞进去
+    func testEvidenceIsCapped() {
+        let dining = category("外卖")
+        let now = date(2026, 9, 30)
+        // 上月一笔 + 本月 12 笔（远超 5 条上限）
+        var txs = [expense(1_000, date(2026, 8, 10), category: dining.id)]   // 上月：¥10
+        for day in 1...12 {
+            txs.append(expense(3_000, date(2026, 9, day), category: dining.id))
+        }
+        let nudges = ProactiveNudgeEngine.nudges(
+            transactions: txs, categories: [dining], budgetStatuses: [],
+            now: now, calendar: calendar, currency: .cny
+        )
+        let evidence = nudges.first { $0.kind == .categorySpike }?.evidence ?? []
+        XCTAssertLessThanOrEqual(evidence.count, 5, "证据超过 5 条，会把提醒卡撑爆：\(evidence.count)")
+        XCTAssertFalse(evidence.isEmpty)
+    }
+}

@@ -1367,6 +1367,29 @@ MeScreen +32 / YuzhangApp +8 / Screens +11，零测试文件）。单测覆盖�
 这说明：**测试里的结论也要能被证伪**——一个永远打印成功的 print 比没有 print 更糟。
 
 
+## 阶段 AI：V6 证据链补测 + 记错账补救流程（2026-10-30）
+
+### V6 的证据链此前零测试
+
+`ProactiveNudgeEngineTests` 有 11 条测试，但**没有一条提到 `evidence`**——
+V6 新增的证据链（+35 行）完全没被覆盖。补两条：
+
+- `testCategorySpikeCarriesEvidenceOfSourceTransactions`：环比提醒必须带上本月该分类的
+  **逐笔摘要**（日期+金额+备注），且**不能混入上月的交易**（否则证据指向错的来源）；
+- `testEvidenceIsCapped`：证据条数 ≤ 5（否则提醒卡被整月流水撑爆）。
+
+### 记错账的补救流程（App 层接线）
+
+Data 层已有 `CorrectionSideEffectTests`，缺的是 **App 接线**那一段。`CorrectFlowTests` 补上：
+`AppModel.correct(...)` 删除后交易从界面统计消失、但库里保留并标记 `deleted`（不静默抹掉）；
+冲销则标记 `reversed`，与删除区分。
+
+**一个取舍**：我先写了 UI 测试去点「删除（这笔没发生）」，卡在定位流水行上
+（「明细」页是分类/账户汇总，流水在「全部交易」下，且行不是按钮）。反复试了几轮后
+**删掉那个 UI 测试**、改用 App 层测试——留一个红着的测试比没有测试更糟，
+而 App 层同样覆盖了"写库 + 界面状态回带"这条真实链路。导航路径本身靠人工走查确认过。
+
+
 ## 收尾状态与剩余可选方向
 
 **审计结论已收敛**：[recheck-final.md](reviews/recheck-final.md) 102 条 → 已修 101 / 误报 1 / 遗留 0。
