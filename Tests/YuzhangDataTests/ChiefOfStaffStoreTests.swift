@@ -33,6 +33,48 @@ final class ChiefOfStaffStoreTests: XCTestCase {
         XCTAssertEqual(all.first?.updates, 3)
     }
 
+    /// 去重键是 **key** 而不是 id（迁移 027）：同一话题第二次浮现时调用方会传
+    /// 一个新 UUID，若按 id 去重就会开出第二行，状态机从此接不上。
+    func testEpisodeDedupesByKeyNotId() async throws {
+        let first = EpisodeRecord(
+            id: "ep-A", key: "sub-renewal", title: "订阅即将扣费",
+            state: "surfaced", priority: "P2", updates: 1, openedAt: ref,
+            lastTransitionAt: ref.addingTimeInterval(600)
+        )
+        try await store.upsertEpisode(first)
+
+        // 同一话题、**新 id**（重新浮现时的真实形态）
+        let resurfaced = EpisodeRecord(
+            id: "ep-B", key: "sub-renewal", title: "订阅即将扣费（又快到期了）",
+            state: "detected", priority: "P2", updates: 0, openedAt: ref.addingTimeInterval(1200),
+            lastTransitionAt: ref.addingTimeInterval(1200)
+        )
+        try await store.upsertEpisode(resurfaced)
+
+        let all = try await store.fetchEpisodes()
+        XCTAssertEqual(all.count, 1, "同一 key 只一行——新 id 不该开出第二行")
+        XCTAssertEqual(all.first?.state, "surfaced",
+                       "初始态不得把已推进的状态倒回去（否则用户要重收一遍已处理的提醒）")
+        XCTAssertEqual(all.first?.updates, 1, "updates 取较大者，不被重新浮现的 0 覆盖")
+    }
+
+    /// 状态**可以**前进：detected → surfaced 的合法推进必须真的落库。
+    func testEpisodeStateAdvancesWhenFurther() async throws {
+        try await store.upsertEpisode(EpisodeRecord(
+            id: "ep-C", key: "buffer-breach", title: "现金可能击穿安全底线",
+            state: "detected", priority: "P0", updates: 0, openedAt: ref, lastTransitionAt: ref
+        ))
+        try await store.upsertEpisode(EpisodeRecord(
+            id: "ep-D", key: "buffer-breach", title: "现金可能击穿安全底线",
+            state: "surfaced", priority: "P0", updates: 2, openedAt: ref,
+            lastTransitionAt: ref.addingTimeInterval(300)
+        ))
+        let rows = try await store.fetchEpisodes()
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(rows.first?.state, "surfaced", "走得更远的状态要覆盖")
+        XCTAssertEqual(rows.first?.updates, 2)
+    }
+
     func testPriorityDecisionAuditTrail() async throws {
         try await store.recordPriorityDecision(
             candidateID: "c-1", episodeKey: "liquidity-break", rank: 1, score: 0.85,

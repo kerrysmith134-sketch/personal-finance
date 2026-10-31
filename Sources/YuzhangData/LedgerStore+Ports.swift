@@ -1395,25 +1395,49 @@ public struct InterventionRecord: Hashable, Sendable {
 }
 
 extension LedgerStore {
-    /// 写入/更新 Episode（同 id upsert；状态与更新时间以最新为准）。
+    /// 写入/更新 Episode。**同一话题按 key 合并**（迁移 027 的 UNIQUE 索引）——
+    /// 去重键的语义本来就是 key，调用方不必自己查重：传新 id 进来，同一个 key 仍是同一行。
+    ///
+    /// 状态不回退：新记录的 state 只在比库里那一行"走得更远"时才覆盖。
+    /// 重新浮现的话题传的是初始态（detected），若直接覆盖会把状态机倒回去，
+    /// 用户就得重新收一遍已经处理过的提醒。
     public func upsertEpisode(_ record: EpisodeRecord) async throws {
         try db.run(
             """
             INSERT INTO financial_episodes
               (id, key, title, state, priority, updates, opened_at, last_transition_at)
             VALUES (?,?,?,?,?,?,?,?)
-            ON CONFLICT(id) DO UPDATE SET
-              state = excluded.state, priority = excluded.priority,
-              updates = excluded.updates, last_transition_at = excluded.last_transition_at
+            ON CONFLICT(key) DO UPDATE SET
+              title = excluded.title,
+              priority = excluded.priority,
+              updates = MAX(updates, excluded.updates),
+              last_transition_at = MAX(last_transition_at, excluded.last_transition_at),
+              state = CASE WHEN ? > (SELECT rn FROM (SELECT CASE state
+                  WHEN 'detected' THEN 0 WHEN 'evaluating' THEN 1 WHEN 'material' THEN 2
+                  WHEN 'surfaced' THEN 3 WHEN 'acknowledged' THEN 4 WHEN 'monitoring' THEN 5
+                  WHEN 'resolved' THEN 6 WHEN 'dismissed' THEN 6 WHEN 'expired' THEN 6
+                  WHEN 'escalated' THEN 7 WHEN 'reopened' THEN 8 ELSE 0 END AS rn
+                  FROM financial_episodes WHERE key = excluded.key))
+                  THEN excluded.state ELSE state END
             """,
             [
                 .text(record.id), .text(record.key), .text(record.title), .text(record.state),
                 .text(record.priority), .int(Int64(record.updates)),
                 .text(ISO8601.string(from: record.openedAt)),
                 .text(ISO8601.string(from: record.lastTransitionAt)),
+                .int(Int64(Self.episodeStateRank[record.state] ?? 0)),
             ]
         )
     }
+
+    /// EpisodeState 的声明序（与 Finance 层 `EpisodeState` 同步）。
+    /// 「走得更远」只看这张表，避免状态字面量散落在多处 SQL 里。
+    private static let episodeStateRank: [String: Int] = [
+        "detected": 0, "evaluating": 1, "material": 2, "surfaced": 3,
+        "acknowledged": 4, "monitoring": 5,
+        "resolved": 6, "dismissed": 6, "expired": 6,
+        "escalated": 7, "reopened": 8,
+    ]
 
     public func fetchEpisodes(limit: Int = 50) async throws -> [EpisodeRecord] {
         try db.rows("SELECT * FROM financial_episodes ORDER BY last_transition_at DESC LIMIT ?",

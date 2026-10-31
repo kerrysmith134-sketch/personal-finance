@@ -23,6 +23,13 @@ public enum WorkQueueResponseAction: Hashable, Sendable {
     /// 否则用户看到的就是"点了没反应"）。
     case acknowledgeWithoutRecord
 
+    /// 该条目对应的 Episode 推进到终态（用户表态 = 这件事有了结论）。
+    ///
+    /// 「知道了」是 acknowledged（还在观察），「不用了」是 dismissed（到此为止）。
+    /// 放进这个可测的决策里，而不是在 App 层顺手写：Episode 状态是审计事实，
+    /// 推错了会让决策透明页显示一个不存在的结论。
+    case advanceEpisode(episodeKey: String, toState: EpisodeState)
+
     /// 这次回应是否**至少做了一件用户能感知的事**。
     ///
     /// 用户能感知 = 队列条目消失（视觉）或出现提示（文字）。
@@ -30,7 +37,7 @@ public enum WorkQueueResponseAction: Hashable, Sendable {
     public var hasVisibleEffect: Bool {
         switch self {
         case .removeFromQueue, .acknowledgeWithoutRecord: return true
-        case .recordOutcome: return false
+        case .recordOutcome, .advanceEpisode: return false
         }
     }
 }
@@ -61,6 +68,12 @@ public enum WorkQueueResponder {
         // （这一点与 interventionID 无关：不管有没有记录，他都不想再看到它。）
         if outcome == .acted || outcome == .dismissed {
             actions.append(.removeFromQueue(itemID: itemID))
+            // 表态即结论：这条 Episode 到此为止。
+            // 用了 store 的 rank 语义里最靠后的那两个终态之一（acknowledged 之外只有 dismissed 终态）。
+            actions.append(.advanceEpisode(
+                episodeKey: episodeKey,
+                toState: outcome == .dismissed ? .dismissed : .acknowledged
+            ))
         }
         return actions
     }

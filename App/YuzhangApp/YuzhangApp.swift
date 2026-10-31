@@ -1077,9 +1077,11 @@ final class AppModel: RecordOrchestrationHost {
     @MainActor
     func wipeAllData() async {
         guard let store = readyStore() else { return }
+        // 逐表删除行数进文案（WipeReport 此前被丢弃，见下方 summary 拼装）。
+        // 声明在 do 外：声明在 do 里会把作用域锁死在块内，后面拼文案时取不到。
+        let wipeReport: WipeReport
         do {
-            // 逐表删除行数进文案（WipeReport 此前被丢弃，见下方 summary 拼装）。
-        let wipeReport = try await store.wipeAllData()
+            wipeReport = try await store.wipeAllData()
         } catch {
             notice("清空失败：\(error.localizedDescription)", isError: true)
             return
@@ -2219,7 +2221,26 @@ final class AppModel: RecordOrchestrationHost {
                     reason: plan.reason, at: Date()
                 )
                 interventionIDs[plan.candidate.episodeKey] = id
+                // Episode 生命周期（A3 写侧）：有计划 = 已浮出水面，仅留档 = 还在评估。
+                // 按 key 合并（store 层保证），状态不回退——重新浮现不会把状态机倒回去。
+                try? await store.upsertEpisode(EpisodeRecord(
+                    id: UUID().uuidString, key: plan.candidate.episodeKey,
+                    title: plan.candidate.title,
+                    state: plan.channel == .silent ? "evaluating" : "surfaced",
+                    priority: plan.priority.rawValue, updates: 1,
+                    openedAt: Date(), lastTransitionAt: Date()
+                ))
             }
+        }
+        // Silent 候选也要留档：干预记录只在过预算/门槛后才写，
+        // 但"该说的话没说"同样是决策透明要展示的事实。
+        for plan in tower.plans where plan.channel == .silent {
+            try? await store.upsertEpisode(EpisodeRecord(
+                id: UUID().uuidString, key: plan.candidate.episodeKey,
+                title: plan.candidate.title, state: "evaluating",
+                priority: plan.priority.rawValue, updates: 1,
+                openedAt: Date(), lastTransitionAt: Date()
+            ))
         }
         for record in pastInterventions where interventionIDs[record.episodeKey] == nil {
             interventionIDs[record.episodeKey] = record.id
@@ -3084,6 +3105,14 @@ final class AppModel: RecordOrchestrationHost {
                 if item.episodeKey == "reimbursement" { dismissReimbursementCard() }
             case .acknowledgeWithoutRecord:
                 break   // 提示在下面统一给（避免同一动作说两遍）
+            case .advanceEpisode(let episodeKey, let state):
+                // 用户表态 = 这件事有了结论 → Episode 落到终态（审计事实）。
+                // 决策透明页据此显示「已处理 / 已忽略」，而不是永远停在"在观察"。
+                try? await store?.upsertEpisode(EpisodeRecord(
+                    id: UUID().uuidString, key: episodeKey, title: item.title,
+                    state: state.rawValue, priority: item.priority, updates: 1,
+                    openedAt: Date(), lastTransitionAt: Date()
+                ))
             }
         }
         if outcome == .dismissed {

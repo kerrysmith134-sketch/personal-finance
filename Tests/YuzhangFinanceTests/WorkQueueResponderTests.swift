@@ -54,6 +54,32 @@ final class WorkQueueResponderTests: XCTestCase {
                       "此时没有可见效果是**预期**的（用户没有表态）")
     }
 
+    /// 表态要把 Episode 推到**终态**——这是审计事实，不是 App 层顺手写的副作用。
+    /// 「不用了」= dismissed（到此为止），「知道了」= acknowledged（还在观察）。
+    /// 推错会让决策透明页显示一个并不存在的结论。
+    func testCommittalOutcomeAdvancesEpisodeToTerminalState() {
+        let dismissed = WorkQueueResponder.actions(
+            for: "i", episodeKey: "sub-renewal", interventionID: nil, outcome: .dismissed
+        )
+        XCTAssertTrue(dismissed.contains(.advanceEpisode(episodeKey: "sub-renewal", toState: .dismissed)),
+                      "「不用了」应当把这条 Episode 结掉：\(dismissed)")
+
+        let acted = WorkQueueResponder.actions(
+            for: "i", episodeKey: "sub-renewal", interventionID: nil, outcome: .acted
+        )
+        XCTAssertTrue(acted.contains(.advanceEpisode(episodeKey: "sub-renewal", toState: .acknowledged)),
+                      "「知道了」是 acknowledged（还在观察，不是 dismissed）：\(acted)")
+    }
+
+    /// 没表态就不动 Episode——「看过」不该把一件事标成有结论。
+    func testNonCommittalOutcomeDoesNotAdvanceEpisode() {
+        let actions = WorkQueueResponder.actions(
+            for: "i", episodeKey: "ep", interventionID: UUID().uuidString, outcome: .viewed
+        )
+        XCTAssertFalse(actions.contains { if case .advanceEpisode = $0 { return true } else { return false } },
+                       "只是「看过」不该推进 Episode 状态")
+    }
+
     /// 三种表态都要能被表达（避免将来加表态时漏掉分支）。
     func testAllCommittalOutcomesRemoveTheItem() {
         for outcome in [InterventionOutcome.acted, .dismissed] {
