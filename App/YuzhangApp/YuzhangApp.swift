@@ -1275,6 +1275,28 @@ final class AppModel: RecordOrchestrationHost {
             return nameByID[cid] == categoryName
         }
     }
+
+    /// Evidence 下钻：按日历日过滤的交易（分析页异常支出日点击触发）。
+    func transactions(onDay day: Date) -> [YuzhangDomain.Transaction] {
+        let cal = calendar
+        let start = cal.startOfDay(for: day)
+        let end = cal.date(byAdding: .day, value: 1, to: start) ?? start.addingTimeInterval(86_400)
+        return transactions.filter { $0.occurredAt >= start && $0.occurredAt < end }
+    }
+
+    /// 分析页异常支出日 → 证据下钻（该日的每一笔）。
+    func loadEvidence(onDay day: Date) async {
+        evidenceTitle = Self.analysisDayTitle(day)
+        evidenceTransactions = transactions(onDay: day)
+    }
+
+    /// 异常日标题（与账本页 dayLabel 同格式，但独立一份——LedgerScreen 的那个是私有静态）。
+    static func analysisDayTitle(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "M月d日 EEEE"
+        return formatter.string(from: date)
+    }
     /// 自主授权矩阵（AutonomyPolicy 的冻结默认表，逐能力可解释）。
     /// 自主授权的用户选择（覆盖冻结默认）。`autonomyRevision` 用来让 @Observable 感知内部写入。
     let autonomy = AutonomySettings()
@@ -2303,6 +2325,38 @@ final class AppModel: RecordOrchestrationHost {
         if let summary {
             weeklyVoiceIntro = summary
             weeklyVoiceIntroWeek = review.weekLabel
+        }
+    }
+
+    /// 分析页顶部 AI 概览 headline（U2 洞察中枢）。同周期只请求一次；
+    /// 无云端/防火墙不过 → nil，UI 回落确定性模板（AnalysisOverviewCard 内）。
+    private(set) var analysisAIHeadlines: [String: String] = [:]
+
+    func analysisAIHeadline(for period: ReportPeriod) -> String? {
+        analysisAIHeadlines[period.rawValue]
+    }
+
+    func loadAnalysisAIHeadline(for period: ReportPeriod) async {
+        let snapshot = analysisSnapshot(for: period)
+        guard snapshot.hasAnyMetric else { return }
+        let key = period.rawValue
+        guard analysisAIHeadlines[key] == nil, let gateway = buildAgentGateway() else { return }
+        // 确定性 headline 作为 title，数字全部来自引擎；AI 只做措辞，防火墙在 SecretaryVoice 内。
+        // detail 传指标上下文（SecretaryVoice.rephrase 要求非空；也是允许数字的来源）。
+        let metrics = AnalysisMatrix.metrics(from: snapshot, periodName: periodName(for: period))
+        let context = metrics.map { "\($0.label):\($0.value)" }.joined(separator: "；")
+        let seed = AnalysisOverviewCard.deterministicHeadline(snapshot: snapshot, periodName: periodName(for: period))
+        let voice = SecretaryVoice(gateway: gateway)
+        if let wording = await voice.rephrase(title: seed, detail: context) {
+            analysisAIHeadlines[key] = wording.title
+        }
+    }
+
+    private func periodName(for period: ReportPeriod) -> String {
+        switch period {
+        case .month: return "本月"
+        case .last30: return "近 30 天"
+        case .year: return "今年"
         }
     }
 
@@ -3498,6 +3552,40 @@ final class AppModel: RecordOrchestrationHost {
         return LedgerAnalytics.categoryTrends(
             transactions: transactions, categories: categories,
             current: interval, previous: previous, currency: .cny
+        )
+    }
+
+    /// 分析页洞察中枢快照（AnalysisHub 门面）：把散落在引擎里的多维度指标
+    /// 聚成一份，供「账本 → 分析」页顶部展示（波动/贡献/储蓄率/现金流/预测）。
+    /// 门面不重复计算——所有输入都来自现成引擎；冷启动守卫沿用各引擎的 nil 语义。
+    @MainActor
+    func analysisSnapshot(for period: ReportPeriod) -> AnalysisSnapshot {
+        let interval = period.interval
+        let reference = Date()
+        let baseline = DateInterval(
+            start: interval.start.addingTimeInterval(-interval.duration),
+            end: interval.start
+        )
+        let trends = categoryTrends(for: period)
+        return AnalysisHub.build(
+            cashflow: cashflow(for: period),
+            savings: savings(),
+            dailyExpense: Int64(SpendingPace.dailyExpense(
+                transactions: transactions, reference: reference, currency: .cny
+            ).rounded()),
+            volatility: SpendingPace.dailyExpenseVolatility(
+                transactions: transactions, reference: reference, currency: .cny
+            ),
+            forecast: forecast,
+            timeline: cashTimeline,
+            profile: profile,
+            contribution: SpendingEngine.contribution(
+                transactions: transactions, categories: categories,
+                current: interval, baseline: baseline, currency: .cny
+            ),
+            topGrowth: AnalysisHub.largestGrowth(in: trends),
+            trends: trends,
+            currency: .cny
         )
     }
 

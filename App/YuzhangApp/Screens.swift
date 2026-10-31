@@ -95,6 +95,8 @@ struct LedgerScreen: View {
     @State private var calibratingAccount: AppModel.AccountBalanceView?
     @Environment(AppModel.self) private var model
     @State private var period: ReportPeriod = .month
+    /// 收支趋势图的读数选中月（点选/长按 → 显示该月精确数字）。
+    @State private var selectedMonth: MonthlyPoint?
     /// 同一份账本的三种看法（苹果在 Health/Stocks 里的模式）：
     /// 概览＝现在怎么样 · 分析＝为什么这样 · 明细＝具体是什么。
     /// 取代此前"折叠/展开"——切换一键完成，且每组内容都短、互不遮挡。
@@ -192,8 +194,22 @@ struct LedgerScreen: View {
                     budgetSection
                 }
 
-                // 分析视角：为什么这样（趋势/结构/节奏/异常/去向/累计）
+                // 分析视角：为什么这样（洞察中枢 → 趋势/结构/节奏/异常/去向/累计）
                 if scope == .analysis {
+                // 顶部洞察中枢：AI 概览 + 多维指标矩阵（储蓄率/日均/波动/现金流/预测/超支主因）
+                let snapshot = model.analysisSnapshot(for: period)
+                if snapshot.hasAnyMetric {
+                    Section {
+                        AnalysisOverviewCard(
+                            snapshot: snapshot,
+                            periodName: periodName,
+                            aiSummary: model.analysisAIHeadline(for: period)
+                        )
+                    }
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+                }
+
                 monthlyTrendSection
 
                 categoryTrendSection
@@ -335,6 +351,10 @@ struct LedgerScreen: View {
             }
             .refreshable { await model.refresh() }
             .task { await model.loadEventsIfNeeded() }
+            // 分析页顶部洞察中枢的 AI 措辞：切到分析视角时按需加载一次（同周期缓存）。
+            .task(id: "analysis-ai-\(scope.rawValue)-\(period.rawValue)") {
+                if scope == .analysis { await model.loadAnalysisAIHeadline(for: period) }
+            }
             .sheet(item: $calibratingAccount) { account in
                 BalanceCalibrationSheet(account: account)
             }
@@ -629,6 +649,20 @@ struct LedgerScreen: View {
                     }
                 }
                 .frame(height: 150)
+                // 长按读数：按住任一月读出该月收支与结余（此前只能看柱高估读数）。
+                .chartOverlay { proxy in
+                    GeometryReader { geo in
+                        Rectangle().fill(.clear).contentShape(Rectangle())
+                            .gesture(
+                                SpatialTapGesture()
+                                    .onEnded { value in
+                                        if let date = proxy.value(atX: value.location.x, as: Date.self) {
+                                            selectedMonth = nearestMonth(to: date, in: series)
+                                        } else { selectedMonth = nil }
+                                    }
+                            )
+                    }
+                }
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("近 6 个月收支趋势")
                 .accessibilityValue(
@@ -637,15 +671,34 @@ struct LedgerScreen: View {
                         return "\(month) 月收入 \(YZMoney.format(minor: point.incomeMinor))、支出 \(YZMoney.format(minor: point.expenseMinor))"
                     }.joined(separator: "；")
                 )
-                HStack(spacing: 14) {
-                    legendDot(.green, "收入")
-                    legendDot(.orange, "支出")
-                    legendDot(Color.accentColor, "结余")
-                    Spacer()
+                // 读数条：点选/长按后显示该月精确数字，松开前常驻。
+                if let month = selectedMonth ?? series.last {
+                    let m = Calendar.current.component(.month, from: month.monthStart)
+                    HStack(spacing: 14) {
+                        Text("\(m) 月").font(YZTypography.meta.weight(.semibold)).foregroundStyle(.primary)
+                        legendDot(.green, "收 \(YZMoney.format(minor: month.incomeMinor))")
+                        legendDot(.orange, "支 \(YZMoney.format(minor: month.expenseMinor))")
+                        legendDot(Color.accentColor, "结 \(YZMoney.format(minor: month.netMinor))")
+                        Spacer()
+                    }
+                    .font(YZTypography.meta).foregroundStyle(.secondary)
+                    .transition(.opacity)
+                } else {
+                    HStack(spacing: 14) {
+                        legendDot(.green, "收入")
+                        legendDot(.orange, "支出")
+                        legendDot(Color.accentColor, "结余")
+                        Spacer()
+                    }
+                    .font(YZTypography.meta).foregroundStyle(.secondary)
                 }
-                .font(YZTypography.meta).foregroundStyle(.secondary)
             }
         }
+    }
+
+    /// 找离给定日期最近的一个月点（chartOverlay 点击 → 数据点）。
+    private func nearestMonth(to date: Date, in series: [MonthlyPoint]) -> MonthlyPoint? {
+        series.min { abs($0.monthStart.timeIntervalSince(date)) < abs($1.monthStart.timeIntervalSince(date)) }
     }
 
     /// 分类环比：占比 + 环比涨跌（涨跌是「洞见」最直接的入口）。
@@ -685,6 +738,11 @@ struct LedgerScreen: View {
                             .font(YZTypography.meta).foregroundStyle(.tertiary)
                     }
                     .padding(.vertical, 2)
+                    // 分类下钻：点一行看这笔钱由哪些交易构成（INV-16 证据链）。
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        Task { await model.loadEvidence(categoryName: trend.name) }
+                    }
                 }
             }
         }
@@ -739,6 +797,11 @@ struct LedgerScreen: View {
                         Spacer()
                         Text(MoneyText.format(minor: anomaly.amountMinor))
                             .monospacedDigit().foregroundStyle(.orange)
+                    }
+                    // 异常日下钻：点一行看这一天每一笔构成（INV-16 证据链）。
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        Task { await model.loadEvidence(onDay: anomaly.day) }
                     }
                 }
             }
