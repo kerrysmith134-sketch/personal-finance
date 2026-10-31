@@ -4478,6 +4478,13 @@ final class AppModel: RecordOrchestrationHost {
     /// Ask = 三路智能入口（冻结设计：Ask 是「我想知道/决定什么」）：
     /// 决策问题 → DecisionEngine；假设问题（如果…）→ ScenarioEngine；其余 → AskEngine 分析。
     @MainActor
+    /// 清空对话（U2）：内存操作，零副作用。**刻意不清 lastAskResult/lastGrounded**——
+    /// Ask 页空态还要靠它们渲染「上次回答的证据」（重启后回看"那个数怎么来的"）。
+    func clearAskHistory() {
+        askHistory.removeAll()
+        notice("已开始新对话。")
+    }
+
     func ask(_ questionOverride: String? = nil) async {
         let question = (questionOverride ?? askInput).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !question.isEmpty else {
@@ -4813,6 +4820,12 @@ struct RootView: View {
         )
     }
     @State private var showWeeklyReview = false
+    /// 深链希望账本页落在哪个视角（U2）：通知/队列「去看看」说的可能是预算（概览）
+    /// 也可能是账本明细。`LedgerScreen` 自己的 scope 是局部 @State，RootView 改不到，
+    /// 所以走这个"一次性期望值"：子视图读到即消费（置 nil），不持久、不覆盖用户手动切换。
+    /// 一次性深链入口：id 随每次请求变化，同一个 scope 连点两次也要重新生效。
+    @State private var requestedLedgerChangeID = UUID()
+    @State private var requestedLedgerScope: String?
     @State private var showGoalCreator = false
     @State private var goalInput = ""
 
@@ -4821,8 +4834,12 @@ struct RootView: View {
         return TabView(selection: tabSelection) {
             homeTab
                 .tabItem { Label { Text("首页") } icon: { BrandTabIcon(kind: .home) } }
+                // U2 徽标：待确认 + 干预队列是**跨 Tab**的待办，此前只在首页可见——
+                // 用户在别的 Tab 无从得知有事待办。数字为 0 时不显示徽标（iOS 自动隐藏）。
+                .badge(model.pendingDrafts.count + model.workQueue.count)
                 .tag(0)
-            LedgerScreen()
+            LedgerScreen(requestedScope: requestedLedgerScope.flatMap(LedgerScreen.LedgerScope.init(rawValue:)),
+                         requestedScopeID: requestedLedgerChangeID)
                 // 账本 = 手绘小票（与 App 图标同源，品牌化识别）
                 .tabItem { Label { Text("账本") } icon: { BrandTabIcon(kind: .ledger) } }
                 .tag(1)
@@ -5058,6 +5075,32 @@ struct RootView: View {
                         }
                     }
 
+                    // 待确认队列：**每一笔都能点开看明细**（此前只显示最后一张卡，
+                    // 出现"提示 2 笔却点不开"的问题）
+                    draftQueueSection
+                        .animation(.snappy(duration: 0.3), value: model.pendingDrafts.count)
+
+                    // 第二层：需要我注意的事（合并洞察与干预队列，最多 2 条；无事时一行说明）
+                    attentionSection
+
+                    // 第三层：财务状态（净值/健康度 + 30 天现金流曲线，一张卡看完）
+                    financialStateCard
+
+                    // 第四层：趋势与目标
+                    trendAndGoalsSection
+
+                    // 第五层：最近交易（明细归账本页，首页只留最近 5 笔）
+                    recentTransactions
+                        .id("recent-transactions")
+                        .padding(.horizontal, YZSpacing.large)
+                }
+                .padding(.vertical, YZSpacing.large)
+            }
+            // 记账是最高频动作：输入条必须**一直够得着**。
+            // 此前它嵌在 ScrollView 中段，内容一长就被顶出屏幕——想记账得先滚回顶部。
+            // 拆到 safeAreaInset 后它常驻底部，票据识别的依据行紧随其下（同一块，不拆散）。
+            .safeAreaInset(edge: .bottom) {
+                VStack(alignment: .leading, spacing: YZSpacing.small) {
                     RecordInputView(
                         session: $model.session,
                         onSubmit: { text in Task { await model.submitRecord(text) } },
@@ -5066,7 +5109,7 @@ struct RootView: View {
                         debugSpeechState: DebugFlags.string("yuzhang.debugSpeechState")
                     ) {
                         // 票据识别：用户只做「选一张图」，OCR/解析/容错在设备端完成。
-                        // 外观走 yzBarControl()（与语音同尺寸、描边层级），否则会与条内其他控件脱节。
+                        // 外观走 yzBarControl()（与语音同尺寸、描边层级），否则会和条内其他控件脱节。
                         // PhotosPicker 的 label 闭包按 SDK 声明是**非隔离**的——先把状态读成
                         // 局部值（此处是 MainActor），闭包内只捕获 Sendable 的 Bool。
                         let isBusy = modelRef.isScanningReceipt
@@ -5172,7 +5215,7 @@ struct RootView: View {
                             }
                             if let raw = model.receiptRawText, !raw.isEmpty {
                                 DisclosureGroup {
-                                    ScrollView {
+                                    VStack(alignment: .leading, spacing: 4) {
                                         Text(raw).font(YZTypography.micro).textSelection(.enabled)
                                             .frame(maxWidth: .infinity, alignment: .leading)
                                     }
@@ -5184,27 +5227,9 @@ struct RootView: View {
                         }
                         .padding(.horizontal, YZSpacing.large)
                     }
-
-                    // 待确认队列：**每一笔都能点开看明细**（此前只显示最后一张卡，
-                    // 出现"提示 2 笔却点不开"的问题）
-                    draftQueueSection
-                        .animation(.snappy(duration: 0.3), value: model.pendingDrafts.count)
-
-                    // 第二层：需要我注意的事（合并洞察与干预队列，最多 2 条；无事时一行说明）
-                    attentionSection
-
-                    // 第三层：财务状态（净值/健康度 + 30 天现金流曲线，一张卡看完）
-                    financialStateCard
-
-                    // 第四层：趋势与目标
-                    trendAndGoalsSection
-
-                    // 第五层：最近交易（明细归账本页，首页只留最近 5 笔）
-                    recentTransactions
-                        .id("recent-transactions")
-                        .padding(.horizontal, YZSpacing.large)
                 }
-                .padding(.vertical, YZSpacing.large)
+                .padding(.top, YZSpacing.small)
+                .background(.bar)
             }
             .task {
                 // QA/截图：滚到指定区块（首页很长，屏外区块没法直接验收）。
@@ -5235,6 +5260,7 @@ struct RootView: View {
     private var askTab: some View {
         @Bindable var model = model
         return NavigationStack {
+            ScrollViewReader { scrollProxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: YZSpacing.large) {
                     if model.askHistory.isEmpty {
@@ -5349,6 +5375,17 @@ struct RootView: View {
                                 }
                             }
                             .padding(.horizontal, YZSpacing.large)
+                            // U2 自动滚到最新：对话"最新在下"，问完不滚等于看不见回答。
+                            // 云端解释回填会 replace 出一个**新**实例（新 id），
+                            // 所以挂在 .id 上——回答变完整时再滚一次，把用户带到结论。
+                            .id(exchange.id)
+                            .task(id: exchange.id) {
+                                // 等一帧让新行参与布局，否则 scrollTo 会静默无效（与首页 debugScrollTo 同一坑）
+                                try? await Task.sleep(for: .milliseconds(80))
+                                withAnimation(.snappy(duration: 0.28)) {
+                                    scrollProxy.scrollTo(exchange.id, anchor: .bottom)
+                                }
+                            }
                         }
                         if !model.followUps.isEmpty {
                             VStack(alignment: .leading, spacing: 8) {
@@ -5363,7 +5400,22 @@ struct RootView: View {
                 }
                 .padding(.vertical, YZSpacing.large)
             }
+            }
             .navigationTitle("问语账")
+            .toolbar {
+                // U2 清空对话：问错 10 轮后页面无限长，且"上一轮的答案"会污染下一轮的语境。
+                // 清空是内存操作（askHistory 不落库），零副作用。
+                if !model.askHistory.isEmpty {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            model.clearAskHistory()
+                        } label: {
+                            Label("新对话", systemImage: "square.and.pencil")
+                        }
+                        .accessibilityLabel("清空对话，开始新问题")
+                    }
+                }
+            }
             .safeAreaInset(edge: .bottom) {
                 // 语音与打字平等（用户实测："问语账竟然只支持打字"）：
                 // 识别结果填进同一个输入框，问什么由用户复核后点「问」。
@@ -6424,7 +6476,16 @@ struct RootView: View {
     /// 分型深链的落地动作（通知点击与队列「去看看」共用一张表）。
     private func go(to route: NotificationRoute) {
         switch route {
-        case .budget, .ledger: selectedTab = 1
+        case .budget:
+            // 预算在账本页的**概览**视角里。此前只切 Tab：用户若正停在「明细」，
+            // 点进来什么都看不到——分型后通知才真的是入口。
+            selectedTab = 1
+            requestedLedgerScope = "overview"
+            requestedLedgerChangeID = UUID()
+        case .ledger:
+            selectedTab = 1
+            requestedLedgerScope = "overview"
+            requestedLedgerChangeID = UUID()
         case .home: selectedTab = 0
         case .profile: selectedTab = 3
         case .review:

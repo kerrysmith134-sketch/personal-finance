@@ -97,17 +97,33 @@ struct LedgerScreen: View {
     @State private var period: ReportPeriod = .month
     /// 收支趋势图的读数选中月（点选/长按 → 显示该月精确数字）。
     @State private var selectedMonth: MonthlyPoint?
+    /// 深链带过来的期望视角（U2）：读到即消费（置 nil），所以不覆盖用户手动切换。
+    /// 初始值来自注入——不能用 .onReceive 直接写 @State（SwiftUI 在视图身份建立后才处理通知，
+    /// 早于那一刻的赋值会被丢弃），而注入是构造期的，必定生效。
+    @State private var scope: LedgerScope
+    /// 一次性深链入口：RootView 的期望值变了才传进来（id 驱动 .task）。
+    private let requestedScopeID: UUID?
     /// 同一份账本的三种看法（苹果在 Health/Stocks 里的模式）：
     /// 概览＝现在怎么样 · 分析＝为什么这样 · 明细＝具体是什么。
     /// 取代此前"折叠/展开"——切换一键完成，且每组内容都短、互不遮挡。
-    @State private var scope: LedgerScope = {
-        // QA/截图：yuzhang.debugLedgerScope = overview|analysis|details
-        switch DebugFlags.string("yuzhang.debugLedgerScope") {
-        case "analysis": return .analysis
-        case "details": return .details
-        default: return .overview
+    ///
+    /// 优先级：深链期望 > QA 强制 > 默认概览。深链只在构造时读一次，
+    /// 之后用户怎么切都由他自己说了算。
+    init(requestedScope: LedgerScreen.LedgerScope? = nil, requestedScopeID: UUID? = nil) {
+        let initial: LedgerScreen.LedgerScope
+        if let requestedScope {
+            initial = requestedScope
+        } else {
+            // QA/截图：yuzhang.debugLedgerScope = overview|analysis|details
+            switch DebugFlags.string("yuzhang.debugLedgerScope") {
+            case "analysis": initial = .analysis
+            case "details": initial = .details
+            default: initial = .overview
+            }
         }
-    }()
+        _scope = State(initialValue: initial)
+        self.requestedScopeID = requestedScopeID
+    }
 
     enum LedgerScope: String, CaseIterable, Identifiable {
         case overview = "概览"
