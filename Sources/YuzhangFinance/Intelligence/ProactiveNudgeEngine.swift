@@ -30,6 +30,12 @@ public struct ProactiveNudge: Hashable, Sendable {
         case staleReimbursement
         /// 订阅本该扣款但账本里没再出现（V5 验证半边：已验证节省）。
         case verifiedSaving
+        /// 发薪后 7 天花掉本周期一半以上（习惯级：节奏，不是单笔对错）。
+        case paydayPattern
+        /// 周末日均显著高于工作日（习惯级）。
+        case weekendPattern
+        /// 近几天有单日支出远超日常中位数（事件级，非习惯）。
+        case anomalousDay
     }
 
     /// 稳定标识：**同一条提醒每天都是同一个 id**，用于"别再提示这一条"。
@@ -71,19 +77,52 @@ public enum ProactiveNudgeEngine {
         public var maxNudges: Int
         /// 预算"撑不到月底"的最小缺口比例（避免差一点就报）。
         public var budgetShortfallPercent: Double
+        // ---- 习惯级洞察（habitNudges）----
+        /// 观察不足这么多天不出"习惯"结论（冷启动守卫：样本太少是猜不是洞见）。
+        public var habitMinObservedDays: Int
+        /// 周末日均 / 工作日日均 达到该倍数才算"周末型"。
+        public var weekendRatioMin: Double
+        /// 周末日均的最小金额（分）——只看倍数会被小额噪音触发。
+        public var weekendMinDailyMinor: Int64
+        /// 异常日倍数门槛（比 LedgerAnalytics 默认 2.0 更严：nudge 要少而准）。
+        public var anomalyMultiplier: Double
+        /// 异常日单日最小金额（分）。
+        public var anomalyMinMinor: Int64
+        /// 异常日只在发生后这么多天内提示（旧异常不可行动）。
+        public var anomalyFreshDays: Int
+        /// 发薪后 7 天占本周期支出比例门槛。
+        public var paydayShareMinPercent: Double
+        /// 发薪后 7 天支出的最小金额（分）。
+        public var paydayMinMinor: Int64
 
         public init(
             categorySpikeMinMinor: Int64 = 10_000,
             categorySpikeMinPercent: Double = 30,
             staleReimbursementDays: Int = 30,
             maxNudges: Int = 3,
-            budgetShortfallPercent: Double = 10
+            budgetShortfallPercent: Double = 10,
+            habitMinObservedDays: Int = 14,
+            weekendRatioMin: Double = 1.8,
+            weekendMinDailyMinor: Int64 = 3_000,
+            anomalyMultiplier: Double = 2.5,
+            anomalyMinMinor: Int64 = 10_000,
+            anomalyFreshDays: Int = 7,
+            paydayShareMinPercent: Double = 45,
+            paydayMinMinor: Int64 = 50_000
         ) {
             self.categorySpikeMinMinor = categorySpikeMinMinor
             self.categorySpikeMinPercent = categorySpikeMinPercent
             self.staleReimbursementDays = staleReimbursementDays
             self.maxNudges = maxNudges
             self.budgetShortfallPercent = budgetShortfallPercent
+            self.habitMinObservedDays = habitMinObservedDays
+            self.weekendRatioMin = weekendRatioMin
+            self.weekendMinDailyMinor = weekendMinDailyMinor
+            self.anomalyMultiplier = anomalyMultiplier
+            self.anomalyMinMinor = anomalyMinMinor
+            self.anomalyFreshDays = anomalyFreshDays
+            self.paydayShareMinPercent = paydayShareMinPercent
+            self.paydayMinMinor = paydayMinMinor
         }
     }
 
@@ -258,5 +297,223 @@ public enum ProactiveNudgeEngine {
         // 预算本身就是月度口径，一条额度只在「当前这个月」有意义；
         // 用额度值做键即可（额度变了就是新提醒）。
         String(status.budgetMinor)
+    }
+
+    // MARK: 习惯级洞察（U1 主动式秘书的"眼"）
+
+    /// 发薪节奏 / 周末强度 / 异常日。这些信号画像页早已算出
+    /// （LedgerAnalytics.weekdayProfile / anomalousDays、IncomeModelEngine），
+    /// 但一直只进画像页——秘书要主动开口，得让它们变成 nudge。
+    ///
+    /// 与环比异常同一套纪律，另加一条**冷启动守卫**：观察不足
+    /// `habitMinObservedDays` 天绝不下"习惯"结论——样本太少是猜，不是洞见。
+    /// 一次最多 2 条：习惯洞察是背景音，不该把「需要你注意」占满。
+    public static func habitNudges(
+        transactions: [Transaction],
+        now: Date,
+        calendar: Calendar,
+        currency: CurrencyCode,
+        thresholds: Thresholds = Thresholds()
+    ) -> [ProactiveNudge] {
+        var result: [ProactiveNudge] = []
+        result.append(contentsOf: paydayPatternNudges(
+            transactions: transactions, now: now, calendar: calendar,
+            currency: currency, thresholds: thresholds
+        ))
+        // 周末/异常日共用冷启动守卫：以最早一笔已计账交易起算观察天数
+        let firstSeen = transactions
+            .filter { $0.countsTowardTotals }
+            .map(\.occurredAt)
+            .min()
+        let observedDays = firstSeen.map { Int(now.timeIntervalSince($0) / 86_400) } ?? 0
+        if observedDays >= thresholds.habitMinObservedDays {
+            result.append(contentsOf: weekendPatternNudges(
+                transactions: transactions, now: now, calendar: calendar,
+                currency: currency, thresholds: thresholds
+            ))
+            result.append(contentsOf: anomalousDayNudges(
+                transactions: transactions, now: now, calendar: calendar,
+                currency: currency, thresholds: thresholds
+            ))
+        }
+        return Array(result.sorted { $0.severity > $1.severity }.prefix(2))
+    }
+
+    /// 发薪节奏：收入有稳定周期（IncomeModelEngine 认可）且本周期已走过
+    /// 第 7 天，才回看"头 7 天占比"——窗口没走完时占比是平凡的 100%，纯属噪音。
+    static func paydayPatternNudges(
+        transactions: [Transaction], now: Date, calendar: Calendar,
+        currency: CurrencyCode, thresholds: Thresholds
+    ) -> [ProactiveNudge] {
+        guard let income = IncomeModelEngine.model(
+            transactions: transactions, currency: currency, reference: now
+        ) else { return [] }
+        let interval = TimeInterval(income.medianIntervalDays) * 86_400
+        let lastPayday = income.nextExpectedAt.addingTimeInterval(-interval)
+        let daysSince = Int(now.timeIntervalSince(lastPayday) / 86_400)
+        guard daysSince > 7, daysSince <= income.medianIntervalDays else { return [] }
+
+        let cycleStart = lastPayday
+        let windowEnd = lastPayday.addingTimeInterval(7 * 86_400)
+        var inWindow: Int64 = 0, inCycle: Int64 = 0
+        for t in transactions where t.countsTowardTotals {
+            guard t.type == .expense, t.amount.currency == currency,
+                  t.occurredAt >= cycleStart, t.occurredAt < now else { continue }
+            inCycle += t.amount.minorUnits
+            if t.occurredAt < windowEnd { inWindow += t.amount.minorUnits }
+        }
+        guard inCycle > 0 else { return [] }
+        let share = Double(inWindow) / Double(inCycle) * 100
+        guard share >= thresholds.paydayShareMinPercent,
+              inWindow >= thresholds.paydayMinMinor else { return [] }
+
+        let evidence = itemizedEvidence(
+            transactions.filter {
+                $0.countsTowardTotals && $0.type == .expense
+                    && $0.amount.currency == currency
+                    && $0.occurredAt >= cycleStart && $0.occurredAt < windowEnd
+            },
+            calendar: calendar
+        )
+        return [ProactiveNudge(
+            id: "paydayPattern:\(dayKey(lastPayday, calendar))",
+            kind: .paydayPattern,
+            headline: "发薪后 7 天花掉了这个周期 \(Int(share.rounded()))% 的支出",
+            detail: "头 7 天花了 \(MoneyText.format(minor: inWindow))，占本周期至今 \(MoneyText.format(minor: inCycle)) 的 \(Int(share.rounded()))%。习惯没有对错——知道节奏，才好安排整个周期。",
+            actionHint: "周期开始先留出固定支出的份额，剩下的再放开花；语账会在周期中段提示余量。",
+            severity: 55,
+            evidence: evidence
+        )]
+    }
+
+    /// 周末强度：倍数与金额双门槛（与环比异常同款防噪逻辑）。
+    static func weekendPatternNudges(
+        transactions: [Transaction], now: Date, calendar: Calendar,
+        currency: CurrencyCode, thresholds: Thresholds
+    ) -> [ProactiveNudge] {
+        guard let periodStart = calendar.date(byAdding: .day, value: -30, to: now) else { return [] }
+        let period = DateInterval(start: periodStart, end: now)
+        guard period.duration > 0 else { return [] }
+        let profile = LedgerAnalytics.weekdayProfile(
+            transactions: transactions, period: period, currency: currency,
+            timeZone: calendar.timeZone
+        )
+        guard let ratio = profile.ratio,
+              ratio >= thresholds.weekendRatioMin,
+              profile.weekendDailyMinor >= thresholds.weekendMinDailyMinor else { return [] }
+
+        // 证据：观察窗内的周末支出 Top5
+        let evidence = itemizedEvidence(
+            transactions.filter { t in
+                guard t.countsTowardTotals, t.type == .expense,
+                      t.amount.currency == currency,
+                      period.contains(t.occurredAt) else { return false }
+                let weekday = calendar.component(.weekday, from: t.occurredAt)
+                return weekday == 1 || weekday == 7
+            },
+            calendar: calendar
+        )
+        return [ProactiveNudge(
+            id: "weekendPattern:\(monthKey(now, calendar))",
+            kind: .weekendPattern,
+            headline: "你的周末日均消费约是工作日的 \(String(format: "%.1f", ratio)) 倍",
+            detail: "近 30 天：周末日均 \(MoneyText.format(minor: profile.weekendDailyMinor))，工作日日均 \(MoneyText.format(minor: profile.weekdayDailyMinor))。",
+            actionHint: "没有要你改——语账把这个节奏算进预算与「可放心使用」，周末花得多也不慌。",
+            severity: 45 + min(20, Int((ratio - 1) * 20)),
+            evidence: evidence
+        )]
+    }
+
+    /// 异常日：近几天的单日峰值才提示（旧异常不可行动）；带当天逐笔证据。
+    static func anomalousDayNudges(
+        transactions: [Transaction], now: Date, calendar: Calendar,
+        currency: CurrencyCode, thresholds: Thresholds
+    ) -> [ProactiveNudge] {
+        guard let periodStart = calendar.date(byAdding: .day, value: -30, to: now) else { return [] }
+        let period = DateInterval(start: periodStart, end: now)
+        guard period.duration > 0 else { return [] }
+        let anomalies = LedgerAnalytics.anomalousDays(
+            transactions: transactions, period: period, currency: currency,
+            timeZone: calendar.timeZone,
+            baselineMultiplier: thresholds.anomalyMultiplier,
+            minSampleDays: thresholds.habitMinObservedDays,
+            limit: 3
+        )
+        guard let anomaly = anomalies.first(where: {
+            $0.amountMinor >= thresholds.anomalyMinMinor
+                && now.timeIntervalSince($0.day) <= Double(thresholds.anomalyFreshDays) * 86_400
+        }) else { return [] }
+
+        let dayStart = calendar.startOfDay(for: anomaly.day)
+        let dayEnd = dayStart.addingTimeInterval(86_400)
+        let evidence = itemizedEvidence(
+            transactions.filter {
+                $0.countsTowardTotals && $0.type == .expense
+                    && $0.amount.currency == currency
+                    && $0.occurredAt >= dayStart && $0.occurredAt < dayEnd
+            },
+            calendar: calendar
+        )
+        let comps = calendar.dateComponents([.month, .day], from: anomaly.day)
+        return [ProactiveNudge(
+            id: "anomalousDay:\(dayKey(anomaly.day, calendar))",
+            kind: .anomalousDay,
+            headline: String(format: "%d/%d 花了 %@，是平时的 %.1f 倍",
+                             comps.month ?? 0, comps.day ?? 0,
+                             MoneyText.format(minor: anomaly.amountMinor), anomaly.multiple),
+            detail: "那天支出 \(MoneyText.format(minor: anomaly.amountMinor))，日常单日中位数约 \(MoneyText.format(minor: anomaly.baselineMinor))。",
+            actionHint: "一次性大额不用管；如果是新开始的固定开销，可以考虑给它记个预算。",
+            severity: 50 + min(30, Int((anomaly.multiple - 2) * 20)),
+            evidence: evidence
+        )]
+    }
+
+    /// 逐笔证据摘要（与 categorySpikes 同一格式：M/d ¥金额 备忘），按金额取前 5。
+    private static func itemizedEvidence(
+        _ transactions: [Transaction], calendar: Calendar
+    ) -> [String] {
+        transactions
+            .sorted { $0.amount.minorUnits > $1.amount.minorUnits }
+            .prefix(5)
+            .map { transaction -> String in
+                let comps = calendar.dateComponents([.month, .day], from: transaction.occurredAt)
+                let when = String(format: "%d/%d", comps.month ?? 0, comps.day ?? 0)
+                let what = transaction.note ?? transaction.rawInput ?? ""
+                let amount = MoneyText.format(minor: transaction.amount.minorUnits)
+                return what.isEmpty ? "\(when) \(amount)" : "\(when) \(amount) \(what)"
+            }
+    }
+
+    /// 日级去重键（异常日/发薪日按"哪一天"去重，不按月）。
+    private static func dayKey(_ date: Date, _ calendar: Calendar) -> String {
+        let c = calendar.dateComponents([.year, .month, .day], from: date)
+        return "\(c.year ?? 0)-\(c.month ?? 0)-\(c.day ?? 0)"
+    }
+
+    // MARK: 收编进控制塔（U2：所有提醒统一过注意力预算/去重/降级）
+
+    /// 需要"动手"的 kind：这些才是干预；其余是观察与好消息，不该占注意力。
+    private static let actionableKinds: Set<ProactiveNudge.Kind> = [
+        .budgetRunningOut, .staleReimbursement, .anomalousDay,
+    ]
+
+    /// nudge → 控制塔候选。candidate id 与 episodeKey 都用 nudge 的稳定 id：
+    /// 同一条提醒每天重算仍是同一个 Episode，「已表态不再提」由它承载。
+    /// P0 永不出现在这里——那是现金击穿级危险的保留位。
+    public static func candidates(from nudges: [ProactiveNudge]) -> [IntelligenceCandidate] {
+        nudges.map { nudge in
+            IntelligenceCandidate(
+                id: nudge.id,
+                source: "nudge.\(nudge.kind.rawValue)",
+                title: nudge.headline,
+                detail: nudge.detail,
+                priority: nudge.severity >= 70 ? .p1 : (nudge.severity >= 50 ? .p2 : .p3),
+                materiality: min(0.9, Double(nudge.severity) / 100),
+                interventionValue: 0.6,
+                requiresAction: actionableKinds.contains(nudge.kind),
+                evidenceCount: max(1, nudge.evidence.count),
+                episodeKey: nudge.id
+            )
+        }
     }
 }

@@ -1973,6 +1973,11 @@ final class AppModel: RecordOrchestrationHost {
                 evidence: ["年化约 \(MoneyText.format(minor: saving.annualMinor))（按周期折算）"]
             ))
         }
+        // U1 习惯级洞察：发薪节奏/周末强度/异常日（≤2 条，冷启动守卫内建）。
+        // 这些信号画像页早就在算，秘书要主动开口就得让它们进提醒流。
+        proactiveNudges.append(contentsOf: ProactiveNudgeEngine.habitNudges(
+            transactions: transactions, now: Date(), calendar: calendar, currency: .cny
+        ))
         await refreshWeeklySummaryContentIfNeeded()
 
         // 个人财务画像（收入结构/固定支出/储蓄率/行为特征）——后续多个环节依赖它
@@ -2009,12 +2014,48 @@ final class AppModel: RecordOrchestrationHost {
         var candidates: [IntelligenceCandidate] = []
         // 预算偏快/超支 → P2（刻意不碰 O2/O3 硬约束：不该把"餐饮超了"喊成"现金要击穿"）
         candidates.append(contentsOf: BudgetEngine.candidates(from: budgetStatuses))
-        for (goal, _) in goalProgress {
+        for (goal, progress) in goalProgress {
             if let plan = goalPlans[goal.id], plan.driftLevel == .severe || plan.driftLevel == .constraintBreach {
                 let isBreach = plan.driftLevel == .constraintBreach
+                // U6 复活 ReplanningEngine：偏离 → 重规划提案。L3+ 是「需要你决策」的
+                // 提案（延后截止/降额/调优先级）——语账只准备选项，不替用户做（INV-08）。
+                let triggers = ReplanningEngine.detectTriggers(
+                    driftLevel: plan.driftLevel, consecutiveMisses: 0,
+                    incomeModelNow: incomeModel, incomeModelAtPlanTime: nil,
+                    externalShockDetected: false, userChangedPreference: false
+                )
+                let proposal = ReplanningEngine.replan(
+                    goal: goal, transactions: transactions, reference: Date(),
+                    timeZone: timeZone, triggers: triggers
+                )
+                var detail = plan.driftDays.map { "按当前速度预计晚约 \($0) 天" } ?? "按当前速度将错过计划节点"
+                if let decision = proposal?.needsUserDecision {
+                    detail += "。" + decision
+                }
+                // 追赶方案（V4 范式）：每月缺口 → 从分类消费生成 A/B/C 削减选项 + 推荐影响最小。
+                // 用户拒绝过（不用了）的 Episode 已在上面被静音——userRejected 不再反复提。
+                if let required = progress.requiredMonthlyMinor, let pace = progress.projectedNetPaceMonthlyMinor {
+                    let gap = required - pace
+                    if gap > 0 {
+                        let slices = SpendingEngine.byCategory(
+                            transactions: transactions, categories: categories,
+                            period: DateInterval(start: lastMonthStart, end: Date()), currency: .cny
+                        )
+                        let options = RecommendationEngine.reductionOptions(
+                            categorySpending: slices, targetSavingMinor: gap
+                        )
+                        if let recommended = RecommendationEngine.recommended(options), !options.isEmpty {
+                            detail += " 每月还差 \(YZMoney.format(minor: gap))："
+                                + options.prefix(3).map { option in
+                                    "\(option.title)（省 \(YZMoney.format(minor: option.estimatedSavingMinor))/月）"
+                                }.joined(separator: "、")
+                                + "。推荐先试「\(recommended.title)」——对生活习惯影响最小。"
+                        }
+                    }
+                }
                 candidates.append(IntelligenceCandidate(
                     source: "planning", title: "「\(goal.name)」计划偏离",
-                    detail: plan.driftDays.map { "按当前速度预计晚约 \($0) 天" } ?? "按当前速度将错过计划节点",
+                    detail: detail,
                     priority: isBreach ? .p0 : .p1,
                     materiality: isBreach ? 0.9 : 0.65,
                     interventionValue: 0.7, requiresAction: true, evidenceCount: 3,
@@ -2053,9 +2094,33 @@ final class AppModel: RecordOrchestrationHost {
 
         // 仲裁（优先级 + 注意力预算 + 通知门槛）+ 留档
         let pastInterventions = (try? await store.fetchInterventions(limit: 50)) ?? []
+        // U2 收编：nudge（环比/习惯/已验证节省）全部转成塔候选，
+        // 与预算/目标/现金流候选同台过注意力预算——不再有三条并行体系。
+        candidates.append(contentsOf: ProactiveNudgeEngine.candidates(from: proactiveNudges))
+        // Episode 最小接线：用户已明确表态「不用了」的 Episode 在冷却窗口内不再重提——
+        // 否则"点了不用了，刷新又出现"（此前只有待报销卡有这个待遇）。
+        let dismissedRecently: Set<String> = Set(pastInterventions.filter { record in
+            guard record.outcome == InterventionOutcome.dismissed.rawValue else { return false }
+            let window = Double(PolicyRegistry.default.int(.notificationCooldownHours)) * 3_600
+            return Date().timeIntervalSince(record.createdAt) < window
+        }.map(\.episodeKey))
+        candidates.removeAll { dismissedRecently.contains($0.episodeKey) }
+        // QA 钩子：强制一条必过推送四问的候选（P0+需动手+高 materiality+3 条证据）。
+        // 通知链路此前没有任何确定性测试入口——模拟器/真机验收全靠这条。
+        if DebugFlags.bool("yuzhang.debugForceNudge") {
+            candidates.append(IntelligenceCandidate(
+                source: "debug", title: "（QA）秘书通知链路验收",
+                detail: "由 yuzhang.debugForceNudge 强制生成的 urgentAlert 候选：用于验收系统通知与分型深链。",
+                priority: .p0, materiality: 0.95, interventionValue: 0.8,
+                requiresAction: true, evidenceCount: 3, episodeKey: "debug-force-nudge"
+            ))
+        }
         let history = pastInterventions.map { (episodeKey: $0.episodeKey, at: $0.createdAt) }
+        // 触发原因如实入档：语义触发（记账/目标变更）合并进下一次全量评估（warrantsEvaluation 设计）
+        let towerTrigger = pendingTowerTrigger ?? .appLaunch
+        pendingTowerTrigger = nil
         let tower = ControlTower.evaluate(
-            trigger: .appLaunch, candidates: candidates,
+            trigger: towerTrigger, candidates: candidates,
             budget: AttentionBudget(
                 dailyLimit: PolicyRegistry.default.int(.attentionDailyBudget), highPriorityLimit: 2,
                 consumed: Self.consumedToday(history)
@@ -2102,6 +2167,13 @@ final class AppModel: RecordOrchestrationHost {
             )
         }
         noActionHeadline = tower.noActionHeadline
+
+        // U3 秘书开口：urgentAlert = 已过 NotificationGate 四问（P0+需动手+
+        // materiality≥0.6+evidence≥2）。除进队列外，立即发真系统通知——
+        // 此前控制塔的"唯一可推送"通道从未真正发过一条通知。
+        if let urgent = tower.plans.first(where: { $0.channel == .urgentAlert }) {
+            await pushUrgentInterventionIfAllowed(urgent)
+        }
 
         // **待报销**（用户原话："买的东西可报销，我也是要记下来的**不然会忘**"）。
         // 这是"提醒"性质而不只是"统计"性质：所以把它做成首页待关注队列的**一等条目**，
@@ -2194,6 +2266,44 @@ final class AppModel: RecordOrchestrationHost {
         }
         learnedMappings = (try? await store.fetchLearnedMappings()) ?? []
         didCompleteFirstRefresh = true
+
+        // U5 秘书语气：云端可用时把「今天」前 3 条的措辞升级为贴心口吻。
+        // 数字全部来自引擎（Numeric Firewall 验证，出现新数字即退回原文）；
+        // 无 Key / 离线用户拿原文——措辞朴素但数字一样准（INV-18）。
+        await upgradeSecretaryVoiceIfCloud()
+    }
+
+    /// U5 秘书语气：重述「今天」队列条目（只动 title/detail 的说法，不动数字与身份字段）。
+    private func upgradeSecretaryVoiceIfCloud() async {
+        guard !workQueue.isEmpty, let gateway = buildAgentGateway() else { return }
+        let voice = SecretaryVoice(gateway: gateway)
+        for item in Array(workQueue.prefix(3)) {
+            guard let wording = await voice.rephrase(title: item.title, detail: item.detail) else { continue }
+            guard let idx = workQueue.firstIndex(where: { $0.id == item.id }) else { continue }
+            workQueue[idx] = WorkItem(
+                id: item.id, icon: item.icon, tint: item.tint,
+                title: wording.title, detail: wording.detail,
+                priority: item.priority, channel: item.channel, episodeKey: item.episodeKey
+            )
+        }
+    }
+
+    /// 周报顶部的一段秘书总结（U5）。同周只请求一次；无云端则保持 nil（周报本身已有数字）。
+    private(set) var weeklyVoiceIntro: String?
+    private var weeklyVoiceIntroWeek: String?
+
+    func loadWeeklyVoiceIntro(_ review: WeeklyReview?) async {
+        guard let review, weeklyVoiceIntroWeek != review.weekLabel else { return }
+        guard let gateway = buildAgentGateway() else { return }
+        let voice = SecretaryVoice(gateway: gateway)
+        let summary = await voice.summarizeWeekly(
+            weekLabel: review.weekLabel,
+            sections: review.sections.map { ($0.title, $0.lines) }
+        )
+        if let summary {
+            weeklyVoiceIntro = summary
+            weeklyVoiceIntroWeek = review.weekLabel
+        }
     }
 
     /// 30 天内的可靠预期收入（Safe-to-Spend 与时间轴共用同一口径）。
@@ -2611,8 +2721,34 @@ final class AppModel: RecordOrchestrationHost {
 
     /// 主动通知（Sprint 91 冻结门槛：仅 Primary 级洞察、每天最多 1 条、需用户已授权通知）。
     @MainActor
+    /// 秘书开口的门（U3）：塔已过推送四问，这里只管"用户允许被打扰到什么程度"。
+    /// 总开关（weeklyPushEnabled）+ 洞察档位（observe=只看不说 → 一次都不推）。
+    private func pushUrgentInterventionIfAllowed(_ plan: InterventionPlan) async {
+        guard weeklyPushEnabled else { return }
+        guard autonomy.level(for: .insight) != .observe else {
+            YuzhangLog.info("洞察档位=只看不说，urgentAlert 不推送（\(plan.candidate.episodeKey)）")
+            return
+        }
+        let port = UserNotificationReminderPort()
+        do {
+            try await port.pushUrgentNow(
+                title: plan.candidate.title,
+                body: plan.candidate.detail,
+                episodeKey: plan.candidate.episodeKey,
+                route: NotificationRoute.forEpisodeKey(plan.candidate.episodeKey).rawValue
+            )
+            notificationPermissionDenied = false
+        } catch {
+            // 权限被拒要说出来（与每日简报同款处理）
+            notificationPermissionDenied = await port.notificationAuthorizationDenied()
+        }
+    }
+
     private func maybeNotifyPrimaryInsight() async {
         guard weeklyPushEnabled, accounts.isEmpty == false else { return }
+        // 档位驱动（U3）：洞察档 =「只看不说」→ 每日简报也不推。
+        // 此前「自主授权」里的 insight/reminder 档位没有任何打扰路径读它。
+        guard autonomy.level(for: .insight) != .observe else { return }
         let key = "yuzhang.lastNotify.day"
         let today = Int(Date().timeIntervalSince1970 / 86_400)
         guard UserDefaults.standard.integer(forKey: key) != today else { return }
@@ -2734,6 +2870,10 @@ final class AppModel: RecordOrchestrationHost {
     private(set) var reimbursementOutstandingCount: Int = 0
     /// 本轮 Control Tower 结果（候选/判决/注意力消耗/Negative Assurance）
     private(set) var controlTower: ControlTowerResult?
+    /// 下一次评估的**真实触发原因**（审计用）。warrantsEvaluation=false 的触发
+    /// （transactionRecorded/goalChanged 等）按冻结设计合并进下一次全量评估——
+    /// 这里记下语义原因，评估时消费并落进塔的决策留档。
+    private var pendingTowerTrigger: ControlTowerTrigger?
     /// 无值得打扰之事时的明确结论
     private(set) var noActionHeadline: String?
     /// Episode → 干预记录 ID（结果回流用）
@@ -2791,6 +2931,7 @@ final class AppModel: RecordOrchestrationHost {
             return
         }
         notice("已更新「\(trimmed)」")
+        pendingTowerTrigger = .goalChanged
         await refresh()
     }
 
@@ -2804,6 +2945,7 @@ final class AppModel: RecordOrchestrationHost {
             return
         }
         notice("已删除目标「\(goal.name)」")
+        pendingTowerTrigger = .goalChanged
         await refresh()
     }
 
@@ -4149,6 +4291,7 @@ final class AppModel: RecordOrchestrationHost {
         do {
             _ = try await api.confirm(draft, rawInput: session.lastInput, source: .text)
             session.markRecorded()
+            pendingTowerTrigger = .transactionRecorded   // 下次评估的触发原因如实入档
             await refresh()
         } catch {
             session.fail(RecordErrorCopy.message(for: error, input: session.lastInput))
@@ -4900,11 +5043,12 @@ struct RootView: View {
             .refreshable { await model.refresh() }
             .task { await model.ensureFinancialStateLoaded() }
             // 触感分级（Apple 调性：成功一次轻脆反馈、失败一次错误反馈，不乱震）
-            // 通知点击深链：周报通知 → **直接弹出本周回顾**（并切到账本 Tab 承接）。
-            // 用户实测"点进来什么也没有"——此前点通知只打开 App 停在首页。
-            .onReceive(NotificationCenter.default.publisher(for: .init("yuzhang.notificationTap"))) { _ in
-                selectedTab = 1   // 账本（周报从账本页的「需要你注意」也能进）
-                showWeeklyReview = true
+            // 通知点击深链（U3 分型）：route 说了这是哪类事，就跳到哪——
+            // 周报 → 本周回顾；预算/账本类 → 账本页；报销 → 首页；订阅 → 画像。
+            // 用户实测"点进来什么也不是"——分型后通知即入口。
+            .onReceive(NotificationCenter.default.publisher(for: .init("yuzhang.notificationTap"))) { note in
+                let raw = note.userInfo?[NotificationRoute.userInfoKey] as? String
+                go(to: raw.flatMap(NotificationRoute.init(rawValue:)) ?? .review)
             }
             .sensoryFeedback(.success, trigger: model.session.phase == .recorded)
             .sensoryFeedback(.error, trigger: model.session.isFailed)
@@ -5834,12 +5978,26 @@ struct RootView: View {
     }
 
     @ViewBuilder
+    /// 第二层：秘书简报（U4）。三段视野——**今天**该动手的（队列，内联可操作）、
+    /// **本周关注**的（简报+洞察）、**长期观察**（已验证节省/订阅将扣费）。
+    /// 由 ControlTower 仲裁：优先级与注意力预算决定什么进"今天"。
     private var attentionSection: some View {
         let briefItems = model.brief?.items ?? []
         let queue = model.workQueue
-        VStack(alignment: .leading, spacing: YZSpacing.small) {
+        // 本周关注 = 简报 + 未进队列的洞察（已在"今天"的不重复出现）
+        let queueKeys = Set(queue.map(\.episodeKey))
+        let watchlist = model.proactiveNudges.filter { !queueKeys.contains($0.id) }.prefix(3)
+        // 长期观察：已验证节省 + 未来 7 天将扣费的订阅
+        let savings = model.verifiedSavings
+        let upcomingCharges = model.recurring.filter { series in
+            series.kind == .subscription
+                && series.nextExpectedAt.timeIntervalSince(Date()) <= 7 * 86_400
+        }
+        let hasNothing = briefItems.isEmpty && queue.isEmpty && watchlist.isEmpty
+            && savings.isEmpty && upcomingCharges.isEmpty
+        return VStack(alignment: .leading, spacing: YZSpacing.small) {
             HStack {
-                Label("需要你注意", systemImage: "bell.badge")
+                Label("秘书简报", systemImage: "bell.badge")
                     .font(YZTypography.sectionHeader)
                     .foregroundStyle(.orange)
                 Spacer()
@@ -5847,7 +6005,7 @@ struct RootView: View {
                     .font(YZTypography.meta)
                     .frame(minHeight: 44)
             }
-            if briefItems.isEmpty && queue.isEmpty {
+            if hasNothing {
                 HStack(spacing: 10) {
                     Image(systemName: model.hasComparableBaseline ? "checkmark.seal.fill" : "hourglass")
                         .foregroundStyle(model.hasComparableBaseline ? .green : .orange)
@@ -5860,17 +6018,95 @@ struct RootView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(.background.secondary, in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
             } else {
-                ForEach(briefItems.prefix(1), id: \.self) { briefCard($0) }
-                // V2：队列条目**内联可操作**（每条自带「知道了/不用了」按钮）——
-                // 此前只展示 2 条且无动作，用户得去别处处理。提到 4 条，并给出总量提示。
-                ForEach(queue.prefix(4)) { item in interventionRow(item) }
-                if queue.count > 4 {
-                    Label("还有 \(queue.count - 4) 条待处理，会在接下来几天陆续出现", systemImage: "tray.full")
-                        .font(YZTypography.meta).foregroundStyle(.tertiary)
+                if !queue.isEmpty {
+                    subHeader("今天", systemImage: "sun.max.fill", tint: .orange)
+                    // 队列条目内联可操作（V2）+「去看看」直达对应页面（U4）
+                    ForEach(queue.prefix(3)) { item in interventionRow(item) }
+                    if queue.count > 3 {
+                        Label("还有 \(queue.count - 3) 条待处理，会在接下来几天陆续出现", systemImage: "tray.full")
+                            .font(YZTypography.meta).foregroundStyle(.tertiary)
+                    }
+                }
+                if !briefItems.isEmpty || !watchlist.isEmpty {
+                    subHeader("本周关注", systemImage: "eye.fill", tint: .teal)
+                    ForEach(briefItems.prefix(1), id: \.self) { briefCard($0) }
+                    ForEach(watchlist, id: \.id) { nudge in
+                        insightRow(nudge)
+                    }
+                }
+                if !savings.isEmpty || !upcomingCharges.isEmpty {
+                    subHeader("长期观察", systemImage: "leaf.fill", tint: .green)
+                    if !savings.isEmpty {
+                        let annual = savings.reduce(Int64(0)) { $0 + $1.annualMinor }
+                        Label(
+                            "已验证节省：取消的订阅不再扣款，一年少花约 \(YZMoney.format(minor: annual))（账本证实）",
+                            systemImage: "checkmark.seal.fill"
+                        )
+                        .font(YZTypography.meta).foregroundStyle(.secondary)
+                    }
+                    if !upcomingCharges.isEmpty {
+                        let total = upcomingCharges.reduce(Int64(0)) { $0 + $1.medianAmountMinor }
+                        Label(
+                            "未来 7 天有 \(upcomingCharges.count) 个订阅将扣费，合计约 \(YZMoney.format(minor: total))",
+                            systemImage: "repeat.circle"
+                        )
+                        .font(YZTypography.meta).foregroundStyle(.secondary)
+                        Button("看看订阅看板") { selectedTab = 3 }
+                            .font(YZTypography.meta)
+                            .frame(minHeight: 44)
+                    }
                 }
             }
         }
         .padding(.horizontal, YZSpacing.large)
+    }
+
+    private func subHeader(_ title: String, systemImage: String, tint: Color) -> some View {
+        Label(title, systemImage: systemImage)
+            .font(YZTypography.meta.weight(.semibold))
+            .foregroundStyle(tint)
+    }
+
+    /// 洞察图标（与账本页 nudgeIcon 同一映射；RootView 内独立一份，避免跨视图引用私有方法）。
+    private func insightIcon(_ kind: ProactiveNudge.Kind) -> String {
+        switch kind {
+        case .categorySpike: return "chart.line.uptrend.xyaxis"
+        case .budgetRunningOut: return "gauge.with.needle"
+        case .staleReimbursement: return "doc.text.magnifyingglass"
+        case .verifiedSaving: return "checkmark.seal.fill"
+        case .paydayPattern: return "banknote"
+        case .weekendPattern: return "calendar"
+        case .anomalousDay: return "exclamationmark.circle"
+        }
+    }
+
+    /// 洞察行（本周关注）：headline + 细节，点开看逐笔证据（与账本页 nudgeSection 同一 INV-16 承诺）。
+    private func insightRow(_ nudge: ProactiveNudge) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Image(systemName: insightIcon(nudge.kind))
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 26, height: 26)
+                    .background(Color.teal.gradient, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                Text(nudge.headline).font(.subheadline.weight(.medium))
+                Spacer()
+            }
+            Text(nudge.detail).font(YZTypography.meta).foregroundStyle(.secondary)
+            if !nudge.evidence.isEmpty {
+                DisclosureGroup("这些钱花在哪") {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(nudge.evidence, id: \.self) { line in
+                            Text(line).font(YZTypography.meta).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .font(YZTypography.meta)
+            }
+        }
+        .padding(YZSpacing.large)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.background.secondary, in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
     }
 
 
@@ -5941,6 +6177,23 @@ struct RootView: View {
                 .controlSize(.small)
                 .frame(minHeight: 44)
                 .tint(workTint(item.tint))
+                // U4 一键动作：这类事该去哪看就跳哪（分型路由与通知深链同一张表）——
+                // "知道了"只是收下，"去看看"才是处理。已在首页的条目不给（自引用无意义）。
+                let route = NotificationRoute.forEpisodeKey(item.episodeKey)
+                if route != .home {
+                    Button {
+                        Task {
+                            await model.respond(to: item, outcome: .acted)
+                            go(to: route)
+                        }
+                    } label: {
+                        Label("去看看", systemImage: "arrow.right.circle").font(YZTypography.meta)
+                            .frame(minHeight: 44)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .frame(minHeight: 44)
+                }
                 Button {
                     Task { await model.respond(to: item, outcome: .dismissed) }
                 } label: {
@@ -5964,6 +6217,18 @@ struct RootView: View {
         case "orange": return .orange
         case "indigo": return .indigo
         default: return .teal
+        }
+    }
+
+    /// 分型深链的落地动作（通知点击与队列「去看看」共用一张表）。
+    private func go(to route: NotificationRoute) {
+        switch route {
+        case .budget, .ledger: selectedTab = 1
+        case .home: selectedTab = 0
+        case .profile: selectedTab = 3
+        case .review:
+            selectedTab = 1
+            showWeeklyReview = true
         }
     }
 
@@ -6419,10 +6684,16 @@ final class NotificationTapBridge: NSObject, UNUserNotificationCenterDelegate, @
     }
     func userNotificationCenter(_ center: UNUserNotificationCenter,
                                 didReceive response: UNNotificationResponse) async {
+        // U3 分型深链：userInfo 带 route，首页据此跳到与内容对应的页面
+        let route = (response.notification.request.content.userInfo[NotificationRoute.userInfoKey]
+            as? String) ?? NotificationRoute.review.rawValue
         NotificationCenter.default.post(
             name: .init("yuzhang.notificationTap"),
             object: nil,
-            userInfo: ["identifier": response.notification.request.identifier]
+            userInfo: [
+                "identifier": response.notification.request.identifier,
+                NotificationRoute.userInfoKey: route,
+            ]
         )
     }
 }

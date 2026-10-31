@@ -21,7 +21,7 @@ public enum AppPresentation {
     /// 只写 default 分支的话，新来源会静默用默认图标，
     /// 于是一个"预算提醒"看起来和"未知提醒"一模一样。
     public static let knownCandidateSources = [
-        "planning", "lifeEvent", "recurring", "cashFlowTimeline", "budget",
+        "planning", "lifeEvent", "recurring", "cashFlowTimeline", "budget", "debug",
     ]
 
     /// 来源 → SF Symbol。
@@ -34,6 +34,9 @@ public enum AppPresentation {
         // 此前缺失：`budget` 会落到默认 sparkle，与"未知来源"同一图标
         // （实测：App 里确实在用 "budget"）。
         case "budget": return "gauge.with.needle"
+        // U3 QA 钩子：debugForceNudge 的验收候选（Release 里物理不存在，
+        // 但映射必须登记——否则门禁会把"登记缺失"误报成"新提醒类型没注册"）。
+        case "debug": return "hammer.fill"
         default: return "sparkle"
         }
     }

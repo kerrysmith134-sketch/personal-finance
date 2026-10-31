@@ -1,69 +1,58 @@
-# 语账（yu-zhang）项目评估与开发计划
+# 主动式财务秘书：让 Chief-of-Staff 真正上岗
 
-## 一、项目评估结论
+## Context
 
-**项目本质**：207,882 行的 ChatGPT 共创记录（约 97 个 Sprint、35 轮对话），从《PRD v1.0》（3 个月 iOS AI 记账 MVP）出发，最终收敛为「语账 Financial OS v1.0 — Architecture Frozen」。工作目录 `/Users/kerrychu/yu-zhang` 为空，项目尚未动工。
+用户判定：分析功能太单薄，AI 应该把这里做深成差异化——一个主动式的贴身财务秘书，根据分析与洞见**主动提醒、主动建议**。
 
-**设计质量：高于平均水平**。冻结架构的核心原则扎实：
-- 确定性内核 + 概率边缘：LLM 只做语言理解/解释，金额计算、余额、分类决策全部由确定性引擎负责；LLM 永不直接写 Ledger、永不拥有财务真值权
-- Ledger 唯一事实源 + 20 条架构不变量（如 INV-02 LLM 不产生金融 Truth、INV-08 Recommendation≠Authorization）可直接作为 Code Review 宪法
-- 证据链可信体系：结论→证据→计算→建议，任何数字可追溯
-- 注意力预算、Adaptive Autonomy 分级、真相层级（上层永不反向修改下层）
+调查结论（三份并行盘点）：内核厚、产品面薄。ControlTower（注意力预算/7 通道/P0-P4 优先级/推送四问/Episode 11 态状态机，ChiefOfStaff.swift 442 行）全部建成且有测试，但：
+- **三套并行体系互不相通**：ProactiveNudgeEngine（nudge，不过注意力预算）、ControlTower（workQueue）、maybeNotifyPrimaryInsight（每日推送）各走各的；
+- **触发器只有一条腿**：9 种 ControlTowerTrigger 只有 .appLaunch 被用（YuzhangApp.swift:2058）；
+- **控制塔不会说话**：.urgentAlert/.notification 通道从不发系统通知，workQueue 只进 App 内；
+- **习惯级信号算了不消费**：发薪后 7 天占比（postPayday7dSharePercent）、周末强度（weekdayProfile）、异常日（anomalousDays）、SpendingPace 波动——只进画像页，从不变成提醒；
+- **5 个死引擎**：ReplanningEngine、FailureAttributionEngine、ProactiveEngine、ForecastEngine.backtest、Episode 状态机；
+- **自主档位脱钩**：.insight/.reminder 档位可设置但没有任何打扰路径读它；
+- **通知深链不分型**：所有通知点击都跳同一个地方（周报）。
 
-**三大风险**：
-1. **范围膨胀约 10 倍**：97 个 Sprint 中 95 轮用户输入只是"继续"——庞大架构基本是 AI 自我推进生成，未经人力逐项校准。8-12 周排期按满编团队且规格完全就绪估算，偏乐观。
-2. **商务与合规空白**：定价分析承诺过但从未做（¥68/年被文档自己标记为"可能严重低估"）；商标检查（M0）提出后未跟进；**中国区合规零讨论**（ICP 备案、个保法、算法备案、IAP）；UI 设计稿从未产出。
-3. **规格埋在 2.7MB 聊天导出里**：早期 Sprint 与最终冻结版存在演进矛盾（如 Siri/锁屏小组件从 MVP 被静默挤掉、报表从核心页降级），必须以最终冻结版为唯一权威并蒸馏成可执行的规格文档。
+本计划不重写内核——把秘书的**眼**（习惯级洞察）、**嘴**（真通知+分型深链）、**手**（一键动作）接上，并让 LLM 承担它该承担的：贴心措辞（数字仍 100% 来自引擎，INV-02/INV-08/INV-16 铁律不动）。
 
-**结论**：架构值得作为北极星，执行按"核心闭环优先"分阶段交付。
+## 工作单元（按序执行，每个单元 TDD + 门禁绿 + commit/push）
 
-## 二、已确认的约束
+### U1 引擎：习惯级洞察（秘书开始懂你的节奏）
+`ProactiveNudgeEngine` 新增 `habitNudges(...)`（Sources/YuzhangFinance/Intelligence/ProactiveNudgeEngine.swift），3 个新 kind：
+- `.paydayPattern`：发薪后 7 天消费占全月比异常（逻辑源自 ProfileAndTimeline.swift:249 + IncomeModelEngine.model P1Engines.swift:30 的发薪识别）
+- `.weekendPattern`：周末强度显著高（复用 LedgerAnalytics.weekdayProfile，LedgerAnalytics.swift:154）
+- `.anomalousDay`：单日异常消费（复用 LedgerAnalytics.anomalousDays 中位数×2 判定，:182），带逐笔 evidence（照 categorySpike 的 evidence 填法 ：166-191）
 
-- 团队 5+ 人 → 可并行四条线：Ledger 内核 / iOS 产品 / AI 链路 / 测试质量
-- 首版范围 = 核心闭环（记账 + 学习 + 状态 + Ask + 预测 + 目标），Decision/Action/主动 AI 后置到 TestFlight 验证之后
-- 市场 = 中国区先行 + 全球，合规双轨
-- 技术栈（已冻结）：Swift 6 + SwiftUI（iOS 18）+ Swift Concurrency + SQLite(WAL) + CloudKit；Modular Monolith，7 个 Swift Package（YuzhangDomain/Finance/AI/Trust/Data/Product/Shared），依赖方向 Product→AI→Finance→Domain，Data 经 Repository Protocol 依赖倒置；LLM Provider 经 Gateway 抽象可换
+稳定 id 内嵌周/月键防重复打扰（照现有 monthKey 范式 :252）。冷启动守卫：数据 <14 天不出习惯类判断（与异常检测同规矩）。测试加进 Tests/YuzhangFinanceTests/ProactiveNudgeEngineTests.swift（含证据链、去重、冷启动守卫）。
 
-## 三、开发计划（约 16 周至双区提审）
+### U2 引擎：三套体系收编为一（ControlTower 成为唯一大脑）
+- `buildIntelligenceSnapshot`（YuzhangApp.swift:1903）：nudges 与习惯洞察不再直插 attentionSection，全部转成 `IntelligenceCandidate` 进 `ControlTower.evaluate`（统一过注意力预算、episodeKey 去重、通道降级）；
+- 触发器接线：refresh 按起因传真实 trigger（transactionRecorded / stateChanged / goalChanged / scheduledReview），替代固定 .appLaunch；
+- Episode 状态机最小接线：同 episodeKey 推进状态（new→reminded→acted），已处理的事不再反复提。
 
-### Phase 0 — 规格蒸馏与工程奠基（第 1-2 周）
-1. **蒸馏规格文档集**（从 2.7MB 原文提取，以最终冻结版为权威，冲突处以冻结版覆盖早期 Sprint）：
-   - `docs/00-evaluation.md` 项目评估报告
-   - `docs/01-architecture.md` 冻结架构：9 层、5 Agent、9 Kernel、3 Runtime、20 条不变量、冻结/不冻结清单
-   - `docs/02-domain-ledger.md` Domain 类型规则（Money=Int64 minor units 恒正、Draft≠Transaction、Delete≠Reverse、transfer_links、BEGIN IMMEDIATE 事务 11 步）
-   - `docs/03-database.md` SQLite Schema（~30 张核心表 DDL + 迁移规范 001-010）
-   - `docs/04-ai-pipeline.md` LLM Gateway/Model Router/Prompt 架构/P0 13 工具清单/Context Compiler 预算
-   - `docs/05-product.md` 4 Tab IA（Home/Ledger/Ask/Me）、三条 Golden Path、Safe-to-Spend 唯一公式、Cold Start <60s
-   - `docs/06-testing.md` Golden Case 体系与配额、Property Tests、Release Gates（首批 ~800 条：Ledger 500 + NL 记账 300-500）
-   - `docs/07-compliance.md` 中国区合规清单（ICP 备案、个保法、隐私政策、IAP）+ 全球（GDPR、Privacy Manifest、隐私标签）+ 商标 M0 行动项
-2. **工程奠基**：Xcode 工程 + 7 Package 骨架 + Package.swift + Swift 6 Strict Concurrency + CI（xcodebuild test）+ SwiftLint/SwiftFormat + 首批 50 文件骨架清单（原文 155551-155658 已给出）
-3. **并行商务线**：商标与 App Store 名称检查（M0，备选名准备）；LLM 供应商评估（中国可用模型 + 海外 Claude/GPT 双轨）；启动 UI 设计稿
+### U3 App：通知闭环（秘书开口说话）
+- ControlTower 的 urgentAlert / primary 结论过 `NotificationGate.canPush` 四问（ChiefOfStaff.swift:215）后发**真系统通知**（UNUserNotificationCenter），取代现在只跟 BriefEngine 挂钩的 maybeNotifyPrimaryInsight（YuzhangApp.swift:2614）；
+- 通知深链分型路由：通知 identifier 携带 kind，NotificationTapBridge（YuzhangApp.swift:6413）按 kind 跳对应位置（预算→账本页、报销→待确认、订阅→画像页），不再一律跳周报；
+- 自主档位接管打扰：.insight/.reminder 档位映射到日预算与安静时段（AutonomySettings.swift:15），Me 页「只有需要你注意的事才单独提醒」从硬编码变成档位驱动；
+- QA 钩子：`yuzhang.debugForceNudge` 强制生成一条可通知的候选（模拟器/真机确定性验收通知链路——当前通知链路无任何测试钩子）。
 
-### Phase 1 — Ledger Truth 内核（第 2-4 周）
-Money/Account/Transaction/EconomicEvent/SQLite/迁移/Repository/幂等；FinancialState 引擎（Balance/Cashflow/Spending/Savings/多币种/Replay）。
-**验收线①**：Ledger invariant 100%；`FinancialState(replay(Ledger)) == IncrementalState`；Transfer Neutrality；Ledger 500 Golden Cases 全绿。
+### U4 App：秘书简报 UI（首页第二层升级）
+- 「需要你注意」升级为「秘书简报」三段：**今天**（queue 前 2 条）/ **本周关注**（nudges+brief）/ **长期观察**（已验证节省、订阅将扣费）；
+- workQueue 条目从「知道了/不用了」升级为**一键动作**：预算将超→「改成建议额度」（走 BudgetSuggestionEngine.plan，YuzhangApp.swift:1948，仍需确认式应用，INV-08 建议≠执行）；报销→「去报销」；订阅→「看订阅看板」；
+- 空态保留品牌化文案（现有「本月节奏在预期内」）。
 
-### Phase 2 — 自然语言记账闭环（第 4-7 周）
-语音（Speech Framework 设备端转写）+ 文本输入；Intent Router；Resolution Pipeline（LLM 只做语义解析，Date/Money/Merchant/Category Resolver 全确定性，币种优先级链、分类优先级链按冻结规则）；LLM Gateway + Provider 双轨；Structured Output + 置信度；Draft→确认卡片（右滑确认/左滑删除）→Ledger；商户-分类学习；Adaptive Autonomy L0-L1（全部需确认，高置信度自动填充）。
-**补位决策**：Siri 快捷指令 + 锁屏小组件在此阶段回归（原 PRD MVP 项，冻结版 4 Tab 未明确归位）。
-**验收线②**：NL→Draft→Ledger→State 全通；300-500 条中文 Golden Cases；金额/币种解析 ≥99.5%、未授权 Ledger 变更 = 0。
+### U5 AI：秘书语气（LLM 只做措辞，不碰数字）
+- brief headline / nudge 文案经 `ExplanationAgent.explain`（Sources/YuzhangAI/ExplanationAgent.swift:39）升级为贴心第二人称语气：走 buildAgentGateway 三级回落（PCC→自配 Key→确定性，YuzhangApp.swift:1556），不可用即原文（INV-18 离线降级）；
+- 周报 WeeklyReviewSheet 顶部加一段 LLM 归纳（数字全部由引擎喂给提示词；Numeric Verification ExplanationAgent.swift:63 保证出现引擎外数字即退回模板）；
+- 出网自动过 CloudScrubber（OpenAICompatibleProvider.swift:79 已是唯一出网点，零新增接线）。
 
-### Phase 3 — 财务智能（第 7-10 周）
-Personal Model v0（Financial Memory：固定收支/周期/习惯/显式纠正，六层模型的 L0-L2，一次性行为不得固化为偏好）；Analysis Agent 与 Ask 语账 v1（结构化 Answer Blocks、证据可展开、"一切正常"是合法答案）；Forecast 30/90 天 P10/P50/P90；Goals v0（自然语言建目标、进度、偏离预警）；洞察卡片 + 每周 Brief（Intelligence 六道 Gate）；异常检测（冷启动 <14 天不出强异常）；首页 Safe-to-Spend 卡（唯一公式，禁止假精确）。
+### U6 引擎复活：目标偏离重规划（差异化闭环收尾）
+- `ReplanningEngine.replan`（Replanning.swift:185）接进 workQueue：目标 offTrack 时生成「三个追赶方案 + 推荐影响最小」候选（复用 V4 RecommendationEngine 范式与 QuickConfirm 交互）；
+- 失败归因 `FailureAttributionEngine.attribute`（:99）随同接线：用户拒绝方案（userRejected）不再触发重规划。
 
-### Phase 4 — 信任与产品化，TestFlight（第 10-12 周）
-证据追溯（任何 AI 数字 ≤3 次点击回到原始交易）；Truth 七级标注；4 Tab UI 打磨；Cold Start <60s、记账全流程 <10s；离线降级模式（AI 不可用记账照常）；Prompt Injection 红队（外部文本一律 Data 非 Instruction）；CSV/JSON 导出；隐私标签与 Privacy Manifest。
-**里程碑：TestFlight 内测发布。**
-
-### Phase 5 — 决策/主动性 v0 + 双区提审（第 12-16 周）
-Decision v0（"能不能买"类，强制 No-Action 选项，Scenario 隔离永不写 Ledger）；Action v0（仅本地可验证动作：提醒/标记/目标调整，Recommendation≠Authorization≠Execution）；Chief-of-Staff v0（Financial Episode 合并、注意力预算、每周 Review）；中国区合规落地 + IAP 订阅；**App Store 中国区 + 全球提审**。
-
-### Phase 6 — 上架后（v1.1+）
-What-if 模拟、订阅发现、iCloud 同步、Learning Runtime、定价实验（¥68 vs 更高，补做承诺过的定价分析）、家庭版（P2）。
-
-## 四、批准后立即执行的第一步
-
-按你选定的"先蒸馏规格再搭骨架"：
-1. 逐段提取 2.7MB 原文，产出上述 8 份 `docs/` 规格文档（含评估报告全文）
-2. 初始化 git 仓库，搭建 Xcode 工程 + 7 Swift Package 骨架 + CI
-3. 实现 Ledger 内核第一版（Money/Transaction/迁移/Repository）+ 第一批不变量测试，进入 Phase 1
+## 验证
+- 每单元 `swift test` 全量绿（现 1800 条为基数新增）+ `gate.sh` 产物断言过；
+- U3 后：模拟器 debugForceNudge 验收系统通知横幅 + 分型深链跳转截图；
+- U4 后：模拟器截图秘书简报三段 + 一键动作流（含确认式预算调整）；
+- 每个可见单元完成后真机安装（YZ_SKIP_WIDGET=1，装后还原 project.yml 并 xcodegen generate），让你在手机上实际收到第一条主动提醒；
+- 铁律自检：所有呈现数字可 ≤3 次点击回原始交易（INV-16）；无 Key 用户获得完整确定性秘书（措辞朴素但数字一样准）。

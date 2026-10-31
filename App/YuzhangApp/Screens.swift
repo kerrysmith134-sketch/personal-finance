@@ -459,6 +459,9 @@ struct LedgerScreen: View {
         case .budgetRunningOut: return "gauge.with.needle"
         case .staleReimbursement: return "doc.text.magnifyingglass"
         case .verifiedSaving: return "checkmark.seal.fill"
+        case .paydayPattern: return "banknote"
+        case .weekendPattern: return "calendar"
+        case .anomalousDay: return "exclamationmark.circle"
         }
     }
 
@@ -1018,6 +1021,27 @@ struct UserNotificationReminderPort: ReminderSchedulingPort {
         let settings = await UNUserNotificationCenter.current().notificationSettings()
         return settings.authorizationStatus == .denied
     }
+
+    /// 秘书开口（U3）：控制塔判为 urgentAlert 的干预**立即**推送。
+    /// 与定时简报的区别：这是"现在就该知道的事"（现金击穿风险级），
+    /// 不等 9:00。identifier 固定含 episodeKey（同一条不叠加），userInfo 带
+    /// 分型路由——点击直达对应页面，不再一律跳周报。
+    func pushUrgentNow(title: String, body: String, episodeKey: String, route: String) async throws {
+        let center = UNUserNotificationCenter.current()
+        let granted = try await center.requestAuthorization(options: [.alert, .sound])
+        guard granted else { throw NotificationPermissionError.denied }
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.sound = .default
+        content.userInfo = [NotificationRoute.userInfoKey: route]
+        // 2 秒后弹出：立即（0s）偶发被系统吞，2s 是实测可靠下限
+        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: 2, repeats: false)
+        let identifier = "yuzhang.urgent.\(episodeKey)"
+        try await center.add(UNNotificationRequest(
+            identifier: identifier, content: content, trigger: trigger
+        ))
+    }
 }
 
 
@@ -1438,6 +1462,7 @@ struct TransactionDetailSheet: View {
 
 struct WeeklyReviewSheet: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(AppModel.self) private var model
     /// nil = **账本不完整**：周报里有真金额，残缺数据算出的环比/结余会是错的
     /// （与首页「可放心花」同一原则——宁可不给，也不给错的）。
     let review: WeeklyReview?
@@ -1447,6 +1472,13 @@ struct WeeklyReviewSheet: View {
             Group {
                 if let review {
                     List {
+                        // U5 秘书归纳：云端可用时的一段贴心总结（数字全部来自周报本身，
+                        // 防火墙验证；无云端 = 不显示，周报本来就有数字）。
+                        if let intro = model.weeklyVoiceIntro {
+                            Section {
+                                Text(intro).font(.subheadline)
+                            }
+                        }
                         ForEach(review.sections, id: \.title) { section in
                             Section(section.title) {
                                 ForEach(section.lines, id: \.self) { line in
@@ -1465,6 +1497,7 @@ struct WeeklyReviewSheet: View {
             }
             .navigationTitle("本周回顾")
             .navigationBarTitleDisplayMode(.inline)
+            .task { await model.loadWeeklyVoiceIntro(review) }
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
         }
     }

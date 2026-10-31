@@ -1,0 +1,43 @@
+import Foundation
+
+// 通知分型深链（U3，主动式财务秘书的"嘴"）。
+// 此前所有通知点击都走同一目的地（周报）——用户实测"点进来什么也不是"。
+// 通知 identifier/userInfo 携带 route，点击后跳到与内容对应的页面：
+// 说预算的跳预算、说报销的跳报销、说订阅的跳画像。
+
+public enum NotificationRoute: String, Sendable, CaseIterable {
+    /// 本周回顾（周报通知）。
+    case review
+    /// 账本页（现金流/异常日/习惯节奏——明细都在那里）。
+    case ledger
+    /// 账本页的预算区（预算将超/分类环比）。
+    case budget
+    /// 首页（待报销卡是一等条目）。
+    case home
+    /// 画像页（订阅看板/已验证节省）。
+    case profile
+
+    /// userInfo 键。桥（NotificationTapBridge）从通知内容取出后随事件分发。
+    public static let userInfoKey = "yuzhang.route"
+
+    /// 从干预 episodeKey 推导落地页。episodeKey 是各引擎的稳定 id
+    /// （前缀即来源），未知前缀一律回周报——宁可多给上下文，不给错地方。
+    public static func forEpisodeKey(_ episodeKey: String) -> NotificationRoute {
+        if episodeKey.hasPrefix("budgetRunningOut") || episodeKey.hasPrefix("categorySpike") {
+            return .budget
+        }
+        if episodeKey.hasPrefix("anomalousDay") || episodeKey.hasPrefix("weekendPattern")
+            || episodeKey.hasPrefix("paydayPattern")
+            || episodeKey.hasPrefix("buffer-breach") || episodeKey.hasPrefix("income-gap")
+            || episodeKey.hasPrefix("plan-drift") {
+            return .ledger
+        }
+        if episodeKey.hasPrefix("staleReimbursement") {
+            return .home
+        }
+        if episodeKey.hasPrefix("verifiedSaving") || episodeKey.hasPrefix("sub-") {
+            return .profile
+        }
+        return .review
+    }
+}
