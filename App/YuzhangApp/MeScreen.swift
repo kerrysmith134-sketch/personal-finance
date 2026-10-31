@@ -178,7 +178,7 @@ struct MeScreen: View {
             ForEach(model.accounts, id: \.id) { account in
                 HStack(spacing: 12) {
                     Image(systemName: "creditcard.fill")
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(YZTypography.primary)
                         .foregroundStyle(.white)
                         .frame(width: 34, height: 34)
                         .background(Color.indigo.gradient, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -628,7 +628,7 @@ extension MeScreen {
     static func itemRow(_ title: String, icon: String, tint: Color) -> some View {
         HStack(spacing: 12) {
             Image(systemName: icon)
-                .font(.system(size: 14, weight: .semibold))
+                .font(YZTypography.meta)
                 .foregroundStyle(.white)
                 .frame(width: 29, height: 29)
                 .background(tint.gradient, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -889,7 +889,7 @@ struct ProfileScreen: View {
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text(pattern.statement).font(YZTypography.meta)
                                     Text("\(pattern.evidenceCount) 次证据 · 置信 \(Int(pattern.confidence * 100))% · 近 \(pattern.scopeDays) 天")
-                                        .font(.system(size: 11)).foregroundStyle(.tertiary)
+                                        .font(YZTypography.micro).foregroundStyle(.tertiary)
                                 }
                             }
                         }

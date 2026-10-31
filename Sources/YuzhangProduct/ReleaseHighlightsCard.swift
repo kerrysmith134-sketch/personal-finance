@@ -12,6 +12,8 @@ public struct ReleaseHighlightsCard: View {
     let onDismissAll: @MainActor () -> Void
 
     @State private var appeared = false
+    /// U3 可访问性：开启「减弱动态效果」后不位移，只淡入（opacity 是允许的过渡形式）。
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(
         items: [ReleaseHighlight],
@@ -40,6 +42,9 @@ public struct ReleaseHighlightsCard: View {
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
                         .background(.quaternary, in: Capsule())
+                        // 触控目标 ≥44pt（Apple HIG 下限）：视觉可以是胶囊，命中区不能小。
+                        .frame(minHeight: YZSpacing.barControlSide)
+                        .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("知道了，不再展示上新提示")
@@ -51,7 +56,7 @@ public struct ReleaseHighlightsCard: View {
                 } label: {
                     HStack(alignment: .top, spacing: YZSpacing.medium) {
                         Image(systemName: item.icon)
-                            .font(.system(size: 15, weight: .semibold))
+                            .font(YZTypography.icon(15))
                             .foregroundStyle(Color.accentColor)
                             .frame(width: 30, height: 30)
                             .background(Color.accentColor.opacity(0.12), in: Circle())
@@ -68,7 +73,7 @@ public struct ReleaseHighlightsCard: View {
                         Spacer(minLength: 0)
                         if item.tab.map({ itemsHaveTab($0) }) == true {
                             Image(systemName: "chevron.right")
-                                .font(.system(size: 12, weight: .semibold))
+                                .font(YZTypography.icon(12))
                                 .foregroundStyle(.tertiary)
                         }
                     }
@@ -85,7 +90,8 @@ public struct ReleaseHighlightsCard: View {
         .yzBrandCard()
         .padding(.horizontal, YZSpacing.large)
         .opacity(appeared ? 1 : 0)
-        .offset(y: appeared ? 0 : 10)
+        // 位移动画在「减弱动态效果」下关闭；opacity 过渡是 Apple 允许的形式。
+        .offset(y: (appeared || reduceMotion) ? 0 : 10)
         .onAppear {
             withAnimation(.snappy(duration: 0.35)) { appeared = true }
         }

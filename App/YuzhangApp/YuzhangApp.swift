@@ -5119,7 +5119,10 @@ struct RootView: View {
                                     ProgressView().controlSize(.small)
                                 } else {
                                     Image(systemName: "doc.text.viewfinder")
-                                        .font(.system(size: 16, weight: .semibold))
+                                        // 与条内语音图标同一口径（.body.weight(.semibold)）：
+                                        // 随 Dynamic Type 缩放；条容器由 yzBarControl 的 ScaledMetric 控制，
+                                        // 两者一起变大变小，不会出现"框变大图标不变"。
+                                        .font(.body.weight(.semibold))
                                         .foregroundStyle(Color.accentColor)
                                 }
                             }
@@ -5432,7 +5435,7 @@ struct RootView: View {
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: icon)
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(YZTypography.icon(14))
                     .foregroundStyle(Color.accentColor)
                 Text(text).font(.subheadline.weight(.medium))
             }
@@ -5530,7 +5533,7 @@ struct RootView: View {
     private func decisionOptionRow(_ option: DecisionOption) -> some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: Self.optionSymbol(option))
-                .font(.system(size: 14, weight: .semibold))
+                .font(YZTypography.icon(14))
                 .foregroundStyle(Self.optionColor(option))
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
@@ -5780,11 +5783,11 @@ struct RootView: View {
                 Text(node.label).font(YZTypography.meta)
                 // 副标题只写用户看得懂的东西：此前显示的是 UUID 前缀（A1B2C3D4…）。
                 Text(Self.chainNodeDetail(node, original: original))
-                    .font(.system(size: 11)).foregroundStyle(.tertiary)
+                    .font(YZTypography.micro).foregroundStyle(.tertiary)
             }
             Spacer(minLength: 0)
             if original != nil {
-                Image(systemName: "chevron.right").font(.system(size: 11)).foregroundStyle(.tertiary)
+                Image(systemName: "chevron.right").font(YZTypography.micro).foregroundStyle(.tertiary)
             }
         }
         if let original {
@@ -5888,8 +5891,9 @@ struct RootView: View {
                     }
                     .buttonStyle(YZPressable())
                 }
+                // 真实指引不该用 micro(11)+tertiary：既小又淡，弱视用户读不到。
                 Text("点任意一笔可改金额、分类或删除")
-                    .font(YZTypography.micro).foregroundStyle(.tertiary)
+                    .font(YZTypography.meta).foregroundStyle(.secondary)
             }
         }
     }
@@ -6001,6 +6005,9 @@ struct RootView: View {
                         model.updatePendingDraft(entry.id, amountMinor: nil, categoryID: pending, accountID: nil)
                     } label: {
                         Text("采纳").font(YZTypography.meta.weight(.semibold))
+                            // 触控目标 ≥44pt（Apple HIG 下限）：controlSize(.small) 的 intrinsic 高度偏小。
+                            .frame(minHeight: YZSpacing.barControlSide)
+                            .padding(.horizontal, 4)
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
@@ -6338,7 +6345,7 @@ struct RootView: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
                 Image(systemName: insightIcon(nudge.kind))
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(YZTypography.icon(13))
                     .foregroundStyle(.white)
                     .frame(width: 26, height: 26)
                     .background(Color.teal.gradient, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -6375,7 +6382,7 @@ struct RootView: View {
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Image(systemName: symbol)
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(YZTypography.meta.weight(.semibold))
                     .foregroundStyle(.white)
                     .frame(width: 26, height: 26)
                     .background(tint.gradient, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -6400,7 +6407,7 @@ struct RootView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: item.icon)
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(YZTypography.meta.weight(.semibold))
                     .foregroundStyle(.white)
                     .frame(width: 26, height: 26)
                     .background(workTint(item.tint).gradient, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -6678,7 +6685,7 @@ struct RootView: View {
                     AxisMarks(values: .stride(by: .day, count: 10)) { value in
                         AxisGridLine().foregroundStyle(.secondary.opacity(0.10))
                         AxisValueLabel(format: .dateTime.month(.defaultDigits).day())
-                            .font(.system(size: 11))
+                            .font(YZTypography.micro)
                     }
                 }
                 .frame(height: 132)
@@ -6784,7 +6791,7 @@ struct RootView: View {
                                 AxisValueLabel {
                                     if let date = value.as(Date.self) {
                                         Text("\(Calendar.current.component(.month, from: date))月")
-                                            .font(.system(size: 11))
+                                            .font(YZTypography.micro)
                                     }
                                 }
                             }
@@ -6969,6 +6976,9 @@ struct AskInputBar: View {
     @Environment(AppModel.self) private var model
     @State private var speech = SpeechInputService()
     @FocusState private var focused: Bool
+    /// 触控目标随 Dynamic Type 缩放（基准 44pt = Apple HIG 下限，无障碍硬指标）。
+    /// 固定 34pt 是"看着小巧"换来的问题：大字号用户点不中。
+    @ScaledMetric(relativeTo: .body) private var micSide: CGFloat = YZSpacing.barControlSide
 
     private var isListening: Bool {
         if case .listening = speech.state { return true }
@@ -6997,11 +7007,11 @@ struct AskInputBar: View {
                         ProgressView().controlSize(.small)
                     } else {
                         Image(systemName: "mic.fill")
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(.body.weight(.semibold))
                             .foregroundStyle(Color.accentColor)
                     }
                 }
-                .frame(width: 34, height: 34)
+                .frame(width: micSide, height: micSide)
                 .background(Color.accentColor.opacity(0.14), in: Circle())
             }
             .buttonStyle(.plain)

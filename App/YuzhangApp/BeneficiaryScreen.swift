@@ -89,7 +89,7 @@ struct BeneficiaryScreen: View {
                     } label: {
                         HStack(spacing: 12) {
                             Image(systemName: row.isUnattributed ? "questionmark.circle" : "person.crop.circle")
-                                .font(.system(size: 15, weight: .semibold))
+                                .font(YZTypography.primary)
                                 .foregroundStyle(row.isUnattributed ? Color.secondary : Color.accentColor)
                                 .frame(width: 26)
                             VStack(alignment: .leading, spacing: 2) {

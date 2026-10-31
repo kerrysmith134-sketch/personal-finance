@@ -367,12 +367,20 @@ public struct SafeToSpendCard: View {
     public init(state: HomeState) { self.state = state }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: YZSpacing.small) {
+        // U3 可访问性：「约」前缀与脚注对 VoiceOver 是分立文本，逐条读会断句
+        //（"约" / "十二万" / "本月已支出…"）。合成一句话读，数字仍是同一个事实。
+        let spokenValue: String
+        switch state.safeToSpend {
+        case .exact(let v): spokenValue = YZMoney.format(minor: v)
+        case .approximate(let v): spokenValue = "约 " + YZMoney.format(minor: v, approximate: true)
+        case .unavailable: spokenValue = "暂无法可靠估算"
+        }
+        return VStack(alignment: .leading, spacing: YZSpacing.small) {
             HStack {
                 Text("可放心使用").font(YZTypography.meta).foregroundStyle(.secondary)
                 Spacer()
                 Image(systemName: "waveform")
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(YZTypography.icon(14))
                     .foregroundStyle(Color.accentColor.opacity(0.55))
             }
             switch state.safeToSpend {
@@ -403,6 +411,8 @@ public struct SafeToSpendCard: View {
                     .foregroundStyle(.secondary)
             }
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("可放心使用 \(spokenValue)，本月已支出 \(YZMoney.format(minor: state.monthSpentMinor))，收入 \(YZMoney.format(minor: state.monthIncomeMinor))")
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(YZSpacing.large)
         .yzBrandCard(.strong)
@@ -543,14 +553,36 @@ public enum YZTypography {
     public static let caption: Font = .caption
     /// 金融数字专用：语义字号（随 Dynamic Type 缩放）+ 圆体（金融感）+ 等宽数字由调用处修饰
     public static let amount: Font = .system(.largeTitle, design: .rounded).weight(.semibold)
+
+    // MARK: 装饰图标（U3 可访问性）
+    //
+    // 此前图标用 `.system(size: 12~15)`——固定点数不随 Dynamic Type 缩放，
+    // 用户放大文字后图标一动不动，视觉比例失衡（文字变大、图标没变）。
+    //
+    // 为什么是**倍率**而不是 Font：`Font` 无法从另一个 Font 推出数值，
+    // 而 `@ScaledMetric` 装饰的属性又不能在 struct 间传递。倍率是纯数值，
+    // 调用处写 `.font(.system(size: YZTypography.iconFactor * 14, ...))`，
+    // 基准点数留在调用处（那是"它该多大"的设计决策），缩放口径只有这一处。
+    ///
+    /// 基准 body = 17pt：用户开到 AX5（约 ×2.3）时 14pt 图标变成 ~32pt。
+    public static let iconFactor: CGFloat = 17 / 14
+
+    /// 条内/卡片内装饰图标的推荐字号（随 Dynamic Type）。基准 14pt。
+    public static func icon(_ size: CGFloat = 14, weight: Font.Weight = .semibold) -> Font {
+        .system(size: size * iconFactor, weight: weight)
+    }
 }
 
 /// 按下时轻微缩放（iOS 原生"可按"的手感）。用于输入条内按钮与示例胶囊。
 public struct YZPressable: ButtonStyle {
+    /// U3 可访问性：「减弱动态效果」下不缩放（缩放是位移类动画），只留轻微降透明度。
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     public init() {}
+
     public func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed ? 0.94 : 1)
+            .scaleEffect(reduceMotion ? 1 : (configuration.isPressed ? 0.94 : 1))
             .opacity(configuration.isPressed ? 0.85 : 1)
             .animation(.snappy(duration: 0.14), value: configuration.isPressed)
     }

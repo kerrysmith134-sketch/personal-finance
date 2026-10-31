@@ -275,7 +275,7 @@ struct LedgerScreen: View {
                     ForEach(model.accountBalances()) { account in
                         HStack(spacing: 12) {
                             Image(systemName: "creditcard.fill")
-                                .font(.system(size: 15, weight: .semibold))
+                                .font(YZTypography.primary)
                                 .foregroundStyle(.white)
                                 .frame(width: 34, height: 34)
                                 .background(Color.indigo.gradient, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -419,7 +419,7 @@ struct LedgerScreen: View {
                         AxisValueLabel {
                             if let date = value.as(Date.self) {
                                 Text("\(Calendar.current.component(.month, from: date))月")
-                                    .font(.system(size: 11))
+                                    .font(YZTypography.micro)
                             }
                         }
                     }
@@ -591,7 +591,7 @@ struct LedgerScreen: View {
                 ForEach(subscriptions, id: \.name) { subscription in
                     HStack(spacing: 12) {
                         Image(systemName: "repeat.circle.fill")
-                            .font(.system(size: 15, weight: .semibold))
+                            .font(YZTypography.primary)
                             .foregroundStyle(.white)
                             .frame(width: 30, height: 30)
                             .background(Color.indigo.gradient, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
@@ -801,7 +801,7 @@ struct LedgerScreen: View {
                 ForEach(anomalies, id: \.day) { anomaly in
                     HStack(spacing: 12) {
                         Image(systemName: "exclamationmark.triangle.fill")
-                            .font(.system(size: 13, weight: .semibold))
+                            .font(YZTypography.meta)
                             .foregroundStyle(.white)
                             .frame(width: 28, height: 28)
                             .background(Color.orange.gradient, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -886,7 +886,7 @@ struct LedgerScreen: View {
                         AxisValueLabel {
                             if let date = value.as(Date.self) {
                                 Text("\(Calendar.current.component(.month, from: date))/\(Calendar.current.component(.day, from: date))")
-                                    .font(.system(size: 11))
+                                    .font(YZTypography.micro)
                             }
                         }
                     }
@@ -973,7 +973,7 @@ struct LedgerScreen: View {
         let isCorrected = tx.financialStatus != .active
         HStack(spacing: 12) {
             Image(systemName: typeSymbol(tx.type))
-                .font(.system(size: 15, weight: .semibold))
+                .font(YZTypography.primary)
                 .foregroundStyle(.white)
                 .frame(width: 34, height: 34)
                 .background(typeTint(tx.type).gradient, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
