@@ -82,17 +82,7 @@ public struct ReleaseHighlightsCard: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(YZSpacing.large)
-        .background(
-            LinearGradient(
-                colors: [Color.accentColor.opacity(0.14), Color.accentColor.opacity(0.05)],
-                startPoint: .topLeading, endPoint: .bottomTrailing
-            ),
-            in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous)
-                .strokeBorder(Color.accentColor.opacity(0.15), lineWidth: 1)
-        )
+        .yzBrandCard()
         .padding(.horizontal, YZSpacing.large)
         .opacity(appeared ? 1 : 0)
         .offset(y: appeared ? 0 : 10)

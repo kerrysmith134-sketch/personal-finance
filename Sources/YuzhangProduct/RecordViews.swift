@@ -405,17 +405,7 @@ public struct SafeToSpendCard: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(YZSpacing.large)
-        .background(
-            LinearGradient(
-                colors: [Color.accentColor.opacity(0.20), Color.accentColor.opacity(0.06)],
-                startPoint: .topLeading, endPoint: .bottomTrailing
-            ),
-            in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous)
-                .strokeBorder(Color.accentColor.opacity(0.15), lineWidth: 1)
-        )
+        .yzBrandCard(.strong)
         .padding(.horizontal, YZSpacing.large)
         .animation(.snappy, value: state.ledgerVersion)
     }
@@ -436,6 +426,100 @@ public enum YZSpacing {
 
 public enum YZRadius {
     public static let card: CGFloat = 16
+    /// 图标底板（小方块）圆角——全 App 统一 10（此前 8/9/10/12 四种并存）。
+    public static let tile: CGFloat = 10
+    /// 指标格 / 内嵌小卡圆角。
+    public static let cell: CGFloat = 12
+}
+
+// MARK: - U1 设计系统封装
+//
+// 此前卡片容器（RoundedRectangle + background.secondary）在代码里手抄 17+ 处、
+// 图标底板圆角 4 种、渐变 stops 四处微差——任何一次半径/内距调整要改十几处，
+// 且新写的卡片几乎必然与旧的差一点（"不协调"的真正来源）。
+// 下面三个封装 + 一套渐变，把"卡片长什么样"收敛到一个地方。
+
+/// 品牌渐变的两档浓度（首页主卡用 strong，分析/上新用 subtle）。
+/// 用 enum 而非 tuple 作参数类型：tuple 会让 `.strong` 被解析成 tuple 成员而报错。
+public enum YZBrandLevel {
+    /// 强：首页主卡（可放心使用）。此前 0.20/0.06 + 描边 0.15。
+    case strong
+    /// 弱：分析概览 / 上新 / 确认卡。此前四处各自为 0.14/0.05、0.14/0.04、纯色 0.08 + 描边 0.35。
+    case subtle
+
+    var stops: [Double] {
+        switch self {
+        case .strong: return [0.20, 0.06]
+        case .subtle: return [0.14, 0.05]
+        }
+    }
+    var stroke: Double {
+        switch self {
+        case .strong, .subtle: return 0.15
+        }
+    }
+}
+
+/// 品牌渐变卡底：统一四处卡片的渐变 stops 与描边粗细。
+/// 描边从确认卡的 0.35 收到 0.15——0.35 比其它卡重一倍，是"那张卡更凶"的来源。
+public struct YZBrandCardBackground: ViewModifier {
+    let level: YZBrandLevel
+    public init(level: YZBrandLevel = .subtle) { self.level = level }
+    public func body(content: Content) -> some View {
+        content
+            .background(
+                LinearGradient(
+                    colors: [Color.accentColor.opacity(level.stops[0]),
+                             Color.accentColor.opacity(level.stops[1])],
+                    startPoint: .topLeading, endPoint: .bottomTrailing
+                ),
+                in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous)
+                    .strokeBorder(Color.accentColor.opacity(level.stroke), lineWidth: 1)
+            )
+    }
+}
+
+/// 中性卡片容器（次级信息卡）：把手抄 17 处的那句话收敛成一个修饰符。
+public struct YZCard: ViewModifier {
+    var fill: AnyShapeStyle = AnyShapeStyle(.background.secondary)
+    public init(fill: AnyShapeStyle = AnyShapeStyle(.background.secondary)) { self.fill = fill }
+    public func body(content: Content) -> some View {
+        content
+            .padding(YZSpacing.large)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(fill, in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
+    }
+}
+
+/// 图标底板：统一尺寸（列表行 34 / 设置行 26）与圆角。
+public struct YZIconTile: View {
+    let systemName: String
+    var size: CGFloat = 34
+    var tint: Color = .accentColor
+    public init(systemName: String, size: CGFloat = 34, tint: Color = .accentColor) {
+        self.systemName = systemName
+        self.size = size
+        self.tint = tint
+    }
+    public var body: some View {
+        Image(systemName: systemName)
+            .font(.system(size: size * 0.42, weight: .semibold))
+            .foregroundStyle(.white)
+            .frame(width: size, height: size)
+            .background(tint.gradient, in: RoundedRectangle(cornerRadius: YZRadius.tile, style: .continuous))
+    }
+}
+
+extension View {
+    /// 中性卡片容器。
+    public func yzCard() -> some View { modifier(YZCard()) }
+    /// 品牌渐变卡底。
+    public func yzBrandCard(_ level: YZBrandLevel = .subtle) -> some View {
+        modifier(YZBrandCardBackground(level: level))
+    }
 }
 
 /// 排版尺度（全部使用**语义字号**——随系统「文字大小」缩放，这是"看着舒服"的前提）。

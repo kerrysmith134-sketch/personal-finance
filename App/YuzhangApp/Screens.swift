@@ -626,7 +626,9 @@ struct LedgerScreen: View {
                             x: .value("月", point.monthStart, unit: .month),
                             y: .value("结余", Double(point.netMinor) / 100)
                         )
-                        .foregroundStyle(Color.accentColor)
+                        // 结余 = 净值类指标，与「财务状态 / 净值走势」同一支青色
+                        // （此前用 accentColor，同一页里两支青并排会显"脏"）。
+                        .foregroundStyle(.teal)
                         .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round))
                         .symbol(.circle)
                     }
@@ -678,7 +680,7 @@ struct LedgerScreen: View {
                         Text("\(m) 月").font(YZTypography.meta.weight(.semibold)).foregroundStyle(.primary)
                         legendDot(.green, "收 \(YZMoney.format(minor: month.incomeMinor))")
                         legendDot(.orange, "支 \(YZMoney.format(minor: month.expenseMinor))")
-                        legendDot(Color.accentColor, "结 \(YZMoney.format(minor: month.netMinor))")
+                        legendDot(.teal, "结 \(YZMoney.format(minor: month.netMinor))")
                         Spacer()
                     }
                     .font(YZTypography.meta).foregroundStyle(.secondary)
@@ -2071,10 +2073,15 @@ struct PaywallScreen: View {
                 VStack(alignment: .leading, spacing: YZSpacing.large) {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("语账 Pro").font(.title.bold())
-                        Text(model.effectiveEntitlement.isPro
-                             ? "你已开通 Pro，谢谢支持。"
-                             : "记账永远免费。Pro 买的是**深度与算力**。")
-                            .font(YZTypography.primary).foregroundStyle(.secondary)
+                        // 拆成两个 Text：三元表达式会把字面量推断成 String，
+                        // 而 Text(String) 走的是纯文本初始化器，`**` 会原样显示成星号。
+                        if model.effectiveEntitlement.isPro {
+                            Text("你已开通 Pro，谢谢支持。")
+                                .font(YZTypography.primary).foregroundStyle(.secondary)
+                        } else {
+                            Text("记账永远免费。Pro 买的是**深度与算力**。")
+                                .font(YZTypography.primary).foregroundStyle(.secondary)
+                        }
                     }
 
                     VStack(alignment: .leading, spacing: 8) {

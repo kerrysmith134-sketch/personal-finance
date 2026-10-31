@@ -5842,10 +5842,9 @@ struct RootView: View {
                     }
                 }
                 .padding(YZSpacing.large)
-                .background(Color.accentColor.opacity(0.08),
-                            in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous)
-                    .strokeBorder(Color.accentColor.opacity(0.35), lineWidth: 1))
+                // 确认卡此前是纯色 0.08 + 描边 0.35（比其它三张品牌卡重一倍）——
+                // 统一到 yzBrandCard(.subtle)，四张卡同一种语言。
+                .yzBrandCard(.subtle)
             }
         }
 

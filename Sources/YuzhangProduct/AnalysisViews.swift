@@ -32,10 +32,17 @@ public enum AnalysisMatrix {
     public static func metrics(from snapshot: AnalysisSnapshot, periodName: String) -> [AnalysisMetric] {
         var out: [AnalysisMetric] = []
         if let rate = snapshot.savingsRatePercent {
+            // 诚实口径：观察不足一个月时点明窗口，否则 12 天的样本会被当成月储蓄率读。
+            let caption: String
+            if let days = snapshot.savingsObservedDays, days < 28 {
+                caption = "近 \(days) 天·样本不足一月"
+            } else {
+                caption = periodName + "·结余/收入"
+            }
             out.append(AnalysisMetric(
                 id: "savings", label: "储蓄率",
                 value: String(format: "%.0f%%", rate),
-                caption: periodName + "·结余/收入",
+                caption: caption,
                 tint: rate >= 20 ? "green" : (rate >= 0 ? "accent" : "red")
             ))
         }
@@ -69,10 +76,12 @@ public enum AnalysisMatrix {
         }
         if let p50 = snapshot.forecastP50Minor,
            let p10 = snapshot.forecastP10Minor, let p90 = snapshot.forecastP90Minor {
+            // 窗口随引擎（默认 30 天，但不硬编码——口径由引擎给）。
+            let window = snapshot.forecastDays.map { "未来 \($0) 天" } ?? "预测"
             out.append(AnalysisMetric(
                 id: "forecast", label: "预计支出",
                 value: "\(YZMoney.format(minor: p10, approximate: true))–\(YZMoney.format(minor: p90, approximate: true))",
-                caption: "P10–P90·最可能 \(YZMoney.format(minor: p50, approximate: true))",
+                caption: "\(window)·最可能 \(YZMoney.format(minor: p50, approximate: true))",
                 tint: "teal"
             ))
         }
@@ -151,20 +160,50 @@ public struct AnalysisOverviewCard: View {
                             AnalysisMetricCell(metric: metric)
                         }
                     }
+
+                    // 超支归因：引擎已按正贡献归一化降序，取前 3——回答"为什么多了"。
+                    // 全线下跌或空账本时 contribution 为空，整块不渲染（不摆 0 冒充归因）。
+                    if !snapshot.contribution.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("超支归因")
+                                .font(YZTypography.meta.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            ForEach(snapshot.contribution.prefix(3), id: \.categoryName) { slice in
+                                HStack(spacing: YZSpacing.small) {
+                                    Text(slice.categoryName)
+                                        .font(YZTypography.meta)
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                    Spacer(minLength: YZSpacing.small)
+                                    // 占比条（一眼看出是"谁"在推高）
+                                    GeometryReader { geo in
+                                        ZStack(alignment: .trailing) {
+                                            Capsule().fill(.quaternary)
+                                            Capsule()
+                                                .fill(Color.orange.opacity(0.6))
+                                                .frame(width: max(3, geo.size.width * min(1, slice.sharePercent / 100)))
+                                        }
+                                    }
+                                    .frame(height: 5)
+                                    .frame(maxWidth: 90)
+                                    Text("+\(YZMoney.format(minor: slice.deltaMinor))")
+                                        .font(YZTypography.meta)
+                                        .monospacedDigit()
+                                        .foregroundStyle(.orange)
+                                    Text(String(format: "%.0f%%", slice.sharePercent))
+                                        .font(YZTypography.micro)
+                                        .monospacedDigit()
+                                        .foregroundStyle(.tertiary)
+                                        .frame(width: 34, alignment: .trailing)
+                                }
+                            }
+                        }
+                        .padding(.top, YZSpacing.small)
+                    }
                 }
                 .padding(YZSpacing.large)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    LinearGradient(
-                        colors: [Color.accentColor.opacity(0.14), Color.accentColor.opacity(0.04)],
-                        startPoint: .topLeading, endPoint: .bottomTrailing
-                    ),
-                    in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous)
-                        .strokeBorder(Color.accentColor.opacity(0.15), lineWidth: 1)
-                )
+                .yzBrandCard()
                 .padding(.horizontal, YZSpacing.large)
                 .listRowSeparator(.hidden)
             }
