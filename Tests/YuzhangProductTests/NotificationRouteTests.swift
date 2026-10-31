@@ -15,6 +15,9 @@ final class NotificationRouteTests: XCTestCase {
         XCTAssertEqual(NotificationRoute.forEpisodeKey("income-gap"), .ledger)
         XCTAssertEqual(NotificationRoute.forEpisodeKey("plan-drift-<goal-uuid>"), .ledger)
         XCTAssertEqual(NotificationRoute.forEpisodeKey("staleReimbursement:30"), .home)
+        // 首页「待报销」卡写的是裸 episodeKey "reimbursement"（非引擎的
+        // staleReimbursement:<uuid>）——漏了它会误跳周报。
+        XCTAssertEqual(NotificationRoute.forEpisodeKey("reimbursement"), .home)
         XCTAssertEqual(NotificationRoute.forEpisodeKey("verifiedSaving:<uuid>:2026-10"), .profile)
         XCTAssertEqual(NotificationRoute.forEpisodeKey("sub-<merchant-uuid>"), .profile)
     }

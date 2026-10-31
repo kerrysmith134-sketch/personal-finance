@@ -2252,9 +2252,13 @@ final class AppModel: RecordOrchestrationHost {
             bufferTargetMinor: bufferMinor, sheet: sheet, profile: profile,
             memories: memories,
             interventionOutcomes: pastInterventions.map { (outcome: $0.outcome ?? "", at: $0.createdAt) },
-            forecastBacktest: nil, reference: Date(), timeZone: timeZone
+            forecastBacktest: ForecastEngine.backtest(
+                transactions: transactions, reference: Date(), currency: .cny,
+                windows: 7, windowDays: 30, lookbackDays: 30
+            ),
+            reference: Date(), timeZone: timeZone
         )
-        _ = PersonalModelModulesBuilder.build(learningInput)   // 模块口径（供 get_profile 工具与画像页）
+        personalModelModules = PersonalModelModulesBuilder.build(learningInput)   // 行为画像（画像页「行为画像」小节消费）
         let learningEvaluations = LearningRuntime.evaluate(
             candidates: LearningRuntime.mineCandidates(profile: profile, incomeModel: incomeModel, reference: Date()),
             existingActiveKeys: Set(memories.filter(\.isActive).map(\.key)),
@@ -3082,6 +3086,10 @@ final class AppModel: RecordOrchestrationHost {
     private(set) var profile: PersonalProfile?
     /// 个人财务模型（六层：事实/行为模式/偏好/决策模型/预测模型）
     private(set) var personalModel: PersonalModel?
+    /// 行为画像标签（PersonalModelModulesBuilder：消费弹性 / 风险姿态 / 财务身份 /
+    /// 注意力偏好 / 储蓄行为 / 预测校准度）。此前算完即弃（`_ =`）——用户永远看不到
+    /// 这 11 个模块。数据不足的模块本身不产出 label（nil 语义），不编造。
+    private(set) var personalModelModules: [String: String] = [:]
     /// 商户名查表（账本页「消费去向」排行用）
     private(set) var merchantNames: [MerchantID: String] = [:]
     /// 分类预算（记录 + 执行状态）

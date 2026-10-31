@@ -369,11 +369,10 @@ public final class RecordPipeline: Sendable {
         // 同模式（与该商户历史记法一致）→ 直接填，不打扰；新建议（与历史不符/无历史）→ 留空待确认。
         // 这样"天天记的同类"不必每笔重问，只有 AI 给的新分类建议才要人点头。
         var candidate: (categoryID: CategoryID, why: String)?
-        // 来源（U3）：**只有"该商户历史确认过的分类"才是同模式**（直接填，不打扰）；
-        // 内容关键词/AI 语义给的候选默认算"新建议"（要人点头）。
-        // —— 但内容关键词是**确定性回落**（规则词表 + 已学到的关键词），与旧版行为一致，
-        // 它没有"与历史矛盾"这一说，故仍按同模式自动填；真正的"新建议"来自
-        // App 层云端第二意见（SmartCategorizer），它会覆写成 .novel。
+        // 来源（U3）：默认 `.historicalMatch`（= 本机词表/学习映射的确定性回落，
+        // 与旧版行为一致，自动填不打扰）。**只有「该商户历史确认过的分类」这条路径**
+        // 会经 `suggestionJudgement` 判一次：本次建议与历史名不符（或无历史）→ `.novel`，
+        // 那才是"AI/新建议要人点头"。单测测的判据 = 线上跑的判据（此前按分支硬编码，会漂移）。
         var origin: AutonomyGate.SuggestionOrigin = .historicalMatch
         // 商户与分类解析：学习映射 > 内容关键词（extraction.category）> 其他
         if let merchantText = extraction.merchant {
@@ -387,13 +386,25 @@ public final class RecordPipeline: Sendable {
                 // 学到的分类先记成"候选"，**填不填由自主授权闸门决定**（见下方统一判定）。
                 if let learnedCategory = learned.defaultCategoryID, !isPlatform {
                     candidate = (learnedCategory, "你上次把它归到这一类")
+                    // 判据的"本次建议名"= **学到的那个分类自己**（不是 extraction.category——
+                    // 那是词表给的另一条线索，本分支压根没采用它）。历史名 = 同一分类的名字。
+                    // 所以学习映射命中时永远是 .historicalMatch（自动填、不打扰）；
+                    // 这条判据的意义在于：若历史分类名取不到（查表失败），宁可判 novel 先过目，
+                    // 也不在"不确定这就是上次那个分类"时默默替用户填错。
+                    let learnedName = await categoryName(of: learnedCategory)
+                    origin = Self.origin(for: Self.suggestionJudgement(
+                        proposedCategoryName: learnedName,
+                        historicalCategoryName: learnedName
+                    ))
                 }
             }
         }
         if candidate == nil, let hint = extraction.category {
             if let category = try await categories.findCategory(named: hint) {
-                // 内容关键词 = 确定性回落（规则词表 + 已学到的关键词），与旧版行为一致，
-                // 没有"与历史矛盾"这一说 → 仍按同模式自动填（origin 保持 .historicalMatch）。
+                // 内容关键词 = **本机词表的确定性回落**，与旧版行为一致：它不"与历史矛盾"，
+                // 是词表本身判出来的，故按同模式自动填（不打扰）。
+                // 真正的"新建议"（AI 云端第二意见）在 App 层按同一 suggestionJudgement 口径
+                // 覆写成 pendingAIRecommendation——那条路径才要人点头。
                 candidate = (category.id, "按这句话的内容像是这一类")
             } else if hint != Knowledge.fallbackCategory {
                 // **草稿阶段不建分类**（B-03）：只记名称，确认时才创建。
@@ -415,9 +426,8 @@ public final class RecordPipeline: Sendable {
             }
         }
         // 来源感知闸门：同模式（该商户历史确认过的分类）直接填；新建议 → 先留空待确认。
-        // **同模式的语义比"名字相同"更强**：候选本身是 `learned` 分支取出来的，
-        // 它就是该商户上次确认的那个 CategoryID，无需再做名字比对（CategoryDirectory
-        // 也没有 by-id 查询——见 Ports.swift:410 的注释，by-name 是刻意的最小端口面）。
+        // `origin` 由上面的 `suggestionJudgement`（名字相等判据）经 `origin(for:)` 映射而来，
+        // **单测测的规则 = 线上跑的规则**——此前这里按分支硬编码，与被测函数漂移（测试给假信心）。
         // 档位上限仍然生效：用户把「自动分类」调低后，同模式也不再自动填。
         if draft.resolvedCategoryID == nil, let candidate {
             if autonomy.mayAutoCategorize(.categorization, origin: origin) {
@@ -667,15 +677,19 @@ public final class RecordPipeline: Sendable {
     /// 分类名靠 `fetchCategories` 反查：解析器只认**名字**（与内置词典同构），
     /// 所以这里必须把 id 换回 name。全量取（几十行）远比加一个 `findCategory(id:)` 端口面小。
     private func memorizeClassKeywords(merchantText: String, categoryID: CategoryID) async {
-        guard let all = try? await categories.fetchCategories(),
-              let category = all.first(where: { $0.id == categoryID }) else { return }
+        guard let name = await categoryName(of: categoryID) else { return }
         let candidates = LearnedKeywordExtractor.candidates(from: merchantText)
         guard !candidates.isEmpty else { return }
         for keyword in candidates {
             try? await merchants.memorizeClass(
-                keyword: keyword, categoryName: category.name, sourceMerchant: merchantText
+                keyword: keyword, categoryName: name, sourceMerchant: merchantText
             )
         }
+    }
+
+    /// id → name（`fetchCategories` 反查，失败安全：宁可判 novel 也不编造历史分类名）。
+    private func categoryName(of id: CategoryID) async -> String? {
+        (try? await categories.fetchCategories())?.first { $0.id == id }?.name
     }
 
     /// 该商户/该笔交易是否适合沉淀为「商户 → 分类」默认映射。

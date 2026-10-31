@@ -32,7 +32,9 @@ public enum NotificationRoute: String, Sendable, CaseIterable {
             || episodeKey.hasPrefix("plan-drift") {
             return .ledger
         }
-        if episodeKey.hasPrefix("staleReimbursement") {
+        if episodeKey.hasPrefix("staleReimbursement") || episodeKey.hasPrefix("reimbursement") {
+            // 首页「待报销」卡写的是裸 episodeKey "reimbursement"（不是引擎的
+            // staleReimbursement:<uuid>）——此前漏了它，通知会误跳周报。
             return .home
         }
         if episodeKey.hasPrefix("verifiedSaving") || episodeKey.hasPrefix("sub-") {

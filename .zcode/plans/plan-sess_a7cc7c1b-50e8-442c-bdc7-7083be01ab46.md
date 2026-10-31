@@ -1,58 +1,78 @@
-# 主动式财务秘书：让 Chief-of-Staff 真正上岗
+# 断链接线 + UI/UX 美化
 
 ## Context
 
-用户判定：分析功能太单薄，AI 应该把这里做深成差异化——一个主动式的贴身财务秘书，根据分析与洞见**主动提醒、主动建议**。
+两轮只读审计（引擎 vs UI、UI/UX）后确认：**内核厚、产品面薄的老问题仍在**。核心发现：
 
-调查结论（三份并行盘点）：内核厚、产品面薄。ControlTower（注意力预算/7 通道/P0-P4 优先级/推送四问/Episode 11 态状态机，ChiefOfStaff.swift 442 行）全部建成且有测试，但：
-- **三套并行体系互不相通**：ProactiveNudgeEngine（nudge，不过注意力预算）、ControlTower（workQueue）、maybeNotifyPrimaryInsight（每日推送）各走各的；
-- **触发器只有一条腿**：9 种 ControlTowerTrigger 只有 .appLaunch 被用（YuzhangApp.swift:2058）；
-- **控制塔不会说话**：.urgentAlert/.notification 通道从不发系统通知，workQueue 只进 App 内；
-- **习惯级信号算了不消费**：发薪后 7 天占比（postPayday7dSharePercent）、周末强度（weekdayProfile）、异常日（anomalousDays）、SpendingPace 波动——只进画像页，从不变成提醒；
-- **5 个死引擎**：ReplanningEngine、FailureAttributionEngine、ProactiveEngine、ForecastEngine.backtest、Episode 状态机；
-- **自主档位脱钩**：.insight/.reminder 档位可设置但没有任何打扰路径读它；
-- **通知深链不分型**：所有通知点击都跳同一个地方（周报）。
+**真断链（引擎算了、UI 永远看不到 / 测试与线上规则漂移）**
+1. `YuzhangApp.swift:2257` 把 `PersonalModelModulesBuilder.build(...)` 的结果整个丢弃（`_ =`）——11 个行为模块（消费弹性、风险姿态、财务身份、注意力偏好、储蓄行为等）每次刷新都算一遍然后扔掉，注释还写着"供 get_profile 与画像页"，实际 `get_profile` 返回的是 `PersonalProfile`、画像页显示的是 `personalModel`，两边都不是这份模块。这是投入产出比最高的修复。
+2. `RecordPipeline.suggestionJudgement`（`:803`）是有单测的确定性判据，但**生产从不调用**——管道在 `:377` 硬编码 `origin = .historicalMatch`，`.novel` 只靠 App 侧 SmartCategorizer 覆写。测试与线上规则不是同一段代码 = "测试给假信心"。
+3. Episode 生命周期整条链（`ChiefOfStaff.swift:293` 状态机 + `LedgerStore+Ports.swift:1399/1418` 读写 + `Migrations.swift:740` 建表）**App 一次没调**，`financial_episodes` 永远空；`fetchPriorityDecisions`（`:1451`）只写不读，控制塔"为什么选这条"的审计链无法回看。
+4. `ForecastEngine.backtest`（`FinancialEngines.swift:554`）只活在测试里；`learningInput.forecastBacktest` 恒为 `nil`（`YuzhangApp.swift:2255`）→ "预测校准度：已校准/未校准"文案永远渲染不出来。
+5. `AnalysisSnapshot` 三个死字段：`contribution`（超支归因算了但 `AnalysisMatrix.metrics` 不渲染）、`savingsObservedDays`、`forecastDays`（"诚实口径"零消费者，用户会把 12 天观察值当月储蓄率读）。
+6. `NotificationRoute` 对 `"reimbursement"` 前缀失配（`NotificationRoute.swift:35` 只认 `staleReimbursement`）→ 待报销通知落兜底 `.review`。
+7. 死词汇表：`GoalStatus`（`Goal.swift:6`）、`MemorySource`（`Memory.swift:78`）、`YZBarControl`（`RecordViews.swift:478`）全仓零引用；`WipeReport` 被 `_ =` 丢弃（`YuzhangApp.swift:1045`）。
 
-本计划不重写内核——把秘书的**眼**（习惯级洞察）、**嘴**（真通知+分型深链）、**手**（一键动作）接上，并让 LLM 承担它该承担的：贴心措辞（数字仍 100% 来自引擎，INV-02/INV-08/INV-16 铁律不动）。
+**UI/UX 硬伤**
+- 卡片容器**零封装**：`RoundedRectangle(YZRadius.card)` + `.background.secondary` 手抄 17+ 处；圆角 8/9/10/12/16 五套；品牌渐变卡渐变 stops 四处微差；确认卡描边 0.35 比其它卡（0.15）重一倍。
+- 首页输入条内嵌在 ScrollView 里会滚走（`YuzhangApp.swift:4976`），记账是最高频动作；Ask 页却用 `safeAreaInset` 固定。
+- Paywall 富文本降级为字面 `**`（`Screens.swift:2076` 三元 String 走 `StringProtocol` 初始化不解析 markdown）。
+- 26 处 `.font(.system(size:))` 硬字号绕过 `YZTypography`，Dynamic Type 下失调；Ask 麦克风 34pt、"知道了"胶囊 29pt 低于 44pt 触控下限。
+- 深链 `go(to:)`（`:6341`）只切 Tab 不重置 `LedgerScope`，停在"明细"时点预算通知看不到预算。
+- Ask 对话不自动滚到最新、无"新对话"清除；冷启动无骨架屏；引导页无页码/返回。
 
-## 工作单元（按序执行，每个单元 TDD + 门禁绿 + commit/push）
+目标：把**已算出的能力真正接到用户眼前**，清掉死码与规则漂移，再做一轮**设计系统封装 + 核心路径交互**美化。
 
-### U1 引擎：习惯级洞察（秘书开始懂你的节奏）
-`ProactiveNudgeEngine` 新增 `habitNudges(...)`（Sources/YuzhangFinance/Intelligence/ProactiveNudgeEngine.swift），3 个新 kind：
-- `.paydayPattern`：发薪后 7 天消费占全月比异常（逻辑源自 ProfileAndTimeline.swift:249 + IncomeModelEngine.model P1Engines.swift:30 的发薪识别）
-- `.weekendPattern`：周末强度显著高（复用 LedgerAnalytics.weekdayProfile，LedgerAnalytics.swift:154）
-- `.anomalousDay`：单日异常消费（复用 LedgerAnalytics.anomalousDays 中位数×2 判定，:182），带逐笔 evidence（照 categorySpike 的 evidence 填法 ：166-191）
+## 工作单元（按序，每单元门禁绿 + commit/push）
 
-稳定 id 内嵌周/月键防重复打扰（照现有 monthKey 范式 :252）。冷启动守卫：数据 <14 天不出习惯类判断（与异常检测同规矩）。测试加进 Tests/YuzhangFinanceTests/ProactiveNudgeEngineTests.swift（含证据链、去重、冷启动守卫）。
+### A1 接线：PersonalModel 11 模块上墙（最高价值）
+- `YuzhangApp.swift:2257` 存下 `personalModelModules = PersonalModelModulesBuilder.build(learningInput)`（新增 `@Published`）。
+- 画像页 `MeScreen.swift:854` 的 `personalModel` 区块旁，新增「行为画像」小节：消费弹性、风险姿态、财务身份、注意力偏好、储蓄行为、预测校准度（复用已算好的模块字段）；每个值带口径脚注（"近 90 天"）。数据不足的模块如实显示"积累中"，不编造（沿用模块自身 nil 语义）。
 
-### U2 引擎：三套体系收编为一（ControlTower 成为唯一大脑）
-- `buildIntelligenceSnapshot`（YuzhangApp.swift:1903）：nudges 与习惯洞察不再直插 attentionSection，全部转成 `IntelligenceCandidate` 进 `ControlTower.evaluate`（统一过注意力预算、episodeKey 去重、通道降级）；
-- 触发器接线：refresh 按起因传真实 trigger（transactionRecorded / stateChanged / goalChanged / scheduledReview），替代固定 .appLaunch；
-- Episode 状态机最小接线：同 episodeKey 推进状态（new→reminded→acted），已处理的事不再反复提。
+### A2 接线：`suggestionJudgement` 与管道合一（信任面）
+- 管道 `:377` 的分支硬编码改为真正调用 `suggestionJudgement(proposedCategoryName:historicalCategoryName:)`：`learned` 分支产出的候选名 == 历史名 → `.historicalMatch`；内容关键词/AI 分支 → `.novel`。删掉 `origin(for:)` 这层无意义映射或让管道直接用它。
+- 目标：单测测的规则 = 线上跑的规则。
 
-### U3 App：通知闭环（秘书开口说话）
-- ControlTower 的 urgentAlert / primary 结论过 `NotificationGate.canPush` 四问（ChiefOfStaff.swift:215）后发**真系统通知**（UNUserNotificationCenter），取代现在只跟 BriefEngine 挂钩的 maybeNotifyPrimaryInsight（YuzhangApp.swift:2614）；
-- 通知深链分型路由：通知 identifier 携带 kind，NotificationTapBridge（YuzhangApp.swift:6413）按 kind 跳对应位置（预算→账本页、报销→待确认、订阅→画像页），不再一律跳周报；
-- 自主档位接管打扰：.insight/.reminder 档位映射到日预算与安静时段（AutonomySettings.swift:15），Me 页「只有需要你注意的事才单独提醒」从硬编码变成档位驱动；
-- QA 钩子：`yuzhang.debugForceNudge` 强制生成一条可通知的候选（模拟器/真机确定性验收通知链路——当前通知链路无任何测试钩子）。
+### A3 接线：Episode + 优先级决策可回看（审计页）
+- 新增「决策透明」页（Me 深层）：读 `fetchEpisodes` + `fetchPriorityDecisions` + `fetchInterventions`，展示控制塔"为什么选这条干预 / 为什么静默"。接通 Episode 写入（`upsertEpisode`），让已处理的干预不再重复提醒。
+- 若接线成本过高，退一步：删掉 `ProactiveEngine` 旧干预引擎（`P1Engines.swift:240`，被 ControlTower 取代的死架构）与 `fetchPriorityDecisions` 的只写路径，避免维护两套"干预"概念。**倾向接线**（审计链有真实价值）。
 
-### U4 App：秘书简报 UI（首页第二层升级）
-- 「需要你注意」升级为「秘书简报」三段：**今天**（queue 前 2 条）/ **本周关注**（nudges+brief）/ **长期观察**（已验证节省、订阅将扣费）；
-- workQueue 条目从「知道了/不用了」升级为**一键动作**：预算将超→「改成建议额度」（走 BudgetSuggestionEngine.plan，YuzhangApp.swift:1948，仍需确认式应用，INV-08 建议≠执行）；报销→「去报销」；订阅→「看订阅看板」；
-- 空态保留品牌化文案（现有「本月节奏在预期内」）。
+### A4 接线：`ForecastEngine.backtest` → 校准度
+- `YuzhangApp.swift:2255` 把 `forecastBacktest: nil` 改为真实调用 `ForecastEngine.backtest(...)`（参考 `ForecastReplayTests.swift:90` 的入参），让 `CalibrationStateModule` 的"已校准/未校准"活起来，随 A1 一起上墙。
 
-### U5 AI：秘书语气（LLM 只做措辞，不碰数字）
-- brief headline / nudge 文案经 `ExplanationAgent.explain`（Sources/YuzhangAI/ExplanationAgent.swift:39）升级为贴心第二人称语气：走 buildAgentGateway 三级回落（PCC→自配 Key→确定性，YuzhangApp.swift:1556），不可用即原文（INV-18 离线降级）；
-- 周报 WeeklyReviewSheet 顶部加一段 LLM 归纳（数字全部由引擎喂给提示词；Numeric Verification ExplanationAgent.swift:63 保证出现引擎外数字即退回模板）；
-- 出网自动过 CloudScrubber（OpenAICompatibleProvider.swift:79 已是唯一出网点，零新增接线）。
+### A5 接线：AnalysisSnapshot 死字段 + NotificationRoute
+- `AnalysisMatrix.metrics`（`AnalysisViews.swift:32-88`）渲染 `contribution`（超支归因下钻）与 `savingsObservedDays`/`forecastDays`（诚实口径脚注）；或从快照删掉无消费者的字段。
+- `NotificationRoute.swift:35` 补 `"reimbursement"` 前缀映射到正确目的地。
 
-### U6 引擎复活：目标偏离重规划（差异化闭环收尾）
-- `ReplanningEngine.replan`（Replanning.swift:185）接进 workQueue：目标 offTrack 时生成「三个追赶方案 + 推荐影响最小」候选（复用 V4 RecommendationEngine 范式与 QuickConfirm 交互）；
-- 失败归因 `FailureAttributionEngine.attribute`（:99）随同接线：用户拒绝方案（userRejected）不再触发重规划。
+### A6 清死码
+- 删 `GoalStatus`、`MemorySource`、`YZBarControl`（全仓零引用）；`WipeReport` 接入清空确认文案（对齐 `RestoreReport` 的处理 `YuzhangApp.swift:3183-3199`）。
+
+### U1 设计系统封装（视觉一致性最大杠杆）
+- 新建 `YZCard(radius:stroke:)`、`YZIconTile(size:)`、`YZBadge` 三个 ViewModifier，收敛：17 处手抄卡片容器、五套圆角（统一 continuous）、图标 tile 尺寸（26/34 两档）、胶囊 padding（8×3）。
+- 品牌渐变卡统一为 `YZBrandCardBackground(level:)`：SafeToSpendCard / ReleaseHighlightsCard / AnalysisOverviewCard / QuickConfirmCard 四处渐变 stops + 描边统一为两档（0.15 / 0.22），确认卡 0.35 降到 0.22。
+- 语义色收敛：图表青统一 `Color.accentColor`，消掉 `.teal` 与品牌青并排"脏"的问题。
+- 修 Paywall 字面 `**`（`Screens.swift:2076`）：改 `Text(LocalizedStringKey)` 分支。
+
+### U2 核心路径交互
+- 首页输入条改 `safeAreaInset(edge: .bottom)` 固定（复用 Ask 页模式），内容区补 bottom padding。
+- 深链 `go(to:)` 带 `LedgerScope`：`.budget/.ledger` → 重置账本页为 `.overview` 并滚动到对应 Section。
+- Ask 对话加 `ScrollViewReader` 自动滚到最新 + 导航栏"新对话"清除按钮。
+- 冷启动为 `SafeToSpendCard` 加骨架占位（灰卡 shimmer 或静态占位高度），消除首帧跳动。
+- Tab 徽标：待确认草稿 + 干预队列数量 → `.badge(...)`。
+
+### U3 可访问性与适配
+- 26 处 `.font(.system(size:))` 改 `YZTypography` 语义字号或 `@ScaledMetric`。
+- 44pt 触控下限收敛为 `YZSpacing.tapMin`，补齐 Ask 麦克风、"知道了"胶囊、确认卡"采纳"按钮。
+- 补 Reduce Motion 适配：`ReleaseHighlightsCard` 位移动画、`YZPressable` 缩放包 `accessibilityReduceMotion` 判断。
+- 图表高度与轴标签随 Dynamic Type（`@ScaledMetric` + YZTypography.micro）。
+- `SafeToSpendCard` 主数值合成一句 VoiceOver `accessibilityElement`。
+- 11pt micro 指引文案（"点任意一笔可改金额…"）升 meta+secondary。
 
 ## 验证
-- 每单元 `swift test` 全量绿（现 1800 条为基数新增）+ `gate.sh` 产物断言过；
-- U3 后：模拟器 debugForceNudge 验收系统通知横幅 + 分型深链跳转截图；
-- U4 后：模拟器截图秘书简报三段 + 一键动作流（含确认式预算调整）；
-- 每个可见单元完成后真机安装（YZ_SKIP_WIDGET=1，装后还原 project.yml 并 xcodegen generate），让你在手机上实际收到第一条主动提醒；
-- 铁律自检：所有呈现数字可 ≤3 次点击回原始交易（INV-16）；无 Key 用户获得完整确定性秘书（措辞朴素但数字一样准）。
+- 每单元 `swift test` 全量绿（现 1827 为基数）+ `scripts/gate.sh` 产物断言过。
+- A1/A4 后：模拟器截图画像页「行为画像」小节（含校准度），确认数据真实来自模块而非编造。
+- A2 后：`AutonomyGateTests` + `RecordPipelineTests` 全绿，且 `suggestionJudgement` 在生产路径有真实调用（grep 验证）。
+- U1 后：模拟器截图四个品牌卡（首页主卡、上新卡、分析概览卡、确认卡）确认渐变/圆角/描边一致。
+- U2 后：模拟器验收首页输入条固定不滚走、深链落点正确、Ask 自动滚动。
+- 铁律自检：AI 只做措辞不碰数字（INV-02）；无 Key 用户获得完整确定性体验（INV-18）；冷启动样本不足如实显示"积累中"；删死码不影响任何现有测试。
+- 真机安装走 `YZ_SKIP_WIDGET=1 ./scripts/run-device.sh`（装后还原 `project.yml` 并 `xcodegen generate`）。

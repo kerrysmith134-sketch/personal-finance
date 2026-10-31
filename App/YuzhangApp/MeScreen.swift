@@ -810,6 +810,24 @@ struct AutonomySettingsScreen: View {
 struct ProfileScreen: View {
     @Environment(AppModel.self) private var model
 
+    /// PersonalModelModules 标签键 → 中文标题（行为画像小节用）。
+    static func moduleTitle(_ key: String) -> String {
+        switch key {
+        case "ExpenseModel": return "消费结构"
+        case "CashBufferModel": return "现金缓冲"
+        case "SavingsModel": return "储蓄行为"
+        case "GoalBehaviorModel": return "目标投入"
+        case "DebtBehaviorModel": return "债务"
+        case "SpendingElasticityModel": return "消费弹性"
+        case "DecisionPreferenceModel": return "决策偏好"
+        case "EffortPreferenceModel": return "记账投入"
+        case "AttentionPreferenceModel": return "注意力偏好"
+        case "FinancialIdentity": return "财务身份"
+        case "CalibrationState": return "预测校准"
+        default: return key
+        }
+    }
+
     var body: some View {
         List {
             if let profile = model.profile {
@@ -905,6 +923,21 @@ struct ProfileScreen: View {
                         Text("可预测性")
                     } footer: {
                         Text("这两项决定预测的可信度：越稳定，月末结余与目标进度预测越准。")
+                    }
+                }
+
+                // 行为画像（PersonalModelModules 11 模块）：此前每次刷新都算、算完即弃——
+                // 用户永远看不到自己的风险姿态 / 消费弹性 / 财务身份 / 预测校准度。
+                // 只渲染真实产出 label 的模块；数据不足的模块本身不产出（nil 语义），不编造。
+                if !model.personalModelModules.isEmpty {
+                    Section {
+                        ForEach(model.personalModelModules.keys.sorted(), id: \.self) { key in
+                            LabeledContent(Self.moduleTitle(key), value: model.personalModelModules[key] ?? "—")
+                        }
+                    } header: {
+                        Text("行为画像")
+                    } footer: {
+                        Text("由确定性引擎从你的账本算出；某项数据不足时不显示，不编造。")
                     }
                 }
 
