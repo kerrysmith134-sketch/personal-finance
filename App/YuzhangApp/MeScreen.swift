@@ -28,7 +28,7 @@ enum AppVersion {
 /// 设置页的下一层。用 value-based 导航（而不是内联 destination）：
 /// ① 目标页只写一次；② QA 能直接推入任一层（`yuzhang.debugMeRoute`），否则藏在层级里的页面截不到。
 enum MeRoute: String, Hashable, CaseIterable {
-    case profile, categories, learned, beneficiary, selfEvolution, firewall, autonomy, cloudAI, cloudOCR, airRuns, about
+    case profile, categories, learned, beneficiary, selfEvolution, firewall, autonomy, cloudAI, cloudOCR, airRuns, decisionTransparency, about
 
     /// QA/截图：`yuzhang.debugMeRoute = autonomy` 启动即推入该设置子页。
     static var debugInitial: MeRoute? {
@@ -97,6 +97,7 @@ struct MeScreen: View {
                 case .cloudAI: CloudAISettingsScreen()
                 case .cloudOCR: CloudOCRSettingsScreen()
                 case .airRuns: AIRunsScreen()
+                case .decisionTransparency: DecisionTransparencyScreen()
                 case .about: AboutPrivacyScreen()
                 }
             }
@@ -461,8 +462,17 @@ struct MeScreen: View {
                 }
                 .frame(minHeight: 44)
             }
+            NavigationLink(value: MeRoute.decisionTransparency) {
+                HStack {
+                    Self.itemRow("决策透明", icon: "wand.and.stars", tint: .teal)
+                    Spacer()
+                    Text(model.recentInterventions.isEmpty ? "暂无" : "\(model.recentInterventions.count) 条")
+                        .foregroundStyle(.secondary)
+                }
+                .frame(minHeight: 44)
+            }
         } footer: {
-            Text("每次云端调用都留档（审计链）：调了什么模型、什么时候、成没成。")
+            Text("每次云端调用都留档（审计链）：调了什么模型、什么时候、成没成。决策透明则记录语账为什么提醒你、以及你的回应。")
         }
     }
 
@@ -1313,5 +1323,103 @@ struct AIRunsScreen: View {
         }
         .navigationTitle("AI 运行记录")
         .task { await model.loadAIRuns() }
+    }
+}
+
+/// 决策透明页（A3）：把控制塔的三条留档摆出来——
+/// **为什么选这条干预**（优先级判决）、**静默了什么**（Episode 生命周期）、
+/// **我回了什么**（干预结果与采纳率）。此前这些行只写不读，审计链断在存储层。
+struct DecisionTransparencyScreen: View {
+    @Environment(AppModel.self) private var model
+
+    private static let dateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "M月d日 HH:mm"
+        return f
+    }()
+
+    var body: some View {
+        List {
+            if model.recentInterventions.isEmpty {
+                ContentUnavailableView(
+                    "暂无干预记录",
+                    systemImage: "wand.and.stars",
+                    description: Text("语账只在判断「现在有值得你动手的事」时才打扰。用一段时间后，这里会列出每一次提醒的理由与你的回应。")
+                )
+            } else {
+                Section {
+                    LabeledContent("已回流结果", value: "\(model.recentInterventions.filter { $0.outcome != nil }.count) / \(model.recentInterventions.count)")
+                    LabeledContent("采纳率", value: model.interventionPrecisionText)
+                } header: {
+                    Text("干预精确度")
+                } footer: {
+                    Text("采纳率 =（你点了「知道了」或标为有用的）÷（你明确回过话的）。没回话的不计入分母。")
+                }
+
+                Section("我的回应") {
+                    ForEach(model.recentInterventions, id: \.id) { iv in
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack {
+                                Text(iv.title).font(YZTypography.primary)
+                                Spacer()
+                                Text(outcomeLabel(iv.outcome))
+                                    .font(YZTypography.meta)
+                                    .foregroundStyle(outcomeTint(iv.outcome))
+                            }
+                            Text("\(iv.priority) · \(iv.channel) · \(Self.dateFormatter.string(from: iv.createdAt))")
+                                .font(YZTypography.meta).foregroundStyle(.secondary)
+                        }
+                        .frame(minHeight: 44)
+                    }
+                }
+
+                if !model.recentPriorityDecisions.isEmpty {
+                    Section {
+                        ForEach(model.recentPriorityDecisions) { d in
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack {
+                                    Text(d.episodeKey).font(YZTypography.primary).lineLimit(1)
+                                    Spacer()
+                                    Text("#\(d.rank)")
+                                        .font(YZTypography.meta.weight(.semibold)).monospacedDigit()
+                                        .foregroundStyle(.secondary)
+                                }
+                                Text(d.reason).font(YZTypography.meta).foregroundStyle(.secondary)
+                                Text(String(format: "得分 %.2f · 与 %d 条候选比较 · %@", d.score, d.competing, Self.dateFormatter.string(from: d.at)))
+                                    .font(YZTypography.micro).foregroundStyle(.tertiary)
+                            }
+                            .frame(minHeight: 44)
+                        }
+                    } header: {
+                        Text("为什么选中它")
+                    } footer: {
+                        Text("每次打扰之前，控制塔都会给全部候选打分排序；这里留的是被选中那条的理由。")
+                    }
+                }
+            }
+        }
+        .navigationTitle("决策透明")
+        .task { await model.loadDecisionTransparency() }
+    }
+
+    private func outcomeLabel(_ outcome: String?) -> String {
+        switch outcome {
+        case "acted": return "知道了"
+        case "explicitlyHelpful": return "有用"
+        case "dismissed": return "不用了"
+        case "snoozed": return "稍后"
+        case nil, "": return "待回话"
+        default: return outcome!
+        }
+    }
+
+    private func outcomeTint(_ outcome: String?) -> Color {
+        switch outcome {
+        case "acted", "explicitlyHelpful": return .green
+        case "dismissed": return .secondary
+        case "snoozed": return .orange
+        default: return .secondary
+        }
     }
 }

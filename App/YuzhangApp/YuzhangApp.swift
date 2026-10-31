@@ -395,6 +395,42 @@ final class AppModel: RecordOrchestrationHost {
     var exportFileURL: URL?
     var importMessage: String?
     private(set) var recentAIRuns: [AIRun] = []
+    /// 决策透明页的三份留档（A3）：控制塔"为什么选这条 / 静默了什么 / 我回了什么"。
+    /// 此前这些行只写不读——审计链断在存储层，用户无从回看。
+    private(set) var recentEpisodes: [EpisodeRecord] = []
+    private(set) var recentPriorityDecisions: [PriorityDecisionRow] = []
+    private(set) var recentInterventions: [InterventionRecord] = []
+
+    /// `fetchPriorityDecisions` 的返回是裸元组（不可 Sendable、不便在视图里传），
+    /// 这里换成具名 struct，与其余两类记录同构。
+    struct PriorityDecisionRow: Identifiable, Hashable, Sendable {
+        let id: String
+        let episodeKey: String
+        let rank: Int
+        let score: Double
+        let competing: Int
+        let reason: String
+        let at: Date
+    }
+
+    func loadDecisionTransparency() async {
+        guard let store else { return }
+        recentEpisodes = (try? await store.fetchEpisodes(limit: 50)) ?? []
+        recentPriorityDecisions = ((try? await store.fetchPriorityDecisions(limit: 50)) ?? []).map {
+            PriorityDecisionRow(id: $0.candidateID, episodeKey: $0.episodeKey, rank: $0.rank,
+                                score: $0.score, competing: $0.competing, reason: $0.reason, at: $0.at)
+        }
+        recentInterventions = (try? await store.fetchInterventions(limit: 50)) ?? []
+    }
+
+    /// 采纳率（口径与 `LedgerStore.interventionPrecision` 一致）：
+    /// 分母只算**你明确回过话**的，没回话的不计入——否则"没理它"会被算成"不采纳"。
+    var interventionPrecisionText: String {
+        let resolved = recentInterventions.filter { $0.outcome != nil }
+        guard !resolved.isEmpty else { return "—" }
+        let good = resolved.filter { $0.outcome == "acted" || $0.outcome == "explicitlyHelpful" }
+        return String(format: "%.0f%%", Double(good.count) / Double(resolved.count) * 100)
+    }
     private(set) var onboardingDone: Bool = UserDefaults.standard.bool(forKey: "yuzhang.onboarding.done")
     private(set) var weeklyPushEnabled: Bool = UserDefaults.standard.bool(forKey: "yuzhang.weeklyPush.enabled")
     /// 系统通知权限是否被拒（界面据此如实说明，而不是让用户以为开着就会响）。
