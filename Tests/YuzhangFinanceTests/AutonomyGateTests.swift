@@ -95,3 +95,76 @@ final class AutonomyGateTests: XCTestCase {
         XCTAssertNotNil(draft.resolvedCategoryID, "仍应有兜底分类（「其他」）")
     }
 }
+
+// MARK: - U1 来源感知闸门（SuggestionOrigin × mayAutoCategorize）
+//
+// 用户诉求：天天记的同类不该每笔都重新问；只有 AI 给出与历史不一致的新分类建议才要确认。
+// 判据是确定性布尔（历史分类 == 建议分类），不引入概率阈值——符合本仓「不让概率值
+// 进入权限判断」红线。`.transaction`（记账确认）档位封顶 `.confirm`，本次不动。
+
+final class SuggestionOriginTests: XCTestCase {
+    private struct FixedLevels: AutonomyLevelProviding {
+        let values: [Capability: AutonomyLevel]
+        func level(for capability: Capability) -> AutonomyLevel { values[capability] ?? .confirm }
+    }
+
+    /// 同模式（历史一致）→ 在默认档位下自动通过，不打扰。
+    func testHistoricalMatchAutoPassesUnderDefault() {
+        let gate = AutonomyGate(levels: FixedLevels(values: [.categorization: .auto]))
+        XCTAssertTrue(gate.mayAutoCategorize(.categorization, origin: .historicalMatch),
+                      "反复确认过的同类不该每笔都问")
+    }
+
+    /// 新建议（与历史不一致 / 无历史）→ 永远要人点头，哪怕档位是 .auto。
+    func testNovelAlwaysAsksEvenAtAuto() {
+        let gate = AutonomyGate(levels: FixedLevels(values: [.categorization: .auto]))
+        XCTAssertFalse(gate.mayAutoCategorize(.categorization, origin: .novel),
+                       "AI 给的新分类建议必须人工确认")
+    }
+
+    /// 档位上限仍生效：用户把「自动分类」调低后，历史一致也不再自动填。
+    func testLoweredLevelStillBlocksHistoricalMatch() {
+        let gate = AutonomyGate(levels: FixedLevels(values: [.categorization: .suggest]))
+        XCTAssertFalse(gate.mayAutoCategorize(.categorization, origin: .historicalMatch),
+                       "档位调低后不得越过——自主授权仍是硬上限")
+    }
+
+    /// reasonForAsking 要能解释"为什么这次没自动做"（两种来源文案不同，便于用户分辨）。
+    func testReasonForAskingExplainsByOrigin() {
+        let gate = AutonomyGate(levels: FixedLevels(values: [.categorization: .suggest]))
+        let novel = gate.reasonForAsking(.categorization, origin: .novel)
+        XCTAssertNotNil(novel)
+        XCTAssertTrue(novel!.contains("新") || novel!.contains("建议"), novel!)
+        // 历史一致在档位低时也会被拦，但文案应归"档位"而非"新建议"——确保两来源可分辨
+        let match = gate.reasonForAsking(.categorization, origin: .historicalMatch)
+        XCTAssertNotNil(match)
+        XCTAssertFalse(match!.contains("新"), "历史一致不该套用「新建议」文案：\(match!)")
+    }
+}
+
+// MARK: - 判据纯函数（建议分类 vs 历史分类）
+
+final class SuggestionJudgementTests: XCTestCase {
+    private func judgement(_ proposed: String?, _ historical: String?) -> RecordPipeline.SuggestionJudgement {
+        RecordPipeline.suggestionJudgement(proposedCategoryName: proposed, historicalCategoryName: historical)
+    }
+
+    func testSameNameIsHistoricalMatch() {
+        XCTAssertEqual(judgement("餐饮", "餐饮"), .historicalMatch)
+    }
+
+    func testDifferentNameIsNovel() {
+        XCTAssertEqual(judgement("交通", "餐饮"), .novel)
+    }
+
+    func testMissingEitherSideIsNovel() {
+        XCTAssertEqual(judgement(nil, "餐饮"), .novel, "无建议 → 视为新建议（留空待填）")
+        XCTAssertEqual(judgement("餐饮", nil), .novel, "无历史 → 首次出现，必须问")
+        XCTAssertEqual(judgement(nil, nil), .novel)
+    }
+
+    func testEmptyStringsAreNovelNotMatch() {
+        XCTAssertEqual(judgement("", "餐饮"), .novel)
+        XCTAssertEqual(judgement("餐饮", ""), .novel)
+    }
+}

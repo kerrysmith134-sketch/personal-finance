@@ -138,4 +138,14 @@ extension AutonomySettingsTests {
             XCTAssertFalse(capability.displayName.isEmpty, "\(capability) 缺少中文名")
         }
     }
+
+    /// U4：分类的效果说明必须与**来源感知**的新行为一致——
+    /// 「同模式不再每笔都问」「新分类建议仍要点头」是用户能感知的行为差异，
+    /// 文案若漂移回旧的"直接填分类"，用户会以为 AI 可以随意改分类了。
+    func testCategorizationCopyDescribesSourceAwareBehavior() {
+        let copy = AutonomySettings.effectDescription(for: .categorization)
+        XCTAssertTrue(copy.contains("历史不一致"), "要说明新分类建议仍需点头：\(copy)")
+        XCTAssertTrue(copy.contains("点头") || copy.contains("确认"), "要说明新建议的确认动作：\(copy)")
+        XCTAssertTrue(copy.contains("不再每笔都问") || copy.contains("同类"), "要说明同模式不再打扰：\(copy)")
+    }
 }

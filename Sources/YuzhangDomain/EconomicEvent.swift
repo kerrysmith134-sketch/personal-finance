@@ -172,6 +172,12 @@ public struct TransactionDraft: Hashable, Codable, Sendable {
     /// 话里认出来的填这里，计划继承的也填这里，最终由 `confirm` 落到交易上。
     public var beneficiaryTagID: BeneficiaryTagID?
 
+    /// **待确认的 AI 新分类建议**（U2）：AI/云端给出的分类与该商户历史记法不同，
+    /// 或该商户首次出现无历史可循时，挂在这里，由确认卡上的人点头才采纳。
+    /// nil = 没有待确认的新建议。
+    /// **仅用于确认卡展示与采纳，不参与账本真值、不参与余额/事件重放（INV-07）**。
+    public var pendingAIRecommendation: CategoryID?
+
     public init(
         extraction: TransactionExtraction = TransactionExtraction(),
         resolvedAmount: Money? = nil,
@@ -186,7 +192,8 @@ public struct TransactionDraft: Hashable, Codable, Sendable {
         beneficiaryTagID: BeneficiaryTagID? = nil,
         pendingMerchantName: String? = nil,
         pendingCategoryName: String? = nil,
-        pendingDestinationAccountName: String? = nil
+        pendingDestinationAccountName: String? = nil,
+        pendingAIRecommendation: CategoryID? = nil
     ) {
         self.extraction = extraction
         self.resolvedAmount = resolvedAmount
@@ -202,5 +209,6 @@ public struct TransactionDraft: Hashable, Codable, Sendable {
         self.pendingMerchantName = pendingMerchantName
         self.pendingCategoryName = pendingCategoryName
         self.pendingDestinationAccountName = pendingDestinationAccountName
+        self.pendingAIRecommendation = pendingAIRecommendation
     }
 }

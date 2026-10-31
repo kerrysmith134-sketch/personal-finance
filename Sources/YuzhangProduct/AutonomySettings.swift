@@ -125,7 +125,8 @@ public struct AutonomySettings {
     public static func effectDescription(for capability: Capability) -> String {
         switch capability {
         case .categorization:
-            return "生效中：设为「自动」时语账会直接填分类；调低后只给候选，由你确认"
+            return "生效中：设为「自动」时，与你过去记法一致的同类会直接填分类，不再每笔都问；"
+                + "AI 给出与你历史不一致的新分类建议时，仍会先请你点头。调低后所有分类都由你确认"
         case .transaction:
             return "生效中：记账始终需要你确认（当前版本没有自动入账通道）"
         case .transfer:

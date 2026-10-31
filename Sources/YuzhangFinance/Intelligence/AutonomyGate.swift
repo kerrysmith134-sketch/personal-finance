@@ -38,6 +38,47 @@ public struct AutonomyGate: Sendable {
         guard !mayActWithoutAsking(capability) else { return nil }
         return "按你的「自主授权」设置，「\(capability.displayName)」现在只给建议、不替你做"
     }
+
+    // MARK: - U1 来源感知闸门（分类专用）
+    //
+    // 用户诉求：天天记的同类（同一商户反复确认同一分类）不该每笔都重新问；
+    // 只有 AI 给出**与历史不一致的新分类建议**时才要人点头。
+    // 判据是确定性布尔（建议分类名 == 该商户历史分类名），**不引入概率阈值**
+    // ——符合本仓「不让概率值进入权限判断」的红线。
+    // `.transaction`（记账确认）档位封顶 `.confirm`，本次不碰：账本仍总有一次人工确认。
+
+    /// 一次分类建议的来源（决定要不要停下来问人）。
+    public enum SuggestionOrigin: Sendable, Equatable {
+        /// 与该商户历史确认的分类一致（同模式，可直接过）。
+        case historicalMatch
+        /// 云端/规则给出的分类与历史不符，或该商户首次出现无历史可循（新建议，要问）。
+        case novel
+    }
+
+    /// 来源感知的"这次能不能不问就填分类"。
+    ///
+    /// 与 `mayActWithoutAsking` 的区别：后者只看档位（一刀切），这里额外要求
+    /// **来源是历史一致**。`.novel` 永远返回 false——哪怕档位是 `.auto`：
+    /// `.auto` 的语义是"在你反复确认过的范围内自己做"，而 AI 的新建议不在该范围内。
+    public func mayAutoCategorize(
+        _ capability: Capability,
+        origin: SuggestionOrigin
+    ) -> Bool {
+        guard origin == .historicalMatch else { return false }
+        return mayActWithoutAsking(capability)
+    }
+
+    /// 为什么这次没自动分类（按来源给不同文案，便于用户分辨"档位太低" vs "新建议"）。
+    public func reasonForAsking(
+        _ capability: Capability,
+        origin: SuggestionOrigin
+    ) -> String? {
+        guard !mayAutoCategorize(capability, origin: origin) else { return nil }
+        if origin == .novel, mayActWithoutAsking(capability) {
+            return "这是一个新分类建议（与你过去的记法不同），先请你过目"
+        }
+        return reasonForAsking(capability)
+    }
 }
 
 extension Capability {

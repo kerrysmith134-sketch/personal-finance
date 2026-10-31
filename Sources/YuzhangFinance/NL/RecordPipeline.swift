@@ -365,9 +365,16 @@ public final class RecordPipeline: Sendable {
             draft.notes.append("这句话里没有金额，请补一个数——AI 报的数如果不在你的原话里，我们不会替你填。")
         }
 
-        // 分类的"候选"（学习映射 或 内容关键词给出的那个）。**是否代填由自主授权决定**：
-        // 用户把「自动分类」调低之后，语账仍然可以"猜"，但必须把决定权交回去。
+        // 分类的"候选"（学习映射 或 内容关键词给出的那个）。**是否代填由自主授权 + 来源决定**：
+        // 同模式（与该商户历史记法一致）→ 直接填，不打扰；新建议（与历史不符/无历史）→ 留空待确认。
+        // 这样"天天记的同类"不必每笔重问，只有 AI 给的新分类建议才要人点头。
         var candidate: (categoryID: CategoryID, why: String)?
+        // 来源（U3）：**只有"该商户历史确认过的分类"才是同模式**（直接填，不打扰）；
+        // 内容关键词/AI 语义给的候选默认算"新建议"（要人点头）。
+        // —— 但内容关键词是**确定性回落**（规则词表 + 已学到的关键词），与旧版行为一致，
+        // 它没有"与历史矛盾"这一说，故仍按同模式自动填；真正的"新建议"来自
+        // App 层云端第二意见（SmartCategorizer），它会覆写成 .novel。
+        var origin: AutonomyGate.SuggestionOrigin = .historicalMatch
         // 商户与分类解析：学习映射 > 内容关键词（extraction.category）> 其他
         if let merchantText = extraction.merchant {
             let normalized = MerchantNormalizer.normalize(merchantText)
@@ -385,6 +392,8 @@ public final class RecordPipeline: Sendable {
         }
         if candidate == nil, let hint = extraction.category {
             if let category = try await categories.findCategory(named: hint) {
+                // 内容关键词 = 确定性回落（规则词表 + 已学到的关键词），与旧版行为一致，
+                // 没有"与历史矛盾"这一说 → 仍按同模式自动填（origin 保持 .historicalMatch）。
                 candidate = (category.id, "按这句话的内容像是这一类")
             } else if hint != Knowledge.fallbackCategory {
                 // **草稿阶段不建分类**（B-03）：只记名称，确认时才创建。
@@ -405,16 +414,18 @@ public final class RecordPipeline: Sendable {
                 draft.notes.append("归到「\(name)」：\(reason)")
             }
         }
-        // 闸门：**只有"自动分类"档位在 auto 及以上时，语账才替用户决定分类**。
-        // 调低之后不是"不给分类"，而是"不替你决定"——仍然给出候选与理由，
-        // 由确认卡上的人来定。这一条让「自主授权」从展示变成真的生效。
+        // 来源感知闸门：同模式（该商户历史确认过的分类）直接填；新建议 → 先留空待确认。
+        // **同模式的语义比"名字相同"更强**：候选本身是 `learned` 分支取出来的，
+        // 它就是该商户上次确认的那个 CategoryID，无需再做名字比对（CategoryDirectory
+        // 也没有 by-id 查询——见 Ports.swift:410 的注释，by-name 是刻意的最小端口面）。
+        // 档位上限仍然生效：用户把「自动分类」调低后，同模式也不再自动填。
         if draft.resolvedCategoryID == nil, let candidate {
-            if autonomy.mayActWithoutAsking(.categorization) {
+            if autonomy.mayAutoCategorize(.categorization, origin: origin) {
                 draft.resolvedCategoryID = candidate.categoryID
             } else {
-                draft.notes.append(
-                    "按你的「自主授权」设置，「自动分类」只给建议：" + candidate.why + "，请确认"
-                )
+                draft.pendingAIRecommendation = candidate.categoryID
+                let reason = autonomy.reasonForAsking(.categorization, origin: origin) ?? "需要你过目"
+                draft.notes.append("\(reason)：\(candidate.why)，确认后自动记住。")
             }
         }
 
@@ -775,5 +786,36 @@ public final class RecordPipeline: Sendable {
         let fields = parts
         let digest = SHA256.hash(data: Data(fields.joined(separator: "|").utf8))
         return "nl:" + digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    // MARK: - U1 来源判定（建议分类 vs 该商户历史分类）
+
+    /// 判定结果：这次分类建议是「同模式」还是「新建议」。
+    public enum SuggestionJudgement: Sendable, Equatable {
+        case historicalMatch
+        case novel
+    }
+
+    /// 确定性判据：建议分类名 == 该商户历史分类名 → 同模式；否则（含任一缺失/为空）→ 新建议。
+    ///
+    /// 空串按"缺失"处理：空字符串既不代表一个真实分类，也不该被当成"与历史一致"。
+    /// 不引入任何概率阈值——这是布尔相等，符合「不让概率值进入权限判断」。
+    public static func suggestionJudgement(
+        proposedCategoryName: String?,
+        historicalCategoryName: String?
+    ) -> SuggestionJudgement {
+        guard let proposed = proposedCategoryName, !proposed.isEmpty,
+              let historical = historicalCategoryName, !historical.isEmpty else {
+            return .novel
+        }
+        return proposed == historical ? .historicalMatch : .novel
+    }
+
+    /// 判定结果 → 闸门可识别的来源枚举。
+    static func origin(for judgement: SuggestionJudgement) -> AutonomyGate.SuggestionOrigin {
+        switch judgement {
+        case .historicalMatch: return .historicalMatch
+        case .novel: return .novel
+        }
     }
 }

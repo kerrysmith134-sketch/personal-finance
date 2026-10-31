@@ -3891,11 +3891,15 @@ final class AppModel: RecordOrchestrationHost {
                 text: text, categories: names, ruleHint: draft.extraction.category
             )
             var draft = draft
-            // 覆盖判定：达门槛且与规则不同 → 换成云端主猜测（映射到本机分类）
+            // 覆盖判定：达门槛且与规则不同 → 换成云端主猜测（映射到本机分类）。
+            // 这是「AI 建议了与你历史/规则不同的新分类」的唯一来源（U3）：
+            // 不直接改 `resolvedCategoryID`（那是"已定"的分类），而是挂到
+            // `pendingAIRecommendation`，由确认卡上的人点头才采纳——AI 建议不进真值。
             if SmartCategorizer.shouldAdopt(result, ruleCategory: draft.extraction.category),
                let topName = result.top?.name,
                let resolved = categories.first(where: { $0.name == topName }) {
-                draft.resolvedCategoryID = resolved.id
+                draft.pendingAIRecommendation = resolved.id
+                draft.notes.append("AI 建议改成「\(topName)」（\(result.reason ?? "比本机规则更有把握")）。确认后会记住。")
             }
             return (draft, result.guesses, result.reason)
         } catch {
@@ -5797,6 +5801,9 @@ struct RootView: View {
                     }
                     // 云端第二意见：「也可能是 Y」点一下即换——Copilot 范式的备选置顶
                     alternativeCategoryRow(entry: entry)
+                    // U3 来源感知：AI 建议了与你历史/规则**不同**的新分类 → 在这里点头采纳。
+                    // 同模式（学习命中）不出现这一行——它已自动填好分类，不必每笔重问。
+                    aiRecommendationRow(entry: entry)
                     HStack(spacing: 10) {
                         Button {
                             Task {
@@ -5840,6 +5847,28 @@ struct RootView: View {
                 pageIndex += 1
             } else {
                 model.session.reset()
+            }
+        }
+
+        /// U3：AI 新分类建议（与你历史/规则不同）→ 一行「AI 建议 X」+ 采纳按钮。
+        /// 采纳即换分类并清空建议（下次同模式就直接填，不再问）。
+        @ViewBuilder
+        private func aiRecommendationRow(entry: AppModel.PendingDraft) -> some View {
+            if let pending = entry.draft.pendingAIRecommendation,
+               let target = model.categories.first(where: { $0.id == pending }) {
+                HStack(spacing: 8) {
+                    Label("AI 建议改为「\(target.name)」", systemImage: "sparkles")
+                        .font(YZTypography.meta)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button {
+                        model.updatePendingDraft(entry.id, amountMinor: nil, categoryID: pending, accountID: nil)
+                    } label: {
+                        Text("采纳").font(YZTypography.meta.weight(.semibold))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
             }
         }
 
