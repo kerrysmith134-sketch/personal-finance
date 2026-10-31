@@ -1078,7 +1078,8 @@ final class AppModel: RecordOrchestrationHost {
     func wipeAllData() async {
         guard let store = readyStore() else { return }
         do {
-            _ = try await store.wipeAllData()
+            // 逐表删除行数进文案（WipeReport 此前被丢弃，见下方 summary 拼装）。
+        let wipeReport = try await store.wipeAllData()
         } catch {
             notice("清空失败：\(error.localizedDescription)", isError: true)
             return
@@ -1123,6 +1124,17 @@ final class AppModel: RecordOrchestrationHost {
         if checkpointsRemoved > 0 { summary += "、问答断点 \(checkpointsRemoved) 个" }
         if !purgeReport.preferenceKeysCleared.isEmpty { summary += "、设置里的金额" }
         summary += "）"
+        // WipeReport 的逐表行数此前被丢弃——只说"已清空"不等于"清掉了什么"。
+        // 行数 > 0 才报（避免空账本时摆一串 0），与 purgeReport 同一口径：报告来自存储层，不是手写。
+        if wipeReport.total > 0 {
+            let top = wipeReport.deletedRows
+                .filter { $0.value > 0 }
+                .sorted { $0.value > $1.value }
+                .prefix(3)
+                .map { "\($0.key) \($0.value) 条" }
+                .joined(separator: "、")
+            summary += "：账本 \(wipeReport.total) 行（\(top)）已删除"
+        }
         notice(summary)
     }
 

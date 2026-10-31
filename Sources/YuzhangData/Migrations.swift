@@ -4,7 +4,7 @@ import Foundation
 // 001 基线对应 Migrations/001_initial.sql；两处必须同步维护（测试校验一致性）。
 
 enum Migrations {
-    static let latestVersion: Int64 = 26
+    static let latestVersion: Int64 = 27
 
     static let migration001 = """
     -- 语账 Ledger 基线（Truth 表族 + 版本表）
@@ -254,6 +254,16 @@ enum Migrations {
             try applyAddColumn(db, migration026AgentRunLedgerVersion, toVersion: 26, guardedColumns: [
                 (table: "agent_runs", column: "ledger_version"),
             ])
+        }
+
+        if current < 27 {
+            // 027：Episode 按 **key** 去重，而不是按 id。
+            // 去重键的语义本来就是 key（"同一话题合并，避免重复打扰"）——
+            // 005 建的是普通索引，同一个话题第二次浮现会开出第二行，
+            // 于是状态机（detected→…→resolved）根本接不上：新话题行永远停在初始态。
+            // 先删重复再建 UNIQUE：历史库可能已有重复行，迁移必须能把它修好，
+            // 而不是假设一个干净的库（那正是 Fail Closed 的反面）。
+            try applyStep(db, migration027EpisodeKeyUnique, toVersion: 27)
         }
 
         // **每次打开都对账与校验**（不只升级时）：
@@ -515,6 +525,22 @@ enum Migrations {
 
     /// 026：`agent_runs.ledger_version`。
     static let migration026AgentRunLedgerVersion = "ALTER TABLE agent_runs ADD COLUMN ledger_version INTEGER"
+
+    /// 027：Episode 按 key 去重（005 的索引不是 UNIQUE，同一话题会开出第二行）。
+    /// 留 `last_transition_at` 最新的一行——那是状态机走得最远的位置；
+    /// 用 MAX(rowid)（插入顺序）会挑错：重新浮现的话题后插入，状态却可能更早，
+    /// 按插入顺序去重会把状态机**倒回**初始态（那是 Fail Open，不是去重）。
+    static let migration027EpisodeKeyUnique = """
+    DELETE FROM financial_episodes
+    WHERE rowid NOT IN (
+        SELECT rowid FROM (
+            SELECT rowid, MAX(last_transition_at) OVER (PARTITION BY key) AS latest
+            FROM financial_episodes
+        ) WHERE last_transition_at = latest
+    );
+    DROP INDEX IF EXISTS idx_episodes_key;
+    CREATE UNIQUE INDEX idx_episodes_key ON financial_episodes(key);
+    """
 
     /// 025：`ai_runs.agent_run_id`。
     static let migration025AIRunAgentLink = "ALTER TABLE ai_runs ADD COLUMN agent_run_id TEXT"

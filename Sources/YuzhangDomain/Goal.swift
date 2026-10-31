@@ -3,12 +3,6 @@ import Foundation
 // 目标（L0 语义：目标是用户显式创建的财务对象，不是 AI 推断）。
 // 从 Finance 移入 Domain：GoalDefinition 是纯值类型，Data/Finance/Product 都要用。
 
-public enum GoalStatus: String, Codable, Sendable {
-    case active
-    case paused
-    case achieved
-    case abandoned
-}
 
 /// 目标进度状态（GoalEngine 计算，非持久化枚举）。
 public enum GoalPaceStatus: String, Sendable {

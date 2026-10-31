@@ -74,9 +74,3 @@ public struct MemoryItem: Hashable, Codable, Sendable {
     public var isActive: Bool { supersededBy == nil && !isRevoked }
 }
 
-/// 记忆来源类型（审计与可解释性）。
-public enum MemorySource: String, Codable, Sendable {
-    case user
-    case learning
-    case engine
-}
