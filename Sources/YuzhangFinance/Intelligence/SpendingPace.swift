@@ -23,11 +23,11 @@ public enum SpendingPace {
         let days = max(1, lookbackDays)
         let interval = DateInterval(start: reference.addingTimeInterval(-Double(days) * 86_400), end: reference)
         var total: Int64 = 0
-        for t in transactions {
-            guard t.countsTowardTotals, t.amount.currency == currency,
-                  t.type == .expense || t.type == .refund,
-                  containsHalfOpen(t.occurredAt, interval) else { continue }
-            total += t.type == .refund ? -t.amount.minorUnits : t.amount.minorUnits
+        for t in transactions where t.countsTowardTotals {
+            guard t.type == .expense || t.type == .refund,
+                  containsHalfOpen(t.occurredAt, interval),
+                  let settled = settledMinor(for: t, base: currency) else { continue }
+            total += t.type == .refund ? -settled : settled
         }
         guard total > 0 else { return 0 }
         return Double(total) / Double(days)
@@ -47,12 +47,12 @@ public enum SpendingPace {
         // 10 万笔时那是 300 万次比较；分桶后是一次遍历 + 30 项统计。
         var buckets = [Double](repeating: 0, count: days)
         for t in transactions {
-            guard t.countsTowardTotals, t.amount.currency == currency,
-                  t.type == .expense || t.type == .refund else { continue }
+            guard t.type == .expense || t.type == .refund,
+                  let settled = settledMinor(for: t, base: currency) else { continue }
             let offset = Int(t.occurredAt.timeIntervalSince(start) / 86_400)
             guard offset >= 0, offset < days else { continue }
             buckets[offset] += t.type == .refund
-                ? -Double(t.amount.minorUnits) : Double(t.amount.minorUnits)
+                ? -Double(settled) : Double(settled)
         }
         let daily = buckets.map { max(0, $0) }
         let count = Double(daily.count)

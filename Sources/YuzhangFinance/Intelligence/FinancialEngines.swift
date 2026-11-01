@@ -61,8 +61,27 @@ public struct CashflowSummary: Hashable, Sendable {
     public var refundExceedsRawExpense: Bool { refundMinor > expenseMinor }
 }
 
+// MARK: - 多币种统计折算（U3）
+
+/// 一笔交易对「本位币统计」的贡献额（分）。
+///
+/// - 同币种 → 原额。
+/// - 外币 + 写入时快照汇率（迁移 028）→ 用 `effectAmountMinor`（confirm 时算好的账户币效应金额）。
+/// - 外币但无快照（旧库）→ nil（**排除**，不编数——Fail Closed）。
+///
+/// 所有统计引擎统一走这一个口径，不再各自写 `t.amount.currency == currency` 过滤。
+public func settledMinor(for t: Transaction, base: CurrencyCode) -> Int64? {
+    guard t.countsTowardTotals else { return nil }
+    if t.amount.currency == base { return t.amount.minorUnits }
+    // 外币：优先用写入时快照的效应金额（与账本效应完全一致，INV-01）；
+    // 旧库无快照 → nil（排除），不猜汇率。
+    guard t.effectCurrency == base, let effect = t.effectAmountMinor else { return nil }
+    return effect
+}
+
 public enum CashflowEngine {
     /// 区间现金流：转账不计入收入/支出（Transfer Neutrality），只统计 active + confirmed。
+    /// 外币交易按写入时快照汇率折算进本位币统计（U3）。
     public static func cashflow(
         transactions: [Transaction],
         period: DateInterval,
@@ -72,14 +91,15 @@ public enum CashflowEngine {
         var expense: Int64 = 0
         var refund: Int64 = 0
         for t in transactions where t.countsTowardTotals {
-            guard containsHalfOpen(t.occurredAt, period), t.amount.currency == currency, t.type != .transfer else { continue }
+            guard containsHalfOpen(t.occurredAt, period), t.type != .transfer else { continue }
+            guard let settled = settledMinor(for: t, base: currency) else { continue }
             switch t.type {
-            case .income: income += t.amount.minorUnits
-            case .expense: expense += t.amount.minorUnits
+            case .income: income += settled
+            case .expense: expense += settled
             case .refund:
                 // **退款单独计数**（A-07/B-21）：此前只做 `expense -= refund` 再 `max(0, …)`，
                 // 于是"当月退得比花得多"时，净额信息被截断，展示层再也还原不出退了多少。
-                refund += t.amount.minorUnits
+                refund += settled
             case .transfer: break
             case .adjustment: break // 余额校准改余额，不改现金流（对账不是收支）
             }
@@ -116,9 +136,10 @@ public enum SpendingEngine {
         let names = Dictionary(uniqueKeysWithValues: categories.map { ($0.id.rawValue, $0.name) })
         var buckets: [String: (total: Int64, count: Int)] = [:]
         for t in transactions where t.countsTowardTotals {
-            guard containsHalfOpen(t.occurredAt, period), t.amount.currency == currency,
+            guard containsHalfOpen(t.occurredAt, period),
                   t.type == .expense || t.type == .refund else { continue }
-            let signed = t.type == .refund ? -t.amount.minorUnits : t.amount.minorUnits
+            guard let settled = settledMinor(for: t, base: currency) else { continue }
+            let signed = t.type == .refund ? -settled : settled
             let name = t.categoryID.flatMap { names[$0.rawValue] } ?? CategoryFallback.name
             let entry = buckets[name] ?? (0, 0)
             buckets[name] = (entry.total + signed, entry.count + 1)
@@ -153,9 +174,10 @@ public enum SpendingEngine {
         var currentTotal: Int64 = 0
         var baselineTotal: Int64 = 0
         for t in transactions where t.countsTowardTotals {
-            guard t.amount.currency == currency, t.type == .expense else { continue }
-            if containsHalfOpen(t.occurredAt, current) { currentTotal += t.amount.minorUnits }
-            if containsHalfOpen(t.occurredAt, baseline) { baselineTotal += t.amount.minorUnits }
+            guard t.type == .expense else { continue }
+            guard let settled = settledMinor(for: t, base: currency) else { continue }
+            if containsHalfOpen(t.occurredAt, current) { currentTotal += settled }
+            if containsHalfOpen(t.occurredAt, baseline) { baselineTotal += settled }
         }
         guard baselineTotal > 0 else { return nil } // 数据不足 → 不下结论（D 级数据充分性）
         let scale = Double(baselineDays) / Double(currentDays)
@@ -192,10 +214,11 @@ public enum SpendingEngine {
         var currentByCategory: [String: Int64] = [:]
         var baselineByCategory: [String: Int64] = [:]
         for t in transactions where t.countsTowardTotals {
-            guard t.amount.currency == currency, t.type == .expense else { continue }
+            guard t.type == .expense else { continue }
+            guard let settled = settledMinor(for: t, base: currency) else { continue }
             let name = t.categoryID.flatMap { names[$0.rawValue] } ?? CategoryFallback.name
-            if containsHalfOpen(t.occurredAt, current) { currentByCategory[name, default: 0] += t.amount.minorUnits }
-            if containsHalfOpen(t.occurredAt, baseline) { baselineByCategory[name, default: 0] += t.amount.minorUnits }
+            if containsHalfOpen(t.occurredAt, current) { currentByCategory[name, default: 0] += settled }
+            if containsHalfOpen(t.occurredAt, baseline) { baselineByCategory[name, default: 0] += settled }
         }
 
         // **基线要按同长度折算后再比**。
@@ -579,9 +602,10 @@ public enum ForecastEngine {
             let actualInterval = DateInterval(start: actualStart, duration: actualEnd.timeIntervalSince(actualStart))
             let actual = transactions.reduce(Int64(0)) { sum, t in
                 guard t.countsTowardTotals,
-                      t.amount.currency == currency, t.type == .expense,
-                      containsHalfOpen(t.occurredAt, actualInterval) else { return sum }
-                return sum + t.amount.minorUnits
+                      t.type == .expense,
+                      containsHalfOpen(t.occurredAt, actualInterval),
+                      let settled = settledMinor(for: t, base: currency) else { return sum }
+                return sum + settled
             }
             guard actual > 0 else { continue }
 

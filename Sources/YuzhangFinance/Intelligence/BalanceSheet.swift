@@ -220,11 +220,12 @@ public enum SavingsEngine {
         var income: Int64 = 0
         var expense: Int64 = 0
         for t in transactions where t.countsTowardTotals {
-            guard t.amount.currency == currency, containsHalfOpen(t.occurredAt, period) else { continue }
+            guard containsHalfOpen(t.occurredAt, period),
+                  let settled = settledMinor(for: t, base: currency) else { continue }
             switch t.type {
-            case .income: income += t.amount.minorUnits
-            case .expense: expense += t.amount.minorUnits
-            case .refund: expense -= t.amount.minorUnits   // 退款冲减支出（与 CashflowEngine 同口径）
+            case .income: income += settled
+            case .expense: expense += settled
+            case .refund: expense -= settled   // 退款冲减支出（与 CashflowEngine 同口径）
             case .transfer: break                          // 转账中性（INV）
             case .adjustment: break                        // 余额校准改余额，不改收支（INV-02：校准不是消费）
             }

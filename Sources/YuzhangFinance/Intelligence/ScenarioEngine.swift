@@ -121,12 +121,13 @@ public enum ScenarioEngine {
         var income: Double = 0
         var expense: Double = 0
         for t in transactions where t.countsTowardTotals {
-            guard t.amount.currency == currency, t.type != .transfer, containsHalfOpen(t.occurredAt, interval) else { continue }
-            if t.type == .income { income += Double(t.amount.minorUnits) }
-            if t.type == .expense { expense += Double(t.amount.minorUnits) }
+            guard t.type != .transfer, containsHalfOpen(t.occurredAt, interval),
+                  let settled = settledMinor(for: t, base: currency) else { continue }
+            if t.type == .income { income += Double(settled) }
+            if t.type == .expense { expense += Double(settled) }
             // **退款冲减支出**（C-21）：修前 `.refund` 两个分支都不进，情景推演里
             // 退款对净节奏贡献 0——与现金流口径（`.refund: expense -= …`）不一致。
-            if t.type == .refund { expense -= Double(t.amount.minorUnits) }
+            if t.type == .refund { expense -= Double(settled) }
         }
         return (income - expense) / 30.0
     }

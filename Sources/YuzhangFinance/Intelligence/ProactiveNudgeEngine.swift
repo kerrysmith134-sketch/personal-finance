@@ -357,10 +357,11 @@ public enum ProactiveNudgeEngine {
         let windowEnd = lastPayday.addingTimeInterval(7 * 86_400)
         var inWindow: Int64 = 0, inCycle: Int64 = 0
         for t in transactions where t.countsTowardTotals {
-            guard t.type == .expense, t.amount.currency == currency,
-                  t.occurredAt >= cycleStart, t.occurredAt < now else { continue }
-            inCycle += t.amount.minorUnits
-            if t.occurredAt < windowEnd { inWindow += t.amount.minorUnits }
+            guard t.type == .expense,
+                  t.occurredAt >= cycleStart, t.occurredAt < now,
+                  let settled = settledMinor(for: t, base: currency) else { continue }
+            inCycle += settled
+            if t.occurredAt < windowEnd { inWindow += settled }
         }
         guard inCycle > 0 else { return [] }
         let share = Double(inWindow) / Double(inCycle) * 100
@@ -406,7 +407,7 @@ public enum ProactiveNudgeEngine {
         let evidence = itemizedEvidence(
             transactions.filter { t in
                 guard t.countsTowardTotals, t.type == .expense,
-                      t.amount.currency == currency,
+                      settledMinor(for: t, base: currency) != nil,
                       period.contains(t.occurredAt) else { return false }
                 let weekday = calendar.component(.weekday, from: t.occurredAt)
                 return weekday == 1 || weekday == 7

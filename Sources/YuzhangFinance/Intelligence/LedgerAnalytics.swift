@@ -56,11 +56,12 @@ public enum LedgerAnalytics {
         var income: Int64 = 0
         var expense: Int64 = 0
         for t in transactions where t.countsTowardTotals {
-            guard t.amount.currency == currency, containsHalfOpen(t.occurredAt, interval) else { continue }
+            guard containsHalfOpen(t.occurredAt, interval) else { continue }
+            guard let settled = settledMinor(for: t, base: currency) else { continue }
             switch t.type {
-            case .income: income += t.amount.minorUnits
-            case .expense: expense += t.amount.minorUnits
-            case .refund: expense -= t.amount.minorUnits
+            case .income: income += settled
+            case .expense: expense += settled
+            case .refund: expense -= settled
             case .transfer, .adjustment: break // 转账中性（INV）；校准改余额不改收支
             }
         }
@@ -100,10 +101,11 @@ public enum LedgerAnalytics {
         func bucket(_ interval: DateInterval) -> [String: Int64] {
             var result: [String: Int64] = [:]
             for t in transactions where t.countsTowardTotals {
-                guard t.type == .expense, t.amount.currency == currency,
-                      containsHalfOpen(t.occurredAt, interval) else { continue }
+                guard t.type == .expense,
+                      containsHalfOpen(t.occurredAt, interval),
+                      let settled = settledMinor(for: t, base: currency) else { continue }
                 let name = t.categoryID.flatMap { nameByID[$0] } ?? Knowledge.fallbackCategory
-                result[name, default: 0] += t.amount.minorUnits
+                result[name, default: 0] += settled
             }
             return result
         }
@@ -135,11 +137,12 @@ public enum LedgerAnalytics {
     ) -> [MerchantRank] {
         var byName: [String: (amount: Int64, count: Int)] = [:]
         for t in transactions where t.countsTowardTotals {
-            guard t.type == .expense, t.amount.currency == currency,
+            guard t.type == .expense,
                   containsHalfOpen(t.occurredAt, period),
+                  let settled = settledMinor(for: t, base: currency),
                   let mid = t.merchantID, let name = merchantNames[mid] else { continue }
             var entry = byName[name] ?? (0, 0)
-            entry.amount += t.amount.minorUnits
+            entry.amount += settled
             entry.count += 1
             byName[name] = entry
         }
@@ -162,9 +165,10 @@ public enum LedgerAnalytics {
         var weekdayTotal: Int64 = 0, weekdayDays = 0, weekendTotal: Int64 = 0, weekendDays = 0
         var dayBuckets: [Date: Int64] = [:]
         for t in transactions where t.countsTowardTotals {
-            guard t.type == .expense, t.amount.currency == currency,
-                  containsHalfOpen(t.occurredAt, period) else { continue }
-            dayBuckets[calendar.startOfDay(for: t.occurredAt), default: 0] += t.amount.minorUnits
+            guard t.type == .expense,
+                  containsHalfOpen(t.occurredAt, period),
+                  let settled = settledMinor(for: t, base: currency) else { continue }
+            dayBuckets[calendar.startOfDay(for: t.occurredAt), default: 0] += settled
         }
         for (day, total) in dayBuckets {
             let weekday = calendar.component(.weekday, from: day)
@@ -192,9 +196,10 @@ public enum LedgerAnalytics {
         calendar.timeZone = timeZone
         var dayBuckets: [Date: Int64] = [:]
         for t in transactions where t.countsTowardTotals {
-            guard t.type == .expense, t.amount.currency == currency,
-                  containsHalfOpen(t.occurredAt, period) else { continue }
-            dayBuckets[calendar.startOfDay(for: t.occurredAt), default: 0] += t.amount.minorUnits
+            guard t.type == .expense,
+                  containsHalfOpen(t.occurredAt, period),
+                  let settled = settledMinor(for: t, base: currency) else { continue }
+            dayBuckets[calendar.startOfDay(for: t.occurredAt), default: 0] += settled
         }
         let amounts = dayBuckets.values.sorted()
         guard amounts.count >= minSampleDays else { return [] }   // 冷启动不出强异常
@@ -220,12 +225,13 @@ public enum LedgerAnalytics {
         calendar.timeZone = timeZone
         var daily: [Date: Int64] = [:]
         for t in transactions where t.countsTowardTotals {
-            guard t.amount.currency == currency, containsHalfOpen(t.occurredAt, period) else { continue }
+            guard containsHalfOpen(t.occurredAt, period),
+                  let settled = settledMinor(for: t, base: currency) else { continue }
             let day = calendar.startOfDay(for: t.occurredAt)
             switch t.type {
-            case .income: daily[day, default: 0] += t.amount.minorUnits
-            case .expense: daily[day, default: 0] -= t.amount.minorUnits
-            case .refund: daily[day, default: 0] += t.amount.minorUnits
+            case .income: daily[day, default: 0] += settled
+            case .expense: daily[day, default: 0] -= settled
+            case .refund: daily[day, default: 0] += settled
             case .transfer, .adjustment: break // 转账中性；校准改余额不是储蓄流水
             }
         }
@@ -271,9 +277,9 @@ public extension LedgerAnalytics {
                 // 于是趋势图上的柱子加起来比它上方的"支出合计"多出退款那一笔
                 // （同一页两个数不一致，用户一眼就能看到）。与 CashflowEngine 口径一致。
                 guard t.type == .expense || t.type == .refund,
-                      t.amount.currency == currency,
-                      containsHalfOpen(t.occurredAt, period) else { continue }
-                let signed = t.type == .refund ? -t.amount.minorUnits : t.amount.minorUnits
+                      containsHalfOpen(t.occurredAt, period),
+                      let settled = settledMinor(for: t, base: currency) else { continue }
+                let signed = t.type == .refund ? -settled : settled
                 buckets[calendar.startOfDay(for: t.occurredAt), default: 0] += signed
             }
             return buckets
