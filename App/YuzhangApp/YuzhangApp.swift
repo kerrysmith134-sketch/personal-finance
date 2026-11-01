@@ -1859,6 +1859,11 @@ final class AppModel: RecordOrchestrationHost {
             aiInsight = insight
             aiInsightCacheKey = cacheKey
             Self.persistDailyInsight(insight, key: cacheKey)
+            // AI 拿到结论后**覆盖**当天已排好的规则简报（同 identifier），
+            // 否则用户明早收到的仍是阈值规则那句话——AI 等于白跑。
+            if insight != nil {
+                await maybeNotifyPrimaryInsight(force: true)
+            }
         } catch {
             // 明确回落：宁可没有 AI 文案，也不留一条没过防火墙的。
             aiInsight = nil
@@ -3240,27 +3245,21 @@ final class AppModel: RecordOrchestrationHost {
         }
     }
 
-    private func maybeNotifyPrimaryInsight() async {
+    /// 每日简报推送。
+    ///
+    /// - Parameter force: AI 洞察生成后要**覆盖**当天已排好的规则简报（同 identifier 覆盖），
+    ///   否则用户收到的永远是阈值规则那句话，AI 等于白跑。
+    private func maybeNotifyPrimaryInsight(force: Bool = false) async {
         guard weeklyPushEnabled, accounts.isEmpty == false else { return }
         // 档位驱动（U3）：洞察档 =「只看不说」→ 每日简报也不推。
         // 此前「自主授权」里的 insight/reminder 档位没有任何打扰路径读它。
         guard autonomy.level(for: .insight) != .observe else { return }
         let key = "yuzhang.lastNotify.day"
         let today = Int(Date().timeIntervalSince1970 / 86_400)
-        guard UserDefaults.standard.integer(forKey: key) != today else { return }
+        if !force, UserDefaults.standard.integer(forKey: key) == today { return }
 
-        let recurring = RecurringEngine.detect(transactions: transactions, categories: categories, currency: .cny, reference: Date())
-        let goals = (try? await store?.fetchGoals()) ?? []
-        let brief = BriefEngine.brief(
-            transactions: transactions, goals: goals, recurring: recurring,
-            // 每日简报的"本月"同样走唯一实现（手写会漏掉此刻，与首页/Ask 不一致）
-            current: currentMonthToDateInterval(reference: Date(), calendar: calendar),
-            baseline: DateInterval(start: calendar.date(byAdding: .month, value: -1, to: calendar.date(from: calendar.dateComponents([.year, .month], from: Date())) ?? Date()) ?? Date(), duration: 30 * 86_400),
-            currency: .cny, timeZone: timeZone, reference: Date()
-        )
-        guard let primary = brief.items.first(where: { $0.tier == .primary }) else { return }
         // **发布门**（B-40/B-43）：通知里的一句话是"发布给用户的结论"，
-        // 数据不完整时不该发确定性数字。
+        // 数据不完整时不该发确定性数字。放在最前面，AI 与规则两条路共用同一道门。
         let trustSnapshot = financialSnapshot.flatMap {
             ($0.ledgerVersion == ledgerVersion && $0.ledgerGeneration == ledgerGeneration) ? $0 : nil
         }
@@ -3269,7 +3268,28 @@ final class AppModel: RecordOrchestrationHost {
             YuzhangLog.info("账本数据不完整，今日提醒不发布数字")
             return
         }
-        let headline = verdict.allowsAssertiveNumbers ? primary.headline : "（数据不完整）" + primary.headline
+
+        // 优先用 AI 洞察：它看过分类构成/目标/订阅/预测，可能发现规则阈值看不见的事；
+        // 没有 AI（未配置/模型判断"没什么值得说"）才退回确定性简报。
+        let message: (title: String, body: String?)
+        if let insight = aiInsight {
+            message = (insight.headline, insight.detail)
+        } else {
+            let recurring = RecurringEngine.detect(transactions: transactions, categories: categories, currency: .cny, reference: Date())
+            let goals = (try? await store?.fetchGoals()) ?? []
+            let brief = BriefEngine.brief(
+                transactions: transactions, goals: goals, recurring: recurring,
+                // 每日简报的"本月"同样走唯一实现（手写会漏掉此刻，与首页/Ask 不一致）
+                current: currentMonthToDateInterval(reference: Date(), calendar: calendar),
+                baseline: DateInterval(start: calendar.date(byAdding: .month, value: -1, to: calendar.date(from: calendar.dateComponents([.year, .month], from: Date())) ?? Date()) ?? Date(), duration: 30 * 86_400),
+                currency: .cny, timeZone: timeZone, reference: Date()
+            )
+            // 规则简报没有重点就不打扰（"今天没什么事"不值得推一条通知）。
+            guard let primary = brief.items.first(where: { $0.tier == .primary }) else { return }
+            message = (primary.headline, primary.detail)
+        }
+        // 数据不完整时不给确定的断言（"（数据不完整）"前缀比不推更诚实）。
+        let headline = verdict.allowsAssertiveNumbers ? message.title : "（数据不完整）" + message.title
         let port = UserNotificationReminderPort()
         do {
             // 推在下一次 9:00，而不是"用户打开 App 后 60 秒"——
@@ -3277,7 +3297,9 @@ final class AppModel: RecordOrchestrationHost {
             // 深夜打开也会立刻弹。固定时点 + 固定标识符（同一天只留一条，重开覆盖）。
             let fireDate = DailyBriefSchedule.nextFireDate(from: Date(), calendar: calendar)
             try await port.scheduleDailyBrief(
-                title: headline, at: fireDate, identifier: "yuzhang.daily-brief"
+                title: headline,
+                body: verdict.allowsAssertiveNumbers ? message.body : nil,
+                at: fireDate, identifier: "yuzhang.daily-brief"
             )
             UserDefaults.standard.set(today, forKey: key)
             notificationPermissionDenied = false

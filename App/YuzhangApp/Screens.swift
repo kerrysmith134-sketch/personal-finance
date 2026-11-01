@@ -1085,13 +1085,20 @@ struct UserNotificationReminderPort: ReminderSchedulingPort {
     }
 
     /// 每日简报：**固定标识符**（同一天重复调用是覆盖而不是叠加），推在下一次 9:00。
-    func scheduleDailyBrief(title: String, at date: Date, identifier: String) async throws {
+    ///
+    /// `title` 是通知标题行（锁屏上最醒目的一行），`body` 是可选解释。
+    /// 分开传的理由：AI 洞察的 headline 与 detail 天然是这两段，
+    /// 而规则简报只有一句话——两者都要能落到同一套通知里。
+    func scheduleDailyBrief(
+        title: String, body: String? = nil, at date: Date, identifier: String
+    ) async throws {
         let center = UNUserNotificationCenter.current()
         let granted = try await center.requestAuthorization(options: [.alert, .sound])
         guard granted else { throw NotificationPermissionError.denied }
         let content = UNMutableNotificationContent()
         content.title = "语账"
-        content.body = title
+        // 标题行放结论（最长一行够读），解释放正文；没有解释时退回用结论当正文（老行为）。
+        content.body = body.map { "\(title)\n\($0)" } ?? title
         let components = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: date)
         let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
         try await center.add(UNNotificationRequest(identifier: identifier, content: content, trigger: trigger))
