@@ -25,6 +25,9 @@ public struct HomeState: Sendable {
 
     public let monthSpentMinor: Int64
     public let monthIncomeMinor: Int64
+    /// 上月流水（nil = 无上月数据/未装配）：本月为 0 时补上下文，让 0 变得可解释。
+    public let lastMonthExpenseMinor: Int64?
+    public let lastMonthIncomeMinor: Int64?
     public let safeToSpend: EstimateDisplay
     public let headline: String?      // AI Brief 第一行（「一切正常」可为 nil 摘要）
     public let ledgerVersion: Int64
@@ -33,11 +36,14 @@ public struct HomeState: Sendable {
 
     public init(
         monthSpentMinor: Int64, monthIncomeMinor: Int64,
+        lastMonthExpenseMinor: Int64? = nil, lastMonthIncomeMinor: Int64? = nil,
         safeToSpend: EstimateDisplay, headline: String?, ledgerVersion: Int64,
         explanation: SafeToSpendEngine.Explanation? = nil
     ) {
         self.monthSpentMinor = monthSpentMinor
         self.monthIncomeMinor = monthIncomeMinor
+        self.lastMonthExpenseMinor = lastMonthExpenseMinor
+        self.lastMonthIncomeMinor = lastMonthIncomeMinor
         self.safeToSpend = safeToSpend
         self.headline = headline
         self.ledgerVersion = ledgerVersion
@@ -64,9 +70,29 @@ public struct HomeState: Sendable {
     }
 
     /// 拒绝给数字时的引导语（告诉用户怎么才能拿到估算）。
+    ///
+    /// 文案必须与引擎的**真实门槛**一致（此前写"记满一周、设现金底线"——
+    /// 一周不够（引擎要 30 天历史或识别到固定支出），设现金底线也不解锁任何闸门，
+    /// 是两条假承诺；用户照做后依旧看不到数字，只会认为功能坏了）。
     public var unavailableGuidance: String? {
         guard case .unavailable = safeToSpend else { return nil }
-        return "先记满一周、或在「我的」里设一个现金底线，就能给出估算。"
+        return "继续记账约 30 天（或出现房租、订阅这类固定支出）后，这里就能给出估算。"
+    }
+
+    /// 本月一笔都没记时的流水行上下文（nil = 正常显示本月流水）。
+    ///
+    /// 月初/新装机时「本月已支出 ¥0 · 收入 ¥0」是对的，但用户会读成
+    /// "数据没接上"（实测反馈）。有上月数据时补一句上月实况，让 0 变得可解释。
+    public var zeroMonthContext: String? {
+        guard monthSpentMinor == 0, monthIncomeMinor == 0 else { return nil }
+        guard let lastExpense = lastMonthExpenseMinor, lastExpense > 0
+                || (lastMonthIncomeMinor ?? 0) > 0 else { return nil }
+        var text = "本月尚无记账"
+        text += " · 上月支出 \(YZMoney.format(minor: lastExpense))"
+        if let lastIncome = lastMonthIncomeMinor, lastIncome > 0 {
+            text += " · 收入 \(YZMoney.format(minor: lastIncome))"
+        }
+        return text
     }
 }
 

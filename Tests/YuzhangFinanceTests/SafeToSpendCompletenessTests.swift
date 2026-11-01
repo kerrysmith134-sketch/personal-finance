@@ -83,8 +83,13 @@ final class SafeToSpendCompletenessTests: XCTestCase {
 ///
 /// 审计原话：最该保守的用户（还没录房租/还款/保险）反而拿到偏高的"可放心花"，
 /// 而且只标了一个"约"字。区分两件事：
-///   · 用了 ≥60 天且没有周期项 → 确实没有固定支出（记 0，可给确定结论）；
+///   · 用了 ≥30 天且没有周期项 → 确实没有固定支出（记 0，可给确定结论）；
 ///   · 新用户/历史太短 → 义务未知 → **拒绝给数字**。
+///
+/// 门槛从 60 天收紧到 30 天（2026-11-01）：60 天意味着**头两个月首页旗舰数字
+/// 永远是"暂无法可靠估算"**（用户实测反馈）。30 天时周缴/双周缴已被识别，
+/// 月缴型即使未识别、"一个月毫无周期痕迹"也足以判 known；结果仍被 A-04
+/// 的估算项降级为「约」，不会冒充确定值。
 final class SafeToSpendObligationsAvailabilityTests: XCTestCase {
     private let tz = TimeZone(identifier: "Asia/Shanghai")!
     private func account(initial: Int64 = 3_000_000) -> Account {
@@ -116,12 +121,35 @@ final class SafeToSpendObligationsAvailabilityTests: XCTestCase {
                        "义务未知时不许给出可放心花（会把额度算高）")
     }
 
-    /// 用了 ≥60 天且没有周期项 → 认为确实没有固定支出 → 可以给确定结论。
+    /// 门槛边界：29 天仍拒给数字；30 天起视为已知零义务。
+    /// （2026-11-01 从 60 天收紧到 30 天：60 天意味着头两个月旗舰数字永远不可估算。）
+    func testObligationKnownThresholdIsThirtyDays() throws {
+        let now = Date()
+        let cash = account()
+        let justUnder = SafeToSpendInputBuilder.build(
+            transactions: [expense(daysAgo: 29, at: now), expense(daysAgo: 1, at: now)],
+            accounts: [cash], categories: [],
+            recurring: [], incomeModel: nil, goals: [],
+            bufferMinor: nil, reference: now, currency: .cny, snapshot: try snapshot(cash)
+        )
+        XCTAssertEqual(justUnder.obligationsAvailability, .unknown, "29 天还差一点——样本不足")
+
+        let justOver = SafeToSpendInputBuilder.build(
+            transactions: [expense(daysAgo: 31, at: now), expense(daysAgo: 1, at: now)],
+            accounts: [cash], categories: [],
+            recurring: [], incomeModel: nil, goals: [],
+            bufferMinor: nil, reference: now, currency: .cny, snapshot: try snapshot(cash)
+        )
+        XCTAssertEqual(justOver.obligationsAvailability, .known, "30 天起不再因义务未知拒绝给数")
+        XCTAssertNotEqual(SafeToSpendEngine.compute(justOver), .insufficientData)
+    }
+
+    /// 用了 ≥30 天且没有周期项 → 认为确实没有固定支出 → 可以给确定结论。
     func testEstablishedUserWithNoRecurringIsTreatedAsKnownZero() throws {
         let now = Date()
         let cash = account()
         let input = SafeToSpendInputBuilder.build(
-            transactions: [expense(daysAgo: 90, at: now), expense(daysAgo: 2, at: now)],
+            transactions: [expense(daysAgo: 35, at: now), expense(daysAgo: 2, at: now)],
             accounts: [cash], categories: [],
             recurring: [], incomeModel: nil, goals: [],
             bufferMinor: nil, reference: now, currency: .cny, snapshot: try snapshot(cash)

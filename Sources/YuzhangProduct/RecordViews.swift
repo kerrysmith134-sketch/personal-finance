@@ -397,9 +397,16 @@ public struct SafeToSpendCard: View {
             case .unavailable:
                 Text("暂无法可靠估算").font(YZTypography.title).foregroundStyle(.secondary)
             }
-            Text("本月已支出 \(YZMoney.format(minor: state.monthSpentMinor)) · 收入 \(YZMoney.format(minor: state.monthIncomeMinor))")
-                .font(YZTypography.meta)
-                .foregroundStyle(.secondary)
+            // 本月零流水时补上月实况（月初/新装机的 ¥0·¥0 会被读成"数据没接上"）。
+            if let context = state.zeroMonthContext {
+                Text(context)
+                    .font(YZTypography.meta)
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("本月已支出 \(YZMoney.format(minor: state.monthSpentMinor)) · 收入 \(YZMoney.format(minor: state.monthIncomeMinor))")
+                    .font(YZTypography.meta)
+                    .foregroundStyle(.secondary)
+            }
             // 规则抽在 `HomeState.deductionFootnote`（可单测）；这里只负责显示。
             if let footnote = state.deductionFootnote {
                 Text(footnote)
@@ -412,7 +419,7 @@ public struct SafeToSpendCard: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("可放心使用 \(spokenValue)，本月已支出 \(YZMoney.format(minor: state.monthSpentMinor))，收入 \(YZMoney.format(minor: state.monthIncomeMinor))")
+        .accessibilityLabel("可放心使用 \(spokenValue)，\(state.zeroMonthContext ?? "本月已支出 \(YZMoney.format(minor: state.monthSpentMinor))，收入 \(YZMoney.format(minor: state.monthIncomeMinor))")")
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(YZSpacing.large)
         .yzBrandCard(.strong)

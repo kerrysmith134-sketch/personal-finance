@@ -760,8 +760,14 @@ public enum SafeToSpendInputBuilder {
         }
 
         // **义务"未知"不等于"没有"**（C-08）：
-        // 用户用了 ≥60 天且没识别到周期项 → 我们认为他确实没有固定支出（记 0，可给确定结论）；
+        // 用户用了 ≥30 天且没识别到周期项 → 我们认为他确实没有固定支出（记 0，可给确定结论）；
         // 否则（新用户/历史太短）→ unknown，引擎拒绝给数字，而不是拿 0 算一个偏高的"可放心花"。
+        //
+        // 门槛曾是 60 天——后果是**头两个月首页旗舰数字永远是"暂无法可靠估算"**（用户实测：
+        // "一直是暂无法可靠估算，明明已经有很多记账数据"）。30 天的取舍：
+        // 周缴/双周缴（≥3 次样本）此时已被 RecurringEngine 识别；月缴要 ~60 天才够 3 次，
+        // 但一个月历史里毫无周期痕迹时，"大概没有大额固定支出"是合理 stance——
+        // 且结果仍会因收入/风险等估算项被标成「约」（A-04），不会冒充确定值。
         let historyDays: Double = {
             guard let earliest = transactions.map(\.occurredAt).min() else { return 0 }
             return max(0, reference.timeIntervalSince(earliest) / 86_400)
@@ -770,7 +776,7 @@ public enum SafeToSpendInputBuilder {
         // （例如全部已逾期），那也是"未来 30 天没有固定扣费"这个确定事实，而不是"不知道"。
         let hasRecurringSeries = recurring.contains { $0.currency == currency }
         let obligationsAvailability: SafeToSpendInput.InputAvailability =
-            (hasRecurringSeries || historyDays >= 60) ? .known : .unknown
+            (hasRecurringSeries || historyDays >= 30) ? .known : .unknown
         // 已知为零时用 0 而不是 nil：nil 会走"缺项按 0 + 约"，等于把两件事混成一件。
         let expectedObligations: Int64? = obligationsAvailability == .known ? obligations : nil
 

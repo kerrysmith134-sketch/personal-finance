@@ -876,6 +876,33 @@ final class AppModel: RecordOrchestrationHost {
         !integritySummary.isClean || integrityIssueSummary != nil
     }
 
+    /// 「可放心使用」链路的一行诊断（设置 → 关于）。
+    /// 用户报"一直是暂无法可靠估算"时，这一行能立刻分辨是哪个闸门挡的：
+    /// 交易数（数据在不在）→ 快照（余额来源）→ 完整性（发布门）→ 历史天数（义务闸门）。
+    var safeToSpendDiagnosis: String {
+        let snapshotOK = financialSnapshot.map {
+            $0.ledgerVersion == ledgerVersion && $0.ledgerGeneration == ledgerGeneration
+        } ?? false
+        let completeness: String
+        if let snap = financialSnapshot {
+            switch snap.completeness {
+            case .complete: completeness = "完整"
+            case .degraded: completeness = "有缺口"
+            case .unknown: completeness = "未知"
+            }
+        } else {
+            completeness = "无快照"
+        }
+        let historyDays: Int = {
+            guard let earliest = transactions.map(\.occurredAt).min() else { return 0 }
+            return max(0, Int(Date().timeIntervalSince(earliest) / 86_400))
+        }()
+        let hasRecurring = recurring.contains { $0.currency == .cny }
+        return "交易 \(transactions.count) 笔 · 余额快照 \(snapshotOK ? "✓" : "✗")"
+            + " · 完整性 \(completeness) · 历史 \(historyDays) 天"
+            + (hasRecurring ? " · 已识别固定支出" : " · 未识别固定支出")
+    }
+
     /// 当前正在执行的 Agent 运行 ID（供 `RecordingLLMGateway` 给模型调用打归属）。
     /// 用锁而不是 actor：provider 是同步闭包，会在任意异步点被调用。
     private let currentAgentRunID = OSAllocatedUnfairLock<UUID?>(initialState: nil)
@@ -2454,8 +2481,18 @@ final class AppModel: RecordOrchestrationHost {
     private func makeHomeState(version: Int64) -> HomeState {
         // 本月区间走**唯一实现**（此前这里用 now - monthStart，"此刻"那一刻记的账会落在界外，
         // 于是首页与 Ask / 可放心使用口径不一致）
-        let period = currentMonthToDateInterval(reference: Date(), calendar: calendar)
+        let now = Date()
+        let period = currentMonthToDateInterval(reference: now, calendar: calendar)
         let flow = CashflowEngine.cashflow(transactions: transactions, period: period, currency: .cny)
+
+        // 上月流水：本月为 0 时卡片要能解释"为什么是 0"（月初/新装机的 ¥0·¥0 会被读成"数据没接上"）。
+        let lastFlow: CashflowSummary? = {
+            guard let thisMonthStart = calendar.date(from: calendar.dateComponents([.year, .month], from: now)),
+                  let lastMonthStart = calendar.date(byAdding: .month, value: -1, to: thisMonthStart) else { return nil }
+            let lastPeriod = DateInterval(start: lastMonthStart, end: thisMonthStart)
+            let f = CashflowEngine.cashflow(transactions: transactions, period: lastPeriod, currency: .cny)
+            return (f.expenseMinor > 0 || f.incomeMinor > 0) ? f : nil
+        }()
 
         // Safe-to-Spend 输入装配走共享构建器（全项目唯一口径；首页/Siri/Agent 三处共用）
         // 余额来自快照（版本必须与本次发布一致；不一致视为不可信，交给引擎拒绝给数）
@@ -2465,7 +2502,7 @@ final class AppModel: RecordOrchestrationHost {
         let input = SafeToSpendInputBuilder.build(
             transactions: transactions, accounts: accounts, categories: categories,
             recurring: recurring, incomeModel: incomeModel, goals: goalProgress.map(\.goal),
-            bufferMinor: bufferMinor, reference: Date(), currency: .cny, calendar: calendar,
+            bufferMinor: bufferMinor, reference: now, currency: .cny, calendar: calendar,
             snapshot: usableSnapshot
         )
         let estimate = SafeToSpendEngine.compute(input)
@@ -2480,6 +2517,8 @@ final class AppModel: RecordOrchestrationHost {
         return HomeState(
             monthSpentMinor: flow.expenseMinor,
             monthIncomeMinor: flow.incomeMinor,
+            lastMonthExpenseMinor: lastFlow?.expenseMinor,
+            lastMonthIncomeMinor: lastFlow?.incomeMinor,
             safeToSpend: display,
             headline: primaryHeadline,
             ledgerVersion: version,

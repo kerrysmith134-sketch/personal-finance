@@ -736,6 +736,14 @@ struct AboutPrivacyScreen: View {
                 if let stages = LaunchMetrics.lastStagesSummary {
                     Text(stages).font(YZTypography.meta).foregroundStyle(.secondary)
                 }
+                // 「可放心使用」链路诊断：用户报"一直暂无法可靠估算"时，
+                // 这一行截图就能定位是哪个闸门挡的（数据/快照/完整性/历史天数）。
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("可放心使用诊断")
+                        .font(YZTypography.meta).foregroundStyle(.secondary)
+                    Text(model.safeToSpendDiagnosis)
+                        .font(YZTypography.micro).foregroundStyle(.tertiary)
+                }
             } header: {
                 Text("关于")
             }
