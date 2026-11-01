@@ -17,14 +17,21 @@ public struct ProposedAction: Hashable, Sendable, Identifiable {
     public enum Kind: String, Sendable {
         /// 冲销一笔疑似重复的记录（保留更早的那笔）。
         case reverseDuplicate
+        /// 给若干笔未分类支出应用同一个分类（不改金额）。
+        case classifyUncategorized
+    }
+
+    /// 动作的具体载荷。用枚举而不是一堆可选字段：
+    /// 让"这类动作需要什么"在类型上就写清楚，调用方不会漏参数。
+    public enum Payload: Hashable, Sendable {
+        case reverseDuplicate(target: TransactionID, keep: TransactionID)
+        /// 要归类的交易（目标分类由 AI 在消息里给出，并由调用方校验是本机真实分类）。
+        case classifyUncategorized(transactions: [TransactionID])
     }
 
     public let id: String
     public let kind: Kind
-    /// 要冲销的那笔（较晚录入的）。
-    public let targetTransactionID: TransactionID
-    /// 保留的那笔（较早录入的）。
-    public let keepTransactionID: TransactionID
+    public let payload: Payload
     public let amountMinor: Int64
     public let currency: CurrencyCode
     public let occurredAt: Date
@@ -34,18 +41,35 @@ public struct ProposedAction: Hashable, Sendable, Identifiable {
     public let evidence: [String]
 
     public init(
-        id: String, kind: Kind, targetTransactionID: TransactionID, keepTransactionID: TransactionID,
+        id: String, kind: Kind, payload: Payload,
         amountMinor: Int64, currency: CurrencyCode, occurredAt: Date, label: String, evidence: [String]
     ) {
         self.id = id
         self.kind = kind
-        self.targetTransactionID = targetTransactionID
-        self.keepTransactionID = keepTransactionID
+        self.payload = payload
         self.amountMinor = amountMinor
         self.currency = currency
         self.occurredAt = occurredAt
         self.label = label
         self.evidence = evidence
+    }
+
+    /// 冲销类动作的"被冲销的那笔"（其它类型为 nil）。
+    public var duplicateTarget: TransactionID? {
+        if case .reverseDuplicate(let target, _) = payload { return target }
+        return nil
+    }
+
+    /// 冲销类动作的"保留的那笔"。
+    public var duplicateKeep: TransactionID? {
+        if case .reverseDuplicate(_, let keep) = payload { return keep }
+        return nil
+    }
+
+    /// 归类类动作波及的交易。
+    public var uncategorizedTransactions: [TransactionID]? {
+        if case .classifyUncategorized(let transactions) = payload { return transactions }
+        return nil
     }
 }
 
@@ -103,8 +127,7 @@ public enum ActionProposalEngine {
                 proposals.append(ProposedAction(
                     id: "dup:\(candidate.id.rawValue.uuidString)",
                     kind: .reverseDuplicate,
-                    targetTransactionID: candidate.id,
-                    keepTransactionID: anchor.id,
+                    payload: .reverseDuplicate(target: candidate.id, keep: anchor.id),
                     amountMinor: key.amount,
                     currency: key.currency,
                     occurredAt: candidate.occurredAt,
@@ -120,6 +143,59 @@ public enum ActionProposalEngine {
         }
         // 稳定顺序（同金额同时刻不确定时的可复现性）。
         return proposals.sorted { $0.id < $1.id }
+    }
+
+    /// 找"还没分类"的支出，按标签聚成一批 → 提议一键归类。
+    ///
+    /// 为什么按标签聚合而不是逐笔：用户面对 20 笔待分类只会关掉通知。
+    /// 一批同类（同一家店/同一个习惯）一次确认，才可能被真正处理。
+    /// 目标分类由 AI 给出（它擅长这个），但必须逐字来自本机分类名单。
+    public static func uncategorizedCandidates(
+        transactions: [Transaction],
+        merchantNames: [MerchantID: String] = [:],
+        reference: Date = Date(),
+        lookbackDays: Int = 90,
+        maxTransactions: Int = 5
+    ) -> [ProposedAction] {
+        let cutoff = reference.addingTimeInterval(-Double(lookbackDays) * 86_400)
+        let pending = transactions.filter {
+            $0.countsTowardTotals && $0.type == .expense
+                && $0.categoryID == nil
+                && $0.occurredAt >= cutoff
+        }
+        guard !pending.isEmpty else { return [] }
+
+        var groups: [String: [Transaction]] = [:]
+        for transaction in pending {
+            groups[label(for: transaction, merchantNames: merchantNames, categoryNames: [:]), default: []]
+                .append(transaction)
+        }
+        // 挑最大的一组（笔数优先，其次金额）——一次只提一件，不要刷屏。
+        guard let (name, group) = groups.max(by: { lhs, rhs in
+            if lhs.value.count != rhs.value.count { return lhs.value.count < rhs.value.count }
+            let l = lhs.value.reduce(Int64(0)) { $0 + $1.amount.minorUnits }
+            let r = rhs.value.reduce(Int64(0)) { $0 + $1.amount.minorUnits }
+            return l < r
+        }) else { return [] }
+
+        let sorted = group.sorted { $0.occurredAt > $1.occurredAt }
+        let chosen = Array(sorted.prefix(maxTransactions))
+        let total = group.reduce(Int64(0)) { $0 + $1.amount.minorUnits }
+        let currency = group.first?.amount.currency ?? .cny
+        return [ProposedAction(
+            id: "uncat:\(name)",
+            kind: .classifyUncategorized,
+            payload: .classifyUncategorized(transactions: chosen.map(\.id)),
+            amountMinor: total,
+            currency: currency,
+            occurredAt: sorted.first?.occurredAt ?? reference,
+            label: name,
+            evidence: [
+                "「\(name)」有 \(group.count) 笔支出没有分类，合计 \(MoneyText.format(minor: total, currencyCode: currency.rawValue, minorUnitScale: currency.minorUnitScale))",
+                "最近一笔在 \(DateText.monthDay(sorted.first?.occurredAt ?? reference))",
+                "本次会处理其中 \(chosen.count) 笔",
+            ]
+        )]
     }
 
     static func label(

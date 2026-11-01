@@ -104,6 +104,71 @@ public struct SmartCategorizer: Sendable {
         )
     }
 
+    // MARK: - 批量（一句话记多笔时只调一次模型）
+
+    /// 批量结果的一行。`index` 与输入顺序一一对应（从 1 开始，便于模型数数）。
+    public struct BatchResult: Codable, Sendable, Equatable {
+        public let index: Int
+        public let guesses: [CategoryGuess]
+        public let reason: String?
+    }
+
+    struct BatchResponse: Codable {
+        let results: [BatchResult]
+    }
+
+    /// 一次调用给多句话分类。
+    ///
+    /// 为什么要批量：免费额度 rpm=10，"一句话记五笔"若逐条调用会瞬间打满额度，
+    /// 后面的记账就开始静默回落规则——用户看到的是"AI 时灵时不灵"。
+    /// 批量后一次请求覆盖整批，额度只花 1 次。
+    ///
+    /// 返回与 `texts` 等长的数组；模型漏答/答飞的条目返回空猜测（调用方回落规则）。
+    public func categorizeBatch(
+        texts: [String],
+        ruleHints: [String?],
+        categories: [String]
+    ) async throws -> [SmartCategorization] {
+        guard !categories.isEmpty else { throw SmartCategorizerError.emptyCategoryList }
+        guard !texts.isEmpty else { return [] }
+
+        let system = """
+        你是记账分类器。给你若干条记账描述（编号 1…N）和本机现有的分类名单。
+        为**每一条**选出最可能的 1-2 个分类。
+        只输出 JSON：{"results":[{"index":1,"guesses":[{"name":"分类名","confidence":0.0}],"reason":"一句话理由"}]}
+        规则：name 必须从名单里**逐字**选（不要改写、不要自创）；每条最多 2 个、按可能性降序；
+        confidence 是 0-1 的自报把握；必须覆盖全部编号；不在名单里选 = 无效。
+        """
+        var user = "分类名单（只许从这里**逐字**选）：\(categories.joined(separator: "、"))\n"
+        for (offset, text) in texts.enumerated() {
+            let hint = offset < ruleHints.count ? ruleHints[offset] : nil
+            user += "\n\(offset + 1). \(text)"
+            if let hint { user += "（本机规则初步判为：\(hint)）" }
+        }
+
+        let response: BatchResponse = try await gateway.generate(request: StructuredLLMRequest(
+            promptVersion: "smart-categorize-batch-1",
+            schemaVersion: "category-guess-batch-1",
+            systemPrompt: system,
+            userContent: user,
+            model: ModelDescriptor(provider: "gateway", model: "router", version: nil),
+            maxTokens: 300 + 120 * texts.count
+        ))
+
+        let allowed = Set(categories)
+        var byIndex: [Int: SmartCategorization] = [:]
+        for item in response.results {
+            // 防火墙：同样只保留逐字命中本机名单的猜测
+            let verified = item.guesses
+                .filter { allowed.contains($0.name) }
+                .sorted { $0.confidence > $1.confidence }
+            byIndex[item.index] = SmartCategorization(
+                guesses: Array(verified.prefix(2)), reason: item.reason
+            )
+        }
+        return texts.indices.map { byIndex[$0 + 1] ?? SmartCategorization(guesses: [], reason: nil) }
+    }
+
     /// 便捷判定：云端主猜测是否应当**覆盖**本地规则的分类。
     /// 覆盖条件：置信度达门槛，且与规则判定不同（相同就不用折腾）。
     public static func shouldAdopt(_ categorization: SmartCategorization, ruleCategory: String?) -> Bool {

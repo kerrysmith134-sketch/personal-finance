@@ -1875,11 +1875,16 @@ final class AppModel: RecordOrchestrationHost {
     @MainActor
     func refreshActionProposal() async {
         // 免费额度有限：候选为空就不必问模型。
-        let candidates = ActionProposalEngine.duplicateCandidates(
-            transactions: transactions,
-            merchantNames: merchantNames,
-            categoryNames: Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0.name) })
-        ).filter { !Self.isProposalDismissed($0.id) }
+        // 顺序即优先级：重复记账（涉及金额错）优先于未分类（只是整理）。
+        let categoryNamesByID = Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0.name) })
+        let duplicates = ActionProposalEngine.duplicateCandidates(
+            transactions: transactions, merchantNames: merchantNames,
+            categoryNames: categoryNamesByID
+        )
+        let uncategorized = ActionProposalEngine.uncategorizedCandidates(
+            transactions: transactions, merchantNames: merchantNames
+        )
+        let candidates = (duplicates + uncategorized).filter { !Self.isProposalDismissed($0.id) }
         aiProposalCandidates = candidates
         guard smartCategorizationActive, !candidates.isEmpty,
               let gateway = buildSmartCategorizationGateway() else {
@@ -1887,22 +1892,41 @@ final class AppModel: RecordOrchestrationHost {
             return
         }
         do {
-            aiProposal = try await ActionProposalAgent(gateway: gateway).propose(candidates: candidates)
+            aiProposal = try await ActionProposalAgent(gateway: gateway).propose(
+                candidates: candidates, categories: categories.map(\.name)
+            )
         } catch {
             // 措辞失败也要能提议：用确定性文案（用户看到的仍是同一张单子）。
-            aiProposal = Self.fallbackProposalMessage(candidates[0])
+            // 但归类类**没有目标分类就无法执行**——本地不替用户猜分类，
+            // 与其摆一个点了没用的按钮，不如这次不提（下次刷新再试）。
+            if candidates[0].kind == .classifyUncategorized {
+                aiProposal = nil
+            } else {
+                aiProposal = Self.fallbackProposalMessage(candidates[0])
+            }
             YuzhangLog.info("提议措辞回落确定性文案：\(String(describing: error))")
         }
     }
 
     /// 模型不可用时的确定性措辞（保证"能做事"不依赖模型）。
     nonisolated static func fallbackProposalMessage(_ action: ProposedAction) -> ActionProposalMessage {
-        ActionProposalMessage(
-            proposalID: action.id,
-            headline: "「\(action.label)」可能有重复记账",
-            detail: "同一金额在 \(action.evidence.count > 1 ? "很短时间" : "短时间内")内记了两次。"
-                + "如果是同一笔，冲销后一笔；确实是两笔就点「不用了」，我不会再提。"
-        )
+        switch action.kind {
+        case .reverseDuplicate:
+            return ActionProposalMessage(
+                proposalID: action.id,
+                headline: "「\(action.label)」可能有重复记账",
+                detail: "同一金额在很短时间里记了两次。如果是同一笔，冲销后一笔；"
+                    + "确实是两笔就点「不用了」，我不会再提。"
+            )
+        case .classifyUncategorized:
+            // 不知道目标分类时不替他猜——给一个"去整理"的动作入口而不是随便塞一个分类。
+            return ActionProposalMessage(
+                proposalID: action.id,
+                headline: "「\(action.label)」还有支出没分类",
+                detail: "这些支出还没归类，归类后报表才能算准。点「去整理」自己选，或先放着。",
+                categoryName: nil
+            )
+        }
     }
 
     @MainActor
@@ -1911,11 +1935,46 @@ final class AppModel: RecordOrchestrationHost {
             notice("这条提议已经失效了（账本可能变过），刷新后再看。", isError: true)
             return
         }
-        // 走既有冲销链路：留痕、可审计、余额与统计同源。
-        await correct(transactionID: action.targetTransactionID, mode: .reverse, reason: "重复记账（AI 提议，用户确认）")
-        Self.dismissProposal(action.id)
-        aiProposal = nil
-        notice("已冲销重复的一笔（保留较早录入的）")
+        switch action.payload {
+        case .reverseDuplicate(let target, _):
+            // 走既有冲销链路：留痕、可审计、余额与统计同源。
+            await correct(
+                transactionID: target, mode: .reverse,
+                reason: "重复记账（AI 提议，用户确认）"
+            )
+            Self.dismissProposal(action.id)
+            aiProposal = nil
+            notice("已冲销重复的一笔（保留较早录入的）")
+
+        case .classifyUncategorized(let ids):
+            // 归类只改分类、不动金额（INV-02：分类是元数据，不是账本事实）。
+            guard let name = message.categoryName,
+                  let category = categories.first(where: { $0.name == name }) else {
+                notice("这次没有可用的分类建议，请到账本页手动归类。", isError: true)
+                return
+            }
+            guard let store = readyStore() else { return }
+            var applied = 0
+            for id in ids {
+                guard let transaction = transactions.first(where: { $0.id == id }) else { continue }
+                do {
+                    try await store.updateTransactionMetadata(
+                        id, categoryID: category.id, note: transaction.note
+                    )
+                    applied += 1
+                } catch {
+                    YuzhangLog.warning("提议归类失败：\(error)")
+                }
+            }
+            Self.dismissProposal(action.id)
+            aiProposal = nil
+            await refresh()
+            if applied > 0 {
+                notice("已把 \(applied) 笔记为「\(name)」")
+            } else {
+                notice("这几笔没有归类成功，请到账本页手动处理。", isError: true)
+            }
+        }
     }
 
     @MainActor
@@ -4296,17 +4355,37 @@ final class AppModel: RecordOrchestrationHost {
         // 云端智能分类（默认承载；失败/未配置回落规则——绝不挡记账）
         // 走独立通路：归类不受 Pro 门控，配好 Key 就生效（含免费用户）。
         var drafts = result.drafts
-        if smartCategorizationActive {
-            var guessesByIndex: [Int: ([CategoryGuess], String?)] = [:]
+        if smartCategorizationActive, let gateway = buildSmartCategorizationGateway() {
+            let names = categories.map(\.name)
             let segments = ChineseRuleParser.splitIntoEntrySegments(text)
-            for index in drafts.indices {
-                let segmentText = drafts.count == 1 ? text
+            func segmentText(_ index: Int) -> String {
+                drafts.count == 1 ? text
                     : (index < segments.count ? segments[index] : drafts[index].extraction.merchant ?? text)
-                let (refined, guesses, reason) = await refineCategoryWithCloud(drafts[index], text: segmentText)
-                drafts[index] = refined
-                if !guesses.isEmpty { guessesByIndex[index] = (guesses, reason) }
             }
-            if !guessesByIndex.isEmpty { refinedGuesses = guessesByIndex }
+            // 学习命中的（`matchedLearnedKeyword`）不再问模型：那是用户自己教过的答案，
+            // 问一次既浪费额度又可能把正确答案覆盖掉。
+            let needsAI = drafts.indices.filter { drafts[$0].matchedLearnedKeyword == nil }
+            if !names.isEmpty, !needsAI.isEmpty {
+                do {
+                    let results = try await SmartCategorizer(gateway: gateway).categorizeBatch(
+                        texts: needsAI.map(segmentText),
+                        ruleHints: needsAI.map { drafts[$0].extraction.category },
+                        categories: names
+                    )
+                    var guessesByIndex: [Int: ([CategoryGuess], String?)] = [:]
+                    for (offset, draftIndex) in needsAI.enumerated() where offset < results.count {
+                        drafts[draftIndex] = applyCloudCategorization(results[offset], to: drafts[draftIndex])
+                        if !results[offset].guesses.isEmpty {
+                            guessesByIndex[draftIndex] = (results[offset].guesses, results[offset].reason)
+                        }
+                    }
+                    refinedGuesses = guessesByIndex.isEmpty ? nil : guessesByIndex
+                } catch {
+                    // 整批失败 → 全部保留规则结果（绝不挡记账）。批量把 N 次失败收成 1 次。
+                    YuzhangLog.info("云端分类批量回落规则：\(String(describing: error))")
+                    refinedGuesses = nil
+                }
+            }
         }
         return drafts
     }
@@ -4315,48 +4394,37 @@ final class AppModel: RecordOrchestrationHost {
     /// 批次键：RecordOrchestration 入队后按顺序对齐 pendingDrafts 尾部。
     var refinedGuesses: [Int: ([CategoryGuess], String?)]?
 
-    /// 云端智能分类增强（用户拍板：AI 功能默认由云端承载，规则回落）。
-    /// 返回 (草稿, 候选, 理由)；任何失败静默回落规则结果——AI 增强绝不挡记账。
-    private func refineCategoryWithCloud(
-        _ draft: TransactionDraft, text: String
-    ) async -> (TransactionDraft, [CategoryGuess], String?) {
-        guard let gateway = buildSmartCategorizationGateway() else { return (draft, [], nil) }
-        let names = categories.map(\.name)
-        guard !names.isEmpty else { return (draft, [], nil) }
-        let categorizer = SmartCategorizer(gateway: gateway)
-        do {
-            let result = try await categorizer.categorize(
-                text: text, categories: names, ruleHint: draft.extraction.category
+    /// 把一次云端分类结果落到草稿上（**唯一实现**，单条与批量共用）。
+    ///
+    /// 判定规则在 `SmartCategorizer.adoption`（纯函数、可测）：
+    ///   · 高把握且与规则不同 → 直接归类（AI 进入记账闭环）；
+    ///   · 中等把握 → 只给「AI 建议改为 X」一行，等人点头；
+    ///   · 与规则一致或把握不足 → 不动。
+    @MainActor
+    private func applyCloudCategorization(
+        _ result: SmartCategorization, to draft: TransactionDraft
+    ) -> TransactionDraft {
+        var draft = draft
+        guard let top = result.top, let resolved = categories.first(where: { $0.name == top.name })
+        else { return draft }
+        switch SmartCategorizer.adoption(
+            confidence: top.confidence, topName: top.name, ruleCategory: draft.extraction.category
+        ) {
+        case .auto:
+            // 仍然可撤销——确认卡上分类可改，改了会记住（学习闭环）。
+            draft.resolvedCategoryID = resolved.id
+            draft.pendingAIRecommendation = nil
+            draft.notes.append(
+                "AI 归为「\(top.name)」（把握 \(Int((top.confidence * 100).rounded()))%"
+                    + (result.reason.map { "，\($0)" } ?? "") + "）"
             )
-            var draft = draft
-            guard let top = result.top, let resolved = categories.first(where: { $0.name == top.name })
-            else { return (draft, result.guesses, result.reason) }
-            switch SmartCategorizer.adoption(
-                confidence: top.confidence, topName: top.name, ruleCategory: draft.extraction.category
-            ) {
-            case .auto:
-                // 高置信度：**直接归类**，不再要求用户点头。
-                // 这是"AI 进入记账闭环"与"AI 只给建议"的分水岭：
-                // 一个每笔都要点一下的 AI，在用户体感上等于没有 AI。
-                // 仍然可撤销——确认卡上分类可改，改了会记住（学习闭环）。
-                draft.resolvedCategoryID = resolved.id
-                draft.pendingAIRecommendation = nil
-                draft.notes.append(
-                    "AI 归为「\(top.name)」（把握 \(Int((top.confidence * 100).rounded()))%"
-                        + (result.reason.map { "，\($0)" } ?? "") + "）"
-                )
-            case .suggest:
-                // 中等置信度：给一行「AI 建议改为 X」+ 一键采纳（不替用户做决定）。
-                draft.pendingAIRecommendation = resolved.id
-                draft.notes.append("AI 建议改成「\(top.name)」（\(result.reason ?? "比本机规则更有把握")）。")
-            case .none:
-                break
-            }
-            return (draft, result.guesses, result.reason)
-        } catch {
-            YuzhangLog.info("云端分类回落规则：\(String(describing: error))")
-            return (draft, [], nil)
+        case .suggest:
+            draft.pendingAIRecommendation = resolved.id
+            draft.notes.append("AI 建议改成「\(top.name)」（\(result.reason ?? "比本机规则更有把握")）。")
+        case .none:
+            break
         }
+        return draft
     }
 
     func categoryReason(forDraftAt index: Int, total: Int) -> String? {
@@ -6867,7 +6935,12 @@ struct RootView: View {
                 Button {
                     Task { await model.acceptProposal(message) }
                 } label: {
-                    Label("冲销这一笔", systemImage: "arrow.uturn.backward")
+                    // 按钮文案必须说清"点下去会发生什么"：冲销 vs 只改分类。
+                    let isClassify = action?.kind == .classifyUncategorized
+                    let title = isClassify
+                        ? "记为「\(message.categoryName ?? "该分类")」"
+                        : "冲销这一笔"
+                    Label(title, systemImage: isClassify ? "tag.fill" : "arrow.uturn.backward")
                         .frame(maxWidth: .infinity, minHeight: 44)
                 }
                 .buttonStyle(.borderedProminent)

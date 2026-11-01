@@ -5,19 +5,25 @@ import YuzhangShared
 // 可执行提议的措辞层：AI 只能从确定性检测器给出的候选里**选一条并解释**，
 // 不能发明动作、不能编数字。
 //
-// 与 `DailyInsightAgent` 同一套纪律，多一条硬约束：
-//   `proposalID` 必须是候选里真实存在的 id（否则拒绝）。
-// 用户点确认后，动作仍由既有冲销链路执行——AI 从不直接写账本。
+// 与 `DailyInsightAgent` 同一套纪律，多两条硬约束：
+//   1. `proposalID` 必须是候选里真实存在的 id（否则拒绝）；
+//   2. 归类类提议的 `categoryName` 必须**逐字**来自本机分类名单（否则拒绝）。
+// 用户点确认后，动作仍由既有链路执行——AI 从不直接写账本。
 
 public struct ActionProposalMessage: Codable, Sendable, Equatable {
     public let proposalID: String
     public let headline: String
     public let detail: String
+    /// 归类类提议的目标分类（必须逐字来自本机名单）；其它类型为 nil。
+    public let categoryName: String?
 
-    public init(proposalID: String, headline: String, detail: String) {
+    public init(
+        proposalID: String, headline: String, detail: String, categoryName: String? = nil
+    ) {
         self.proposalID = proposalID
         self.headline = headline
         self.detail = detail
+        self.categoryName = categoryName
     }
 }
 
@@ -25,6 +31,8 @@ public enum ActionProposalError: Error, Equatable {
     case unknownProposal(String)
     case fabricatedNumber(String)
     case emptyOutput
+    /// 归类提议的目标分类不在本机名单里（幻觉类目）。
+    case unknownCategory(String)
 }
 
 public struct ActionProposalAgent: Sendable {
@@ -34,39 +42,50 @@ public struct ActionProposalAgent: Sendable {
         self.gateway = gateway
     }
 
-    /// 从候选中挑一条值得打扰用户的，并写清"为什么怀疑"。
+    /// 从候选中挑一条值得打扰用户的，并写清"为什么这么建议"。
     /// 没有候选 / 模型认为不值得问 → nil。
-    public func propose(candidates: [ProposedAction]) async throws -> ActionProposalMessage? {
+    ///
+    /// - Parameter categories: 本机真实分类名（归类类提议只能从这里逐字选）。
+    public func propose(
+        candidates: [ProposedAction],
+        categories: [String] = []
+    ) async throws -> ActionProposalMessage? {
         guard let primary = candidates.first else { return nil }
 
         let system = """
-        你是用户的私人财务助理。给你几条**已经由本机检测器命中**的疑似问题（每条有 id 与事实）。
-        任务：挑一条最值得现在确认的，用两句话说明，并给出建议动作。
+        你是用户的私人财务助理。给你几条**已经由本机检测器命中**的待处理项（每条有 id、类型与事实）。
+        任务：挑一条最值得现在确认的，用两句话说明，并给出建议。
         规则：
         1) proposalID 必须逐字取自候选的 id；
         2) 提到任何数字都必须逐字来自该候选的事实；
         3) 语气是"请确认"，不是"我替你改了"——最终由用户点按钮决定；
-        4) 只输出 JSON：{"proposalID":"…","headline":"一句话","detail":"一两句理由"}
+        4) 若类型是 classifyUncategorized，必须额外给出 "categoryName"，且必须从下面的分类名单里**逐字**选；
+        5) 只输出 JSON：{"proposalID":"…","headline":"一句话","detail":"一两句理由","categoryName":"分类名或省略"}
+        分类名单（仅归类类需要，逐字选，不许自创）：\(categories.isEmpty ? "（无可选分类）" : categories.joined(separator: "、"))
         """
         let rendered = candidates.map { candidate in
-            "id: \(candidate.id)\n" + candidate.evidence.map { "- \($0)" }.joined(separator: "\n")
+            "id: \(candidate.id)\n类型: \(candidate.kind.rawValue)\n"
+                + candidate.evidence.map { "- \($0)" }.joined(separator: "\n")
         }.joined(separator: "\n\n")
 
         let response: ActionProposalMessage = try await gateway.generate(request: StructuredLLMRequest(
-            promptVersion: "action-proposal-1",
-            schemaVersion: "action-proposal-1",
+            promptVersion: "action-proposal-2",
+            schemaVersion: "action-proposal-2",
             systemPrompt: system,
             userContent: "候选：\n\(rendered)",
             model: ModelDescriptor(provider: "gateway", model: "router", version: nil),
             maxTokens: 300
         ))
-        return try Self.validate(response, candidates: candidates, fallback: primary)
+        return try Self.validate(
+            response, candidates: candidates, categories: categories, fallback: primary
+        )
     }
 
-    /// 校验：id 真实、数字来自该候选、文案非空。
+    /// 校验：id 真实、数字来自该候选、分类名逐字命中、文案非空。
     public static func validate(
         _ message: ActionProposalMessage,
         candidates: [ProposedAction],
+        categories: [String] = [],
         fallback: ProposedAction
     ) throws -> ActionProposalMessage {
         guard let action = candidates.first(where: { $0.id == message.proposalID }) else {
@@ -82,8 +101,18 @@ public struct ActionProposalAgent: Sendable {
         if NumericFirewall.introducesNewNumbers(headline + " " + detail, allowed: allowed) {
             throw ActionProposalError.fabricatedNumber(headline + " " + detail)
         }
+
+        var category: String?
+        if action.kind == .classifyUncategorized {
+            let name = message.categoryName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            // 必须有分类、且逐字在名单里——与 SmartCategorizer 同一道防幻觉。
+            guard !name.isEmpty, categories.contains(name) else {
+                throw ActionProposalError.unknownCategory(name)
+            }
+            category = name
+        }
         return ActionProposalMessage(
-            proposalID: action.id, headline: headline, detail: detail
+            proposalID: action.id, headline: headline, detail: detail, categoryName: category
         )
     }
 }

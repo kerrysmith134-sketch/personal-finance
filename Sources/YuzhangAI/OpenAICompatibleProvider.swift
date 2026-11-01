@@ -84,14 +84,37 @@ public final class OpenAICompatibleProvider: LLMGateway, @unchecked Sendable {
         )
         urlRequest.httpBody = try JSONEncoder().encode(body)
 
-        let (data, response) = try await session.data(for: urlRequest)
-        guard let http = response as? HTTPURLResponse else { throw LLMGatewayError.providerUnavailable }
-        guard (200..<300).contains(http.statusCode) else {
-            YuzhangLog.info("LLM HTTP \(http.statusCode)")
-            throw LLMGatewayError.providerUnavailable
+        // 限流/暂时性故障**重试**（此前一次 429 就静默回落规则，用户看到的是"AI 时灵时不灵"）。
+        // 只重试可恢复的状态：429 与 5xx；401/403/404 是配置错误，重试没有意义。
+        var attempt = 0
+        while true {
+            let (data, response) = try await session.data(for: urlRequest)
+            guard let http = response as? HTTPURLResponse else {
+                throw LLMGatewayError.providerUnavailable
+            }
+            if (200..<300).contains(http.statusCode) {
+                let content = try Self.contentString(from: data)
+                return try Self.decodePayload(content, as: T.self)
+            }
+            let retryable = http.statusCode == 429 || (500..<600).contains(http.statusCode)
+            guard retryable, attempt < Self.maxRateLimitRetries else {
+                YuzhangLog.info("LLM HTTP \(http.statusCode)（第 \(attempt + 1) 次，放弃）")
+                throw LLMGatewayError.providerUnavailable
+            }
+            attempt += 1
+            YuzhangLog.info("LLM HTTP \(http.statusCode)，\(Self.retryDelay(attempt))s 后重试")
+            try? await Task.sleep(nanoseconds: UInt64(Self.retryDelay(attempt) * 1_000_000_000))
         }
-        let content = try Self.contentString(from: data)
-        return try Self.decodePayload(content, as: T.self)
+    }
+
+    /// 限流重试次数上限：2 次（总计最多 3 次请求）。
+    /// 再多的重试会让一次记账卡住十几秒，那不是"更可靠"，是"更难用"。
+    public static let maxRateLimitRetries = 2
+
+    /// 退避（秒）：0.8 → 2.0。免费额度常见窗口是 1 分钟，短退避只能救瞬时抖动，
+    /// 但足以把"连续记几笔"从失败变成成功。
+    public static func retryDelay(_ attempt: Int) -> Double {
+        attempt <= 1 ? 0.8 : 2.0
     }
 
     // MARK: - 可测的解析步骤（generate 的纯函数部分）

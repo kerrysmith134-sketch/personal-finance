@@ -8,8 +8,7 @@ final class ActionProposalAgentTests: XCTestCase {
     private let action = ProposedAction(
         id: "dup:abc",
         kind: .reverseDuplicate,
-        targetTransactionID: TransactionID(),
-        keepTransactionID: TransactionID(),
+        payload: .reverseDuplicate(target: TransactionID(), keep: TransactionID()),
         amountMinor: 3_800,
         currency: .cny,
         occurredAt: Date(timeIntervalSince1970: 1_780_000_000),
@@ -72,5 +71,60 @@ final class ActionProposalAgentTests: XCTestCase {
         let agent = ActionProposalAgent(gateway: gateway)
         let result = try await agent.propose(candidates: [])
         XCTAssertNil(result)
+    }
+
+    // MARK: - 归类类提议
+
+    private var classifyAction: ProposedAction {
+        ProposedAction(
+            id: "uncat:云海肴",
+            kind: .classifyUncategorized,
+            payload: .classifyUncategorized(transactions: [TransactionID()]),
+            amountMinor: 18_600,
+            currency: .cny,
+            occurredAt: Date(timeIntervalSince1970: 1_780_000_000),
+            label: "云海肴",
+            evidence: ["「云海肴」有 3 笔支出没有分类，合计 ¥186"]
+        )
+    }
+
+    func testClassifyAcceptsCategoryFromLocalList() throws {
+        let message = ActionProposalMessage(
+            proposalID: "uncat:云海肴",
+            headline: "「云海肴」还有 3 笔没分类",
+            detail: "合计 ¥186，要我记为「餐饮」吗？",
+            categoryName: "餐饮"
+        )
+        XCTAssertNoThrow(try ActionProposalAgent.validate(
+            message, candidates: [classifyAction], categories: ["餐饮", "交通", "日常"], fallback: classifyAction
+        ))
+    }
+
+    /// 幻觉类目 → 拒绝（与 SmartCategorizer 同一道防线：类目是外键）。
+    func testClassifyRejectsUnknownCategory() {
+        let message = ActionProposalMessage(
+            proposalID: "uncat:云海肴",
+            headline: "「云海肴」还有 3 笔没分类",
+            detail: "合计 ¥186。",
+            categoryName: "美食"
+        )
+        XCTAssertThrowsError(try ActionProposalAgent.validate(
+            message, candidates: [classifyAction], categories: ["餐饮", "交通"], fallback: classifyAction
+        )) { error in
+            guard case ActionProposalError.unknownCategory = error else {
+                return XCTFail("应判为未知分类，实际：\(error)")
+            }
+        }
+    }
+
+    /// 没给分类也不许通过——否则按钮点了不知道写什么。
+    func testClassifyRequiresCategory() {
+        let message = ActionProposalMessage(
+            proposalID: "uncat:云海肴", headline: "还有 3 笔没分类", detail: "合计 ¥186。",
+            categoryName: nil
+        )
+        XCTAssertThrowsError(try ActionProposalAgent.validate(
+            message, candidates: [classifyAction], categories: ["餐饮"], fallback: classifyAction
+        ))
     }
 }

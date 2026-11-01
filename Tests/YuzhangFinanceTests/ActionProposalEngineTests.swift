@@ -34,8 +34,8 @@ final class ActionProposalEngineTests: XCTestCase {
             transactions: [first, second], merchantNames: [merchant: "咖啡店"]
         )
         XCTAssertEqual(actions.count, 1)
-        XCTAssertEqual(actions.first?.targetTransactionID, second.id, "冲销较晚录入的那笔")
-        XCTAssertEqual(actions.first?.keepTransactionID, first.id)
+        XCTAssertEqual(actions.first?.duplicateTarget, second.id, "冲销较晚录入的那笔")
+        XCTAssertEqual(actions.first?.duplicateKeep, first.id)
         XCTAssertTrue(actions.first?.evidence.first?.contains("咖啡店") == true)
     }
 
@@ -81,6 +81,30 @@ final class ActionProposalEngineTests: XCTestCase {
         ).isEmpty)
     }
 
+    // MARK: - 未分类归类
+
+    /// 未分类支出按标签聚成一批（一次只提最大的一组，不刷屏）。
+    func testUncategorizedGroupsByLabelAndPicksLargest() {
+        let a = tx(1_500, occurredOffset: -86_400, note: "云海肴")
+        let b = tx(2_000, occurredOffset: -2 * 86_400, note: "云海肴")
+        let c = tx(900, occurredOffset: -3 * 86_400, note: "便利店")
+        let actions = ActionProposalEngine.uncategorizedCandidates(transactions: [a, b, c], reference: base.addingTimeInterval(86_400))
+        XCTAssertEqual(actions.count, 1, "一次只提一批")
+        XCTAssertEqual(actions.first?.kind, .classifyUncategorized)
+        XCTAssertEqual(actions.first?.label, "云海肴", "笔数最多的那组优先")
+        XCTAssertEqual(actions.first?.uncategorizedTransactions?.count, 2)
+        XCTAssertEqual(actions.first?.amountMinor, 3_500, "合计是该组总金额")
+    }
+
+    /// 已分类的不进候选（没什么可整理的）。
+    func testUncategorizedSkipsClassified() {
+        var classified = tx(1_500, occurredOffset: -86_400, note: "云海肴")
+        classified.categoryID = CategoryID()
+        XCTAssertTrue(ActionProposalEngine.uncategorizedCandidates(
+            transactions: [classified], reference: base.addingTimeInterval(86_400)
+        ).isEmpty)
+    }
+
     /// 同一秒录三笔（连点）时，应为后两笔各生成一条，且都指向最早那笔为保留项。
     func testTripleTapProducesTwoProposals() {
         let merchant = MerchantID()
@@ -91,6 +115,6 @@ final class ActionProposalEngineTests: XCTestCase {
             transactions: [first, second, third], merchantNames: [merchant: "便利店"]
         )
         XCTAssertEqual(actions.count, 2)
-        XCTAssertTrue(actions.allSatisfy { $0.keepTransactionID == first.id })
+        XCTAssertTrue(actions.allSatisfy { $0.duplicateKeep == first.id })
     }
 }

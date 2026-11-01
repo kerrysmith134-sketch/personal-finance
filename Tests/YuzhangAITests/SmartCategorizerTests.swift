@@ -110,6 +110,46 @@ final class SmartCategorizerTests: XCTestCase {
         )
     }
 
+    // MARK: - 批量
+
+    /// 批量：一次调用覆盖多条，顺序与输入对齐；漏答的条目返回空猜测（调用方回落规则）。
+    func testBatchCoversEachItemInOrder() async throws {
+        let gateway = MockLLMGateway()
+        let decoder = JSONDecoder()
+        gateway.register(type: SmartCategorizer.BatchResponse.self) { _ in
+            try? decoder.decode(SmartCategorizer.BatchResponse.self, from: Data(#"""
+            {"results":[
+              {"index":2,"guesses":[{"name":"交通","confidence":0.93}],"reason":"打车"},
+              {"index":1,"guesses":[{"name":"餐饮","confidence":0.9}],"reason":"午饭"}
+            ]}
+            """#.utf8))
+        }
+        let results = try await SmartCategorizer(gateway: gateway).categorizeBatch(
+            texts: ["午饭 30", "打车 26", "忘了模型没答这句"],
+            ruleHints: [nil, nil, nil],
+            categories: categories
+        )
+        XCTAssertEqual(results.count, 3)
+        XCTAssertEqual(results[0].top?.name, "餐饮", "第 1 条对应 index=1")
+        XCTAssertEqual(results[1].top?.name, "交通", "第 2 条对应 index=2")
+        XCTAssertTrue(results[2].guesses.isEmpty, "模型漏答 → 空猜测，回落本地规则")
+    }
+
+    /// 批量同样过逐字防火墙：幻觉类目整条丢弃。
+    func testBatchDropsHallucinatedCategories() async throws {
+        let gateway = MockLLMGateway()
+        let decoder = JSONDecoder()
+        gateway.register(type: SmartCategorizer.BatchResponse.self) { _ in
+            try? decoder.decode(SmartCategorizer.BatchResponse.self, from: Data(#"""
+            {"results":[{"index":1,"guesses":[{"name":"美食","confidence":0.99}],"reason":null}]}
+            """#.utf8))
+        }
+        let results = try await SmartCategorizer(gateway: gateway).categorizeBatch(
+            texts: ["云海肴 186"], ruleHints: [nil], categories: categories
+        )
+        XCTAssertTrue(results[0].guesses.isEmpty, "不在名单里的类目不许进账本")
+    }
+
     /// 提示词必须带逐字名单约束——这是防幻觉的第一道防线。
     func testPromptCarriesVerbatimConstraint() async throws {
         let gateway = MockLLMGateway()
