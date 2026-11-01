@@ -3353,6 +3353,23 @@ final class AppModel: RecordOrchestrationHost {
         }
     }
 
+    /// U5 校正外币入账金额（银行实际入账 ≠ 中间价折算时）。
+    /// 效应金额变了 = 账本事实变了 → 推进金融版本，统计与余额随之刷新。
+    func correctEffectAmount(_ transactionID: TransactionID, correctedMinor: Int64) async {
+        guard let store = readyStore() else { return }
+        do {
+            try await store.correctEffectAmount(transactionID: transactionID, correctedMinor: correctedMinor)
+            detailTransaction = nil
+            cachedEvents = []
+            eventsLoaded = false
+            await refresh()
+            await ensureFinancialStateLoaded()
+            notice("已校正入账金额")
+        } catch {
+            session.fail("校正失败：\(error)")
+        }
+    }
+
     /// 更正一笔记录（删除/冲销）。更正会推进 LedgerVersion → 触发全量刷新
     /// （统计、曲线、预算、控制塔全部随之更新）。
     @MainActor
@@ -6046,7 +6063,7 @@ struct RootView: View {
             let isForeign = currency != .cny
             HStack(spacing: 8) {
                 Button {
-                    model.showCurrencyPicker(for: entry.id)
+                    model.currencyPickerDraftID = entry.id
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "coloncurrencysign.circle")
@@ -6064,7 +6081,7 @@ struct RootView: View {
                     .background(isForeign ? Color.orange.opacity(0.12) : Color.accentColor.opacity(0.10), in: Capsule())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("选择币种，当前 \(currency.rawValue)")
+                .accessibilityLabel("选择币种，当前 \(isForeign ? "外币" : "人民币")")
                 Spacer()
             }
         }

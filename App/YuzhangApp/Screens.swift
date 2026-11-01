@@ -1352,6 +1352,15 @@ struct TransactionDetailSheet: View {
     @State private var editAmountText: String = ""
     @State private var editDate: Date = Date()
     @State private var loaded = false
+    @State private var correctedAmountText: String = ""
+
+    private func applyFxCorrection() async {
+        let trimmed = correctedAmountText.replacingOccurrences(of: ",", with: "")
+        guard let yuan = Double(trimmed),
+              let minor = YuanConversion.minorUnits(fromYuan: yuan), minor > 0 else { return }
+        await model.correctEffectAmount(transaction.id, correctedMinor: minor)
+        dismiss()
+    }
 
     static func sourceLabel(_ source: TransactionSource) -> String {
         switch source {
@@ -1476,6 +1485,38 @@ struct TransactionDetailSheet: View {
                         }
                     }
                     TextField("备注", text: $note, axis: .vertical)
+                }
+                // U5 单笔汇率校正：外币交易显示快照折算 vs 银行实际入账。
+                if transaction.amount.currency != .cny,
+                   let snapshotEffect = transaction.effectAmountMinor {
+                    Section {
+                        LabeledContent("原币金额", value: MoneyText.format(minor: transaction.amount.minorUnits, currencyCode: transaction.amount.currency.rawValue))
+                        if let rate = transaction.fxRate {
+                            LabeledContent("汇率快照", value: String(format: "%.6f", NSDecimalNumber(decimal: rate).doubleValue))
+                        }
+                        LabeledContent("折算金额", value: YZMoney.format(minor: snapshotEffect))
+                        if let corrected = transaction.correctedEffectAmountMinor {
+                            LabeledContent("已校正", value: YZMoney.format(minor: corrected))
+                        }
+                        HStack {
+                            Text("银行实际入账")
+                            Spacer()
+                            TextField("金额", text: $correctedAmountText)
+                                .keyboardType(.decimalPad)
+                                .multilineTextAlignment(.trailing)
+                                .monospacedDigit()
+                                .frame(width: 120)
+                        }
+                        Button {
+                            Task { await applyFxCorrection() }
+                        } label: {
+                            Text("校正入账金额").frame(maxWidth: .infinity, minHeight: 44)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(correctedAmountText.isEmpty)
+                    } footer: {
+                        Text("银行账单里的实际汇率常含货币转换费（如 1.5%），与中间价不同。改这里只影响这笔的入账金额与统计，不改汇率快照。")
+                    }
                 }
                 Section {
                     Button { Task { await saveEverything() } } label: {

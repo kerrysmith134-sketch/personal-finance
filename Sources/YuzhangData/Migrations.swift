@@ -4,7 +4,7 @@ import Foundation
 // 001 基线对应 Migrations/001_initial.sql；两处必须同步维护（测试校验一致性）。
 
 enum Migrations {
-    static let latestVersion: Int64 = 28
+    static let latestVersion: Int64 = 29
 
     static let migration001 = """
     -- 语账 Ledger 基线（Truth 表族 + 版本表）
@@ -275,6 +275,14 @@ enum Migrations {
                 (table: "transactions", column: "fx_rate"),
                 (table: "transactions", column: "effect_amount_minor"),
                 (table: "transactions", column: "effect_currency_code"),
+            ])
+        }
+
+        if current < 29 {
+            // 029：单笔汇率校正（U5）。银行实际入账 ≠ 中间价折算时，
+            // 用户可改效应金额（含货币转换费）。统计与余额都用校正值。
+            try applyAddColumn(db, migration029FxManualOverride, toVersion: 29, guardedColumns: [
+                (table: "transactions", column: "corrected_effect_amount_minor"),
             ])
         }
 
@@ -560,6 +568,13 @@ enum Migrations {
     ALTER TABLE transactions ADD COLUMN fx_rate REAL;
     ALTER TABLE transactions ADD COLUMN effect_amount_minor INTEGER;
     ALTER TABLE transactions ADD COLUMN effect_currency_code TEXT;
+    """
+
+    /// 029：单笔汇率校正（U5）。
+    /// 银行实际入账 ≠ 中间价折算时，用户可改效应金额（含货币转换费）。
+    /// nil = 未校正（用 effectAmountMinor）；非 nil = 已校正（统计与余额都用它）。
+    static let migration029FxManualOverride = """
+    ALTER TABLE transactions ADD COLUMN corrected_effect_amount_minor INTEGER;
     """
 
     /// 025：`ai_runs.agent_run_id`。

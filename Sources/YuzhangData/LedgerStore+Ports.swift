@@ -455,6 +455,57 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory, Benefic
         }
     }
 
+    // MARK: - 单笔汇率校正（U5）
+
+    /// 校正外币交易的效应金额（银行实际入账 ≠ 中间价折算时）。
+    ///
+    /// 同时更新三处，保持账本一致性（INV-01）：
+    /// 1. `transactions.corrected_effect_amount_minor`（统计层用）
+    /// 2. `economic_effects.amount_minor`（余额重放用——不改这里，余额与统计会分叉）
+    /// 3. 推进金融版本（效应金额变了 = 账本事实变了）
+    ///
+    /// 审计链如实记录两套数字：中间价折算 vs 银行实际入账。
+    public func correctEffectAmount(
+        transactionID: TransactionID, correctedMinor: Int64
+    ) async throws {
+        guard correctedMinor > 0 else {
+            throw LedgerError.invariantViolation("校正金额必须为正")
+        }
+        try db.execute("BEGIN IMMEDIATE")
+        do {
+            // 1. 更新交易行
+            try db.run(
+                "UPDATE transactions SET corrected_effect_amount_minor = ?, updated_at = ? WHERE id = ?",
+                [.int(correctedMinor), .text(ISO8601.string(from: Date())), .text(transactionID.rawValue.uuidString)]
+            )
+            guard db.changes > 0 else {
+                try db.execute("ROLLBACK")
+                throw LedgerError.invariantViolation("找不到这笔交易：\(transactionID.rawValue.uuidString)")
+            }
+            // 2. 更新经济效应（余额重放的唯一来源）
+            try db.run(
+                """
+                UPDATE economic_effects SET amount_minor = ?
+                WHERE event_id IN (SELECT id FROM economic_events WHERE transaction_id = ?)
+                  AND amount_minor > 0
+                """,
+                [.int(correctedMinor), .text(transactionID.rawValue.uuidString)]
+            )
+            // 3. 推进金融版本（效应金额变了 = 账本事实变了，余额要重放）
+            _ = try advanceLedgerVersionLocked()
+            // 审计
+            try Self.insertAuditRow(db, .init(
+                actorType: .user, actorID: nil, actionType: .correctEffectAmount,
+                targetType: "transaction", targetID: transactionID.rawValue.uuidString,
+                result: "fx_corrected effect=\(correctedMinor)", createdAt: Date()
+            ))
+            try db.execute("COMMIT")
+        } catch {
+            try? db.execute("ROLLBACK")
+            throw error
+        }
+    }
+
     /// **报销冲抵一条龙**：找出这笔报销最可能冲抵的待报销支出 → 把它标成已报销 → 记下关系链。
     ///
     /// 为什么合成一个入口：这三步是**一个语义动作**（"这笔钱回来了，是还我那笔垫款"）。
@@ -1951,6 +2002,7 @@ extension LedgerStore {
             t.fxRate.map { .real(NSDecimalNumber(decimal: $0).doubleValue) } ?? .null,
             t.effectAmountMinor.map { .int($0) } ?? .null,
             t.effectCurrency.map { .text($0.rawValue) } ?? .null,
+            t.correctedEffectAmountMinor.map { .int($0) } ?? .null,
             .text(ISO8601.string(from: t.createdAt)), .text(ISO8601.string(from: t.updatedAt)),
         ]
         try db.run(
@@ -1959,8 +2011,9 @@ extension LedgerStore {
             (id,account_id,destination_account_id,type,amount_minor,currency_code,occurred_at,
              merchant_id,category_id,note,raw_input,receipt_path,
              source,financial_status,workflow_status,reimbursement,beneficiary_tag_id,
-             fx_rate,effect_amount_minor,effect_currency_code,created_at,updated_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+             fx_rate,effect_amount_minor,effect_currency_code,corrected_effect_amount_minor,
+             created_at,updated_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """,
             params
         )

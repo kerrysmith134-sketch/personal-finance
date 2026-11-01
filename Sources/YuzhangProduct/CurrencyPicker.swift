@@ -17,15 +17,17 @@ import YuzhangDomain
 public struct CurrencyOption: Identifiable, Hashable, Sendable {
     public let code: CurrencyCode
     public let chineseName: String
-    public let countries: [String]   // 中文国家/地区名（供搜索）
-    public let regionCode: String    // ISO 3166-1 alpha-2（供位置匹配）
+    public let countries: [String]      // 中文国家/地区名（供搜索）
+    public let countriesEN: [String]    // 英文国家/地区名（供搜索）
+    public let regionCode: String       // ISO 3166-1 alpha-2（供位置匹配）
 
     public var id: String { code.rawValue }
 
-    public init(code: CurrencyCode, chineseName: String, countries: [String], regionCode: String) {
+    public init(code: CurrencyCode, chineseName: String, countries: [String], countriesEN: [String] = [], regionCode: String) {
         self.code = code
         self.chineseName = chineseName
         self.countries = countries
+        self.countriesEN = countriesEN
         self.regionCode = regionCode
     }
 }
@@ -33,18 +35,18 @@ public struct CurrencyOption: Identifiable, Hashable, Sendable {
 public enum CurrencyCatalog {
     /// 主要币种（按使用频率排序）。不全列——搜索按需匹配，列表太长反而难找。
     public static let options: [CurrencyOption] = [
-        CurrencyOption(code: .cny, chineseName: "人民币", countries: ["中国", "中国大陆"], regionCode: "CN"),
-        CurrencyOption(code: .usd, chineseName: "美元", countries: ["美国", "加拿大", "澳大利亚"], regionCode: "US"),
-        CurrencyOption(code: .jpy, chineseName: "日元", countries: ["日本"], regionCode: "JP"),
-        CurrencyOption(code: .eur, chineseName: "欧元", countries: ["德国", "法国", "意大利", "西班牙", "荷兰", "葡萄牙", "奥地利", "爱尔兰", "芬兰"], regionCode: "DE"),
-        CurrencyOption(code: CurrencyCode(unchecked: "HKD"), chineseName: "港币", countries: ["中国香港"], regionCode: "HK"),
-        CurrencyOption(code: CurrencyCode(unchecked: "GBP"), chineseName: "英镑", countries: ["英国"], regionCode: "GB"),
-        CurrencyOption(code: CurrencyCode(unchecked: "KRW"), chineseName: "韩元", countries: ["韩国"], regionCode: "KR"),
-        CurrencyOption(code: CurrencyCode(unchecked: "THB"), chineseName: "泰铢", countries: ["泰国"], regionCode: "TH"),
-        CurrencyOption(code: CurrencyCode(unchecked: "SGD"), chineseName: "新加坡元", countries: ["新加坡"], regionCode: "SG"),
-        CurrencyOption(code: CurrencyCode(unchecked: "AUD"), chineseName: "澳元", countries: ["澳大利亚"], regionCode: "AU"),
-        CurrencyOption(code: CurrencyCode(unchecked: "CAD"), chineseName: "加元", countries: ["加拿大"], regionCode: "CA"),
-        CurrencyOption(code: CurrencyCode(unchecked: "MYR"), chineseName: "马来西亚林吉特", countries: ["马来西亚"], regionCode: "MY"),
+        CurrencyOption(code: .cny, chineseName: "人民币", countries: ["中国", "中国大陆"], countriesEN: ["China"], regionCode: "CN"),
+        CurrencyOption(code: .usd, chineseName: "美元", countries: ["美国", "加拿大", "澳大利亚"], countriesEN: ["United States", "USA", "Canada", "Australia"], regionCode: "US"),
+        CurrencyOption(code: .jpy, chineseName: "日元", countries: ["日本"], countriesEN: ["Japan"], regionCode: "JP"),
+        CurrencyOption(code: .eur, chineseName: "欧元", countries: ["德国", "法国", "意大利", "西班牙", "荷兰", "葡萄牙", "奥地利", "爱尔兰", "芬兰"], countriesEN: ["Germany", "France", "Italy", "Spain", "Netherlands", "Portugal", "Austria", "Ireland", "Finland"], regionCode: "DE"),
+        CurrencyOption(code: CurrencyCode(unchecked: "HKD"), chineseName: "港币", countries: ["中国香港"], countriesEN: ["Hong Kong"], regionCode: "HK"),
+        CurrencyOption(code: CurrencyCode(unchecked: "GBP"), chineseName: "英镑", countries: ["英国"], countriesEN: ["United Kingdom", "UK", "Great Britain"], regionCode: "GB"),
+        CurrencyOption(code: CurrencyCode(unchecked: "KRW"), chineseName: "韩元", countries: ["韩国"], countriesEN: ["South Korea", "Korea"], regionCode: "KR"),
+        CurrencyOption(code: CurrencyCode(unchecked: "THB"), chineseName: "泰铢", countries: ["泰国"], countriesEN: ["Thailand"], regionCode: "TH"),
+        CurrencyOption(code: CurrencyCode(unchecked: "SGD"), chineseName: "新加坡元", countries: ["新加坡"], countriesEN: ["Singapore"], regionCode: "SG"),
+        CurrencyOption(code: CurrencyCode(unchecked: "AUD"), chineseName: "澳元", countries: ["澳大利亚"], countriesEN: ["Australia"], regionCode: "AU"),
+        CurrencyOption(code: CurrencyCode(unchecked: "CAD"), chineseName: "加元", countries: ["加拿大"], countriesEN: ["Canada"], regionCode: "CA"),
+        CurrencyOption(code: CurrencyCode(unchecked: "MYR"), chineseName: "马来西亚林吉特", countries: ["马来西亚"], countriesEN: ["Malaysia"], regionCode: "MY"),
     ]
 
     /// 按 ISO 区域码找推荐币种（位置自动匹配的入口）。
@@ -61,7 +63,8 @@ public enum CurrencyCatalog {
             if option.code.rawValue.lowercased().hasPrefix(q) { return (option, 1) }
             if option.chineseName.contains(q) { return (option, 2) }
             if option.countries.contains(where: { $0.contains(q) }) { return (option, 3) }
-            if option.code.rawValue.lowercased().contains(q) { return (option, 4) }
+            if option.countriesEN.contains(where: { $0.lowercased().contains(q) }) { return (option, 4) }
+            if option.code.rawValue.lowercased().contains(q) { return (option, 5) }
             return nil
         }
         return scored.sorted { $0.1 < $1.1 }.map { $0.0 }

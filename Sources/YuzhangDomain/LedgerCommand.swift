@@ -156,7 +156,7 @@ public struct LedgerRecordCommand: Sendable {
 /// 审计事件：不是 debug log，长期可审计（docs/03 §3）。
 public struct AuditEvent: Hashable, Codable, Sendable {
     public enum ActorType: String, Codable, Sendable { case user, system, agent, llm }
-    public enum ActionType: String, Codable, Sendable { case recordTransaction, createAccount, reverseTransaction, amendTransaction }
+    public enum ActionType: String, Codable, Sendable { case recordTransaction, createAccount, reverseTransaction, amendTransaction, correctEffectAmount }
 
     public let id: UUID
     public let actorType: ActorType

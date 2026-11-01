@@ -82,6 +82,12 @@ public struct Transaction: Hashable, Codable, Sendable {
     /// 效应币种（= 账户币种）。nil = 同币种或旧库无快照。
     public var effectCurrency: CurrencyCode?
 
+    // MARK: 单笔汇率校正（U5，迁移 029）
+
+    /// 银行实际入账 ≠ 中间价折算时，用户校正过的效应金额（含货币转换费）。
+    /// nil = 未校正（用 effectAmountMinor）；非 nil = 已校正（统计与余额都用它）。
+    public var correctedEffectAmountMinor: Int64?
+
     /// **为谁花的**（身份标签）。`nil` = 「未归属」，**完全正常**，不是缺失。
     ///
     /// 加性模型：不打标签不影响任何总额；报表把「未归属」作为常驻一行显示。
@@ -110,6 +116,7 @@ public struct Transaction: Hashable, Codable, Sendable {
         fxRate: Decimal? = nil,
         effectAmountMinor: Int64? = nil,
         effectCurrency: CurrencyCode? = nil,
+        correctedEffectAmountMinor: Int64? = nil,
         createdAt: Date = Date(),
         updatedAt: Date = Date()
     ) {
@@ -132,8 +139,14 @@ public struct Transaction: Hashable, Codable, Sendable {
         self.fxRate = fxRate
         self.effectAmountMinor = effectAmountMinor
         self.effectCurrency = effectCurrency
+        self.correctedEffectAmountMinor = correctedEffectAmountMinor
         self.createdAt = createdAt
         self.updatedAt = updatedAt
+    }
+
+    /// 统计口径的效应金额（分）：已校正优先，未校正用快照值；同币种或旧库 → nil。
+    public var settledEffectMinor: Int64? {
+        correctedEffectAmountMinor ?? effectAmountMinor
     }
 }
 

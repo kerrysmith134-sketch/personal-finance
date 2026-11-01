@@ -74,8 +74,9 @@ public func settledMinor(for t: Transaction, base: CurrencyCode) -> Int64? {
     guard t.countsTowardTotals else { return nil }
     if t.amount.currency == base { return t.amount.minorUnits }
     // 外币：优先用写入时快照的效应金额（与账本效应完全一致，INV-01）；
+    // 用户已校正（银行实际入账）→ 校正值优先（U5）；
     // 旧库无快照 → nil（排除），不猜汇率。
-    guard t.effectCurrency == base, let effect = t.effectAmountMinor else { return nil }
+    guard t.effectCurrency == base, let effect = t.settledEffectMinor else { return nil }
     return effect
 }
 

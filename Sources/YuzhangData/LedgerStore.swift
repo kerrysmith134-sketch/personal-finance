@@ -724,6 +724,7 @@ public actor LedgerStore {
             fxRate: row["fx_rate"]?.real.map { Decimal($0) },
             effectAmountMinor: row["effect_amount_minor"]?.int,
             effectCurrency: row["effect_currency_code"]?.text.flatMap(CurrencyCode.init(rawValue:)),
+            correctedEffectAmountMinor: row["corrected_effect_amount_minor"]?.int,
             createdAt: ISO8601.date(from: row["created_at"]?.text ?? "") ?? Date(),
             updatedAt: ISO8601.date(from: row["updated_at"]?.text ?? "") ?? Date()
         ), false)
