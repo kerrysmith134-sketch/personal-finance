@@ -81,6 +81,83 @@ final class ActionProposalEngineTests: XCTestCase {
         ).isEmpty)
     }
 
+    // MARK: - 漏记的固定支出
+
+    private func bill(
+        merchant: MerchantID, amount: Int64,
+        lastSeen: Date, next: Date, interval: Int = 30,
+        kind: RecurringSeries.Kind = .recurringBill
+    ) -> RecurringSeries {
+        RecurringSeries(
+            merchantID: merchant, kind: kind, medianAmountMinor: amount, currency: cny,
+            intervalDays: interval, occurrences: 3, lastOccurredAt: lastSeen, nextExpectedAt: next
+        )
+    }
+
+    /// 该扣没扣 → 提议补记（金额取中位数、日期取预期日）。
+    func testMissingBillIsProposed() {
+        let merchant = MerchantID()
+        let series = bill(
+            merchant: merchant, amount: 350_000,
+            lastSeen: base.addingTimeInterval(-35 * 86_400),
+            next: base.addingTimeInterval(-5 * 86_400)   // 已过 5 天，超过 3 天宽限
+        )
+        let actions = ActionProposalEngine.missingBillCandidates(
+            transactions: [], recurring: [series], merchantNames: [merchant: "房租"], reference: base
+        )
+        XCTAssertEqual(actions.count, 1)
+        XCTAssertEqual(actions.first?.kind, .recordMissing)
+        XCTAssertEqual(actions.first?.amountMinor, 350_000)
+        XCTAssertEqual(actions.first?.label, "房租")
+        XCTAssertEqual(actions.first?.missingRecord?.merchantID, merchant)
+    }
+
+    /// 已经记过（金额相近）→ 不提议。
+    func testMissingBillNotProposedWhenAlreadyRecorded() {
+        let merchant = MerchantID()
+        let series = bill(
+            merchant: merchant, amount: 350_000,
+            lastSeen: base.addingTimeInterval(-35 * 86_400),
+            next: base.addingTimeInterval(-5 * 86_400)
+        )
+        let recorded = Transaction(
+            accountID: account, type: .expense,
+            amount: Money(unchecked: 350_000, currency: cny),
+            occurredAt: base.addingTimeInterval(-4 * 86_400),
+            merchantID: merchant, source: .manual
+        )
+        XCTAssertTrue(ActionProposalEngine.missingBillCandidates(
+            transactions: [recorded], recurring: [series], merchantNames: [merchant: "房租"], reference: base
+        ).isEmpty)
+    }
+
+    /// 宽限期内（才过 1 天）不催。
+    func testMissingBillWaitsForGracePeriod() {
+        let merchant = MerchantID()
+        let series = bill(
+            merchant: merchant, amount: 350_000,
+            lastSeen: base.addingTimeInterval(-31 * 86_400),
+            next: base.addingTimeInterval(-1 * 86_400)
+        )
+        XCTAssertTrue(ActionProposalEngine.missingBillCandidates(
+            transactions: [], recurring: [series], merchantNames: [merchant: "房租"], reference: base
+        ).isEmpty)
+    }
+
+    /// 订阅消失多半是用户自己取消了（省钱），不该催着补记。
+    func testSubscriptionIsNotTreatedAsMissingBill() {
+        let merchant = MerchantID()
+        let series = bill(
+            merchant: merchant, amount: 2_500,
+            lastSeen: base.addingTimeInterval(-40 * 86_400),
+            next: base.addingTimeInterval(-10 * 86_400),
+            kind: .subscription
+        )
+        XCTAssertTrue(ActionProposalEngine.missingBillCandidates(
+            transactions: [], recurring: [series], merchantNames: [merchant: "会员"], reference: base
+        ).isEmpty)
+    }
+
     // MARK: - 未分类归类
 
     /// 未分类支出按标签聚成一批（一次只提最大的一组，不刷屏）。

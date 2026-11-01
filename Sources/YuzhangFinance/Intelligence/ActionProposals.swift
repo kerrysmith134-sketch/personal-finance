@@ -19,6 +19,8 @@ public struct ProposedAction: Hashable, Sendable, Identifiable {
         case reverseDuplicate
         /// 给若干笔未分类支出应用同一个分类（不改金额）。
         case classifyUncategorized
+        /// 补记一笔本该发生、但账本里没有的固定支出（房租/房贷等）。
+        case recordMissing
     }
 
     /// 动作的具体载荷。用枚举而不是一堆可选字段：
@@ -27,6 +29,11 @@ public struct ProposedAction: Hashable, Sendable, Identifiable {
         case reverseDuplicate(target: TransactionID, keep: TransactionID)
         /// 要归类的交易（目标分类由 AI 在消息里给出，并由调用方校验是本机真实分类）。
         case classifyUncategorized(transactions: [TransactionID])
+        /// 补记一笔固定支出（用户确认后才真的写账本）。
+        case recordMissing(
+            merchantID: MerchantID, amountMinor: Int64, currency: CurrencyCode,
+            occurredAt: Date, categoryID: CategoryID?
+        )
     }
 
     public let id: String
@@ -69,6 +76,18 @@ public struct ProposedAction: Hashable, Sendable, Identifiable {
     /// 归类类动作波及的交易。
     public var uncategorizedTransactions: [TransactionID]? {
         if case .classifyUncategorized(let transactions) = payload { return transactions }
+        return nil
+    }
+
+    /// 补记类动作的明细。
+    public var missingRecord: (
+        merchantID: MerchantID, amountMinor: Int64, currency: CurrencyCode,
+        occurredAt: Date, categoryID: CategoryID?
+    )? {
+        if case .recordMissing(let merchantID, let amount, let currency, let occurredAt, let category)
+            = payload {
+            return (merchantID, amount, currency, occurredAt, category)
+        }
         return nil
     }
 }
@@ -196,6 +215,64 @@ public enum ActionProposalEngine {
                 "本次会处理其中 \(chosen.count) 笔",
             ]
         )]
+    }
+
+    /// 固定支出"该扣却没记"的候选（房租/房贷/学费这类）。
+    ///
+    /// 只认 `recurringBill`、**不认订阅**：订阅消失多半是用户自己取消了（那是省钱，不是漏记），
+    /// 而固定支出消失几乎只有一种解释——忘了记。误报方向必须是"少提"，
+    /// 因为错误补记会凭空多出一笔支出。
+    public static func missingBillCandidates(
+        transactions: [Transaction],
+        recurring: [RecurringSeries],
+        merchantNames: [MerchantID: String] = [:],
+        reference: Date = Date(),
+        graceDays: Int = 3
+    ) -> [ProposedAction] {
+        var result: [ProposedAction] = []
+        for series in recurring where series.kind == .recurringBill {
+            // 宽限期：扣款延迟 / 用户晚几天才记，都算正常。
+            let deadline = series.nextExpectedAt.addingTimeInterval(Double(graceDays) * 86_400)
+            guard reference >= deadline else { continue }
+            // 该期附近有没有同商户、金额相近的记录？有就不是漏记。
+            let windowStart = series.nextExpectedAt.addingTimeInterval(-7 * 86_400)
+            let nearby = transactions.filter {
+                $0.merchantID == series.merchantID
+                    && $0.countsTowardTotals
+                    && $0.occurredAt >= windowStart
+                    && $0.occurredAt <= reference
+            }
+            let alreadyRecorded = nearby.contains { transaction in
+                abs(transaction.amount.minorUnits - series.medianAmountMinor)
+                    <= series.medianAmountMinor / 4
+            }
+            guard !alreadyRecorded else { continue }
+
+            let name = merchantNames[series.merchantID] ?? "固定支出"
+            let amount = series.medianAmountMinor
+            result.append(ProposedAction(
+                id: "miss:\(series.merchantID.rawValue.uuidString):\(Int(series.nextExpectedAt.timeIntervalSince1970 / 86_400))",
+                kind: .recordMissing,
+                payload: .recordMissing(
+                    merchantID: series.merchantID,
+                    amountMinor: amount,
+                    currency: series.currency,
+                    occurredAt: series.nextExpectedAt,
+                    categoryID: nearby.first?.categoryID
+                ),
+                amountMinor: amount,
+                currency: series.currency,
+                occurredAt: series.nextExpectedAt,
+                label: name,
+                evidence: [
+                    "「\(name)」按 \(series.intervalDays) 天一次，上次在 \(DateText.monthDay(series.lastOccurredAt))，"
+                        + "预计 \(DateText.monthDay(series.nextExpectedAt)) 该扣 \(MoneyText.format(minor: amount, currencyCode: series.currency.rawValue, minorUnitScale: series.currency.minorUnitScale))",
+                    "账本里此后没有「\(name)」的记录",
+                    "如果确实已经付了，补记后报表才准；如果没付，点「不用了」",
+                ]
+            ))
+        }
+        return result.sorted { $0.occurredAt > $1.occurredAt }
     }
 
     static func label(

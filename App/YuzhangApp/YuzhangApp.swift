@@ -1889,7 +1889,12 @@ final class AppModel: RecordOrchestrationHost {
         let uncategorized = ActionProposalEngine.uncategorizedCandidates(
             transactions: transactions, merchantNames: merchantNames
         )
-        let candidates = (duplicates + uncategorized).filter { !Self.isProposalDismissed($0.id) }
+        // 漏记的固定支出：直接减少"手动记账"的量，是本产品最该主动开口的一件事。
+        let missing = ActionProposalEngine.missingBillCandidates(
+            transactions: transactions, recurring: recurring, merchantNames: merchantNames
+        )
+        let candidates = (duplicates + missing + uncategorized)
+            .filter { !Self.isProposalDismissed($0.id) }
         aiProposalCandidates = candidates
         guard smartCategorizationActive, !candidates.isEmpty,
               let gateway = buildSmartCategorizationGateway() else {
@@ -1931,6 +1936,18 @@ final class AppModel: RecordOrchestrationHost {
                 detail: "这些支出还没归类，归类后报表才能算准。点「去整理」自己选，或先放着。",
                 categoryName: nil
             )
+        case .recordMissing:
+            let amount = MoneyText.format(
+                minor: action.amountMinor,
+                currencyCode: action.currency.rawValue,
+                minorUnitScale: action.currency.minorUnitScale
+            )
+            return ActionProposalMessage(
+                proposalID: action.id,
+                headline: "「\(action.label)」这个月好像还没记",
+                detail: "预计 \(DateText.monthDay(action.occurredAt)) 该扣 \(amount)，账本里没有这一笔。"
+                    + "已经付了就点「补记这笔」；没付或想自己记，点「不用了」。"
+            )
         }
     }
 
@@ -1950,6 +1967,42 @@ final class AppModel: RecordOrchestrationHost {
             Self.dismissProposal(action.id)
             aiProposal = nil
             notice("已冲销重复的一笔（保留较早录入的）")
+
+        case .recordMissing(let merchantID, let amountMinor, let currency, let occurredAt, let categoryID):
+            // 补记走**真实记账链路**（与手输同样的校验、审计、重复检测），不是直接写库。
+            guard let account = accounts.first(where: \.isDefault) ?? accounts.first else {
+                notice("还没有账户，先到「我的」建一个再补记。", isError: true)
+                return
+            }
+            let draft = TransactionDraft(
+                extraction: TransactionExtraction(
+                    amount: MoneyCandidate(
+                        minorUnits: amountMinor, currency: currency,
+                        confidence: FieldConfidence(0.9)
+                    ),
+                    merchant: action.label,
+                    type: .expense
+                ),
+                resolvedAmount: Money(unchecked: amountMinor, currency: currency),
+                resolvedDate: occurredAt,
+                resolvedAccountID: account.id,
+                resolvedCategoryID: categoryID,
+                resolvedMerchantID: merchantID,
+                type: .expense,
+                notes: ["按固定支出补记（AI 提议，用户确认）"]
+            )
+            do {
+                _ = try await record(
+                    draft, raw: "补记：\(action.label)",
+                    source: .recurring, receiptPath: nil, beneficiary: .auto
+                )
+                Self.dismissProposal(action.id)
+                aiProposal = nil
+                notice("已补记「\(action.label)」")
+                await refresh()
+            } catch {
+                notice("补记失败：\(error.localizedDescription)", isError: true)
+            }
 
         case .classifyUncategorized(let ids):
             // 归类只改分类、不动金额（INV-02：分类是元数据，不是账本事实）。
@@ -6957,12 +7010,9 @@ struct RootView: View {
                 Button {
                     Task { await model.acceptProposal(message) }
                 } label: {
-                    // 按钮文案必须说清"点下去会发生什么"：冲销 vs 只改分类。
-                    let isClassify = action?.kind == .classifyUncategorized
-                    let title = isClassify
-                        ? "记为「\(message.categoryName ?? "该分类")」"
-                        : "冲销这一笔"
-                    Label(title, systemImage: isClassify ? "tag.fill" : "arrow.uturn.backward")
+                    // 按钮文案必须说清"点下去会发生什么"：冲销 / 归类 / 补记 是三种不同后果。
+                    let meta = Self.acceptButtonMeta(message, action: action)
+                    Label(meta.title, systemImage: meta.symbol)
                         .frame(maxWidth: .infinity, minHeight: 44)
                 }
                 .buttonStyle(.borderedProminent)
@@ -6976,6 +7026,21 @@ struct RootView: View {
         .padding(YZSpacing.large)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.background.secondary, in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
+    }
+
+    /// 提议卡的确认按钮文案（按动作类型区分后果）。
+    /// 抽成 static 函数是因为 SwiftUI 的 ViewBuilder 里不能写 `let` + `switch` 语句。
+    static func acceptButtonMeta(
+        _ message: ActionProposalMessage, action: ProposedAction?
+    ) -> (title: String, symbol: String) {
+        switch action?.kind {
+        case .classifyUncategorized:
+            return ("记为「\(message.categoryName ?? "该分类")」", "tag.fill")
+        case .recordMissing:
+            return ("补记这笔", "plus.circle.fill")
+        default:
+            return ("冲销这一笔", "arrow.uturn.backward")
+        }
     }
 
     /// AI 每日洞察：AI 自己挑的一件 + 可展开的「依据」。
