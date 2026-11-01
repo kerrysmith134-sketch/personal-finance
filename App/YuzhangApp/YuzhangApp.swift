@@ -119,6 +119,15 @@ enum AppSecrets {
     static let legacyCloudAPIKey = "yuzhang.cloudAI.key"
 }
 
+/// 每日洞察的持久化键。
+///
+/// 放在文件层而不是 `AppModel` 里：`@MainActor` 类型的 `static let` 也是主线程隔离的，
+/// `nonisolated` 的读写函数引用它编译不过（这个坑项目里已经踩过两次）。
+enum DailyInsightStorage {
+    static let payload = "yuzhang.aiInsight.payload"
+    static let cacheKey = "yuzhang.aiInsight.cacheKey"
+}
+
 /// 数据目录（**测试可覆盖**）。
 ///
 /// 为什么要单独一个类型：`AppModel` 是 `@MainActor`，而 Swift 6 不允许
@@ -1473,6 +1482,12 @@ final class AppModel: RecordOrchestrationHost {
 
     func bootstrap() async {
         guard store == nil else { return }
+        // QA：云端凭据必须在**启动最开始**注入。
+        // 放在 runDebugHooks 里会晚于首次 refresh——那一次洞察生成时还没有通道，
+        // 界面上看起来就是"AI 没反应"（我实测踩过一次）。
+        #if DEBUG
+        applyDebugCloudCredentials()
+        #endif
         do {
             let docs = AppDataDirectory.url
             // 用 async 工厂：`nonisolated async` 不继承调用方 actor，
@@ -1530,6 +1545,10 @@ final class AppModel: RecordOrchestrationHost {
                 autonomy: AutonomyGate(levels: UserChosenAutonomyLevels(settings: autonomy))
             )
             self.pipeline = pipeline
+            // 恢复上次的每日洞察（同一天同一账本版本不必再问模型；离线也有内容可看）。
+            let restoredInsight = Self.restoreDailyInsight()
+            self.aiInsight = restoredInsight.0
+            self.aiInsightCacheKey = restoredInsight.1
             LaunchMetrics.mark("pipeline-ready")
             self.api = FinancialAPI(
                 pipeline: pipeline,
@@ -1585,29 +1604,36 @@ final class AppModel: RecordOrchestrationHost {
         }
     }
 
+    /// QA：从沙盒 JSON 注入云端 LLM 凭据（{"baseURL":…,"model":…,"apiKey":…}）。
+    ///
+    /// 用途：模拟器里**真实验证 AI 归类与每日洞察**（`simctl` 无法输入密钥）。
+    /// 只在 DEBUG；Key 仅存在内存，不落 Keychain/UserDefaults。
+    /// 必须早于首次 refresh（见 `bootstrap` 的调用点），幂等可重复调用。
+    func applyDebugCloudCredentials() {
+        #if DEBUG
+        guard let path = DebugFlags.string("yuzhang.debugCloudKeyPath"), !path.isEmpty else { return }
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: String],
+              let key = object["apiKey"], !key.isEmpty else {
+            notice("QA 凭据文件读不到或格式不对：\(path)", isError: true)
+            return
+        }
+        if let base = object["baseURL"], !base.isEmpty { cloudBaseURL = base }
+        if let model = object["model"], !model.isEmpty { cloudModel = model }
+        cloudAPIKey = key
+        setSmartCategorization(true)
+        YuzhangLog.info("QA 注入云端凭据：\(cloudBaseURL) / \(cloudModel)")
+        #endif
+    }
+
     /// QA/截图钩子集合。集中在一处、彼此独立，避免再次出现"钩子被嵌套进另一分支"的问题。
     @MainActor
     private func runDebugHooks() async {
         // 读取一律走 DebugFlags（Release 恒空/恒 false）——见 DebugFlags 的纪律说明。
 
-        // QA：从沙盒 JSON 注入云端 LLM 凭据（{"baseURL":…,"model":…,"apiKey":…}），
-        // 用于在模拟器里**真实验证 AI 归类**（simctl 无法输入密钥）。
-        // **必须排在 debugRecord 之前**：记账时就要用上它，否则记完才注入 = 没测到。
-        // 只在 DEBUG；Key 只在内存里，不落 Keychain/UserDefaults。
         #if DEBUG
-        if let path = DebugFlags.string("yuzhang.debugCloudKeyPath"), !path.isEmpty {
-            if let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
-               let object = try? JSONSerialization.jsonObject(with: data) as? [String: String],
-               let key = object["apiKey"], !key.isEmpty {
-                if let base = object["baseURL"], !base.isEmpty { cloudBaseURL = base }
-                if let model = object["model"], !model.isEmpty { cloudModel = model }
-                cloudAPIKey = key
-                setSmartCategorization(true)
-                YuzhangLog.info("QA 注入云端凭据：\(cloudBaseURL) / \(cloudModel)")
-            } else {
-                notice("QA 凭据文件读不到或格式不对：\(path)", isError: true)
-            }
-        }
+        // bootstrap 已经注入过；这里再调一次是幂等的（幂等比"记得顺序"可靠）。
+        applyDebugCloudCredentials()
         #endif
 
         // QA/截图：yuzhang.debugRecord="房贷还款 4823 每个月15号都还" 直接走一次记账
@@ -1799,6 +1825,72 @@ final class AppModel: RecordOrchestrationHost {
     func setSmartCategorization(_ enabled: Bool) {
         smartCategorizationEnabled = enabled
         UserDefaults.standard.set(enabled, forKey: "yuzhang.smartCategorization.enabled")
+    }
+
+    // MARK: - 每日洞察（AI reasoning pass）
+
+    /// 生成今天的那一条洞察。
+    ///
+    /// 三个必须的约束：
+    /// 1. **按（日期 + 账本版本）缓存**：同一天没新账就不重复调模型。免费额度 rpm=10，
+    ///    这不是省钱的优化，是没有缓存就不可用。
+    /// 2. **失败即回落**：任何异常（无通道/限流/防火墙拒绝）都把 `aiInsight` 置 nil，
+    ///    界面回到 BriefEngine 的确定性简报——绝不留一条半真半假的 AI 文案。
+    /// 3. **不阻塞刷新**：调用方用 Task 发起，网络慢不影响首页出帧。
+    @MainActor
+    func refreshDailyInsight(facts: InsightFacts, force: Bool = false) async {
+        guard smartCategorizationActive else {
+            if aiInsight != nil { aiInsight = nil }
+            return
+        }
+        guard !facts.isEmpty else { return }
+
+        let dayKey = Self.insightDayKey(Date(), timeZone: timeZone)
+        let cacheKey = "\(dayKey)#v\(ledgerVersion)"
+        if !force, cacheKey == aiInsightCacheKey {
+            return
+        }
+        guard let gateway = buildSmartCategorizationGateway() else {
+            aiInsight = nil
+            return
+        }
+        do {
+            let insight = try await DailyInsightAgent(gateway: gateway).insight(facts: facts)
+            aiInsight = insight
+            aiInsightCacheKey = cacheKey
+            Self.persistDailyInsight(insight, key: cacheKey)
+        } catch {
+            // 明确回落：宁可没有 AI 文案，也不留一条没过防火墙的。
+            aiInsight = nil
+            YuzhangLog.info("每日洞察回落确定性简报：\(String(describing: error))")
+        }
+    }
+
+    /// 缓存键里的日期部分（按用户时区，跨时区不误判"同一天"）。
+    nonisolated static func insightDayKey(_ date: Date, timeZone: TimeZone) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let parts = calendar.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
+    }
+
+    nonisolated static func persistDailyInsight(_ insight: DailyInsight?, key: String) {
+        guard let insight, let data = try? JSONEncoder().encode(insight) else {
+            UserDefaults.standard.removeObject(forKey: DailyInsightStorage.payload)
+            UserDefaults.standard.removeObject(forKey: DailyInsightStorage.cacheKey)
+            return
+        }
+        UserDefaults.standard.set(data, forKey: DailyInsightStorage.payload)
+        UserDefaults.standard.set(key, forKey: DailyInsightStorage.cacheKey)
+    }
+
+    /// 启动时恢复：同一份账本同一天不必重新问模型（离线也能看到上次的结论）。
+    nonisolated static func restoreDailyInsight() -> (DailyInsight?, String?) {
+        guard let data = UserDefaults.standard.data(forKey: DailyInsightStorage.payload),
+              let insight = try? JSONDecoder().decode(DailyInsight.self, from: data) else {
+            return (nil, nil)
+        }
+        return (insight, UserDefaults.standard.string(forKey: DailyInsightStorage.cacheKey))
     }
 
     /// 云端 API Key 是否**仍以明文**留在 UserDefaults 里（= Keychain 写失败后的降级状态）。
@@ -2112,6 +2204,20 @@ final class AppModel: RecordOrchestrationHost {
             baseline: DateInterval(start: lastMonthStart, duration: 30 * 86_400),
             currency: .cny, timeZone: timeZone, reference: Date()
         )
+
+        // 每日洞察（AI reasoning pass）：确定性事实包 → 模型挑一件 → 防火墙校验。
+        // 异步发起、不阻塞刷新；失败/没通道时 `aiInsight` 保持 nil，界面继续用 brief。
+        aiInsightFacts = InsightFactBuilder.build(
+            transactions: transactions, categories: categories, goals: goals,
+            recurring: recurring, forecast: forecast,
+            current: currentMonthToDateInterval(reference: Date(), calendar: cal),
+            baseline: DateInterval(start: lastMonthStart, duration: 30 * 86_400),
+            currency: .cny, reference: Date(), timeZone: timeZone,
+            periodLabel: "本月至今", calendar: cal
+        )
+        if let facts = aiInsightFacts {
+            Task { await refreshDailyInsight(facts: facts) }
+        }
 
         // 目标计划（里程碑与预计完成）
         goalPlans = [:]
@@ -3096,6 +3202,15 @@ final class AppModel: RecordOrchestrationHost {
 
     /// 首页 AI 发现（BriefEngine）
     private(set) var brief: Brief?
+
+    /// 每日洞察（AI reasoning pass 的产物）：**AI 自己挑的那一件**最值得说的事。
+    /// nil = 没有 AI 通道 / 模型认为"没什么值得打扰" / 防火墙拒了 → 回落 `brief`。
+    private(set) var aiInsight: DailyInsight?
+    /// 洞察引用的事实包（供"依据"展开；也是审计时回答"它当时看到了什么"）。
+    private(set) var aiInsightFacts: InsightFacts?
+    /// 已生成洞察的缓存键（日期 + 账本版本）：同一天同一版本不重复调模型。
+    /// 免费额度 rpm=10，这个缓存不是优化，是可用性。
+    private var aiInsightCacheKey: String?
     /// 基线是否充足（上月无可比数据 → 显示"积累中"而非"一切正常"）
     private(set) var hasComparableBaseline = false
     /// 待关注队列（Control Tower 仲裁后的干预计划：带优先级与通道）
@@ -5403,6 +5518,7 @@ struct RootView: View {
 
                     // 第二层：需要我注意的事（合并洞察与干预队列，最多 2 条；无事时一行说明）
                     attentionSection
+                        .id("attention")
 
                     // 第三层：财务状态（净值/健康度 + 30 天现金流曲线，一张卡看完）
                     financialStateCard
@@ -6493,8 +6609,9 @@ struct RootView: View {
             series.kind == .subscription
                 && series.nextExpectedAt.timeIntervalSince(Date()) <= 7 * 86_400
         }
+        let aiInsight = model.aiInsight
         let hasNothing = briefItems.isEmpty && queue.isEmpty && watchlist.isEmpty
-            && savings.isEmpty && upcomingCharges.isEmpty
+            && savings.isEmpty && upcomingCharges.isEmpty && aiInsight == nil
         return VStack(alignment: .leading, spacing: YZSpacing.small) {
             HStack {
                 Label("秘书简报", systemImage: "bell.badge")
@@ -6527,9 +6644,15 @@ struct RootView: View {
                             .font(YZTypography.meta).foregroundStyle(.tertiary)
                     }
                 }
-                if !briefItems.isEmpty || !watchlist.isEmpty {
+                if !briefItems.isEmpty || !watchlist.isEmpty || aiInsight != nil {
                     subHeader("本周关注", systemImage: "eye.fill", tint: .teal)
-                    ForEach(briefItems.prefix(1), id: \.self) { briefCard($0) }
+                    // AI 自己挑的那一条优先（它看过分类构成、目标、订阅、预测）；
+                    // 没有 AI 通道或模型判断"不值得打扰"时，退回确定性简报。
+                    if let aiInsight {
+                        aiInsightCard(aiInsight)
+                    } else {
+                        ForEach(briefItems.prefix(1), id: \.self) { briefCard($0) }
+                    }
                     ForEach(watchlist, id: \.id) { nudge in
                         insightRow(nudge)
                     }
@@ -6609,6 +6732,63 @@ struct RootView: View {
         .background(.background.secondary, in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
     }
 
+
+    /// AI 每日洞察：AI 自己挑的一件 + 可展开的「依据」。
+    ///
+    /// 为什么必须有「依据」：主动开口的前提是可信。数字全部来自本机事实包
+    /// （已过 `InsightFirewall`），把引用的事实摆出来，用户才能复核而不是"AI 说了算"。
+    private func aiInsightCard(_ insight: DailyInsight) -> some View {
+        let tint: Color = insight.topic == "goal" ? .red
+            : insight.topic == "forecast" ? .indigo
+            : insight.topic == "subscription" ? .teal
+            : .orange
+        let symbol: String = insight.topic == "goal" ? "target"
+            : insight.topic == "forecast" ? "chart.bar.xaxis"
+            : insight.topic == "subscription" ? "repeat.circle"
+            : "sparkles"
+        let evidence = (model.aiInsightFacts?.facts ?? [])
+            .filter { insight.evidenceIDs.contains($0.id) }
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: symbol)
+                    .font(YZTypography.meta.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 26, height: 26)
+                    .background(tint.gradient, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                Text(insight.headline).font(.subheadline.weight(.semibold))
+                Spacer()
+                Text("AI 分析")
+                    .font(YZTypography.meta.weight(.semibold))
+                    .foregroundStyle(tint)
+                    .padding(.horizontal, 7).padding(.vertical, 3)
+                    .background(tint.opacity(0.13), in: Capsule())
+            }
+            Text(insight.detail).font(YZTypography.meta).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if !evidence.isEmpty {
+                DisclosureGroup {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(evidence, id: \.id) { fact in
+                            Text("\(fact.id)  \(fact.text)")
+                                .font(YZTypography.micro)
+                                .foregroundStyle(.tertiary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 4)
+                } label: {
+                    Text("依据（本机算的 \(evidence.count) 条）")
+                        .font(YZTypography.meta)
+                        .foregroundStyle(.secondary)
+                }
+                .accessibilityLabel("查看 AI 结论的依据")
+            }
+        }
+        .padding(YZSpacing.large)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.background.secondary, in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
+    }
 
     private func briefCard(_ item: BriefItem) -> some View {
         let tint: Color = item.category == .spending ? .orange

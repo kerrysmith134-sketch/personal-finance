@@ -1,0 +1,107 @@
+import Foundation
+import YuzhangFinance
+
+// 每日洞察（reasoning pass）：让 AI **自己判断**今天最值得说的一件事，
+// 而不是"超过阈值就弹一条固定模板"。
+//
+// 边界（与 AgentKernel 同一套纪律）：
+//   · 数字只来自 `InsightFacts`（确定性引擎算好的事实包），模型不许自己算；
+//   · 输出里的每个数字都必须逐字出现在事实包里（`InsightFirewall`）；
+//   · 证据编号必须是事实包真实存在的编号；
+//   · 任何失败 → 返回 nil，调用方回落到 BriefEngine 的确定性简报（INV-18）。
+// 也就是说：AI 决定**说什么、怎么说**，不决定**数字是多少**。
+
+public struct DailyInsight: Codable, Sendable, Equatable {
+    /// 主题标签：spending / forecast / goal / subscription / anomaly / none
+    public let topic: String
+    public let headline: String
+    public let detail: String
+    /// 引用的事实编号（S1、S2…）。
+    public let evidenceIDs: [String]
+
+    public init(topic: String, headline: String, detail: String, evidenceIDs: [String]) {
+        self.topic = topic
+        self.headline = headline
+        self.detail = detail
+        self.evidenceIDs = evidenceIDs
+    }
+
+    public var isNothing: Bool { topic == "none" }
+}
+
+public enum DailyInsightError: Error, Equatable {
+    /// 模型编了事实包里没有的数字。
+    case fabricatedNumber(String)
+    /// 引用了不存在的事实编号。
+    case unknownEvidence([String])
+    /// 空标题等无意义输出。
+    case emptyOutput
+}
+
+public enum InsightFirewall {
+    /// 事实包就是"允许的数字全集"——与 Agent 的 NumericFirewall 同一条口径。
+    public static func allowedNumbers(_ facts: InsightFacts) -> Set<String> {
+        NumericFirewall.allowedNumbers(toolOutputs: [facts.rendered()])
+    }
+
+    /// 校验并返回可展示的洞察；不合法直接抛错（调用方回落确定性简报）。
+    public static func validate(_ insight: DailyInsight, facts: InsightFacts) throws -> DailyInsight {
+        let headline = insight.headline.trimmingCharacters(in: .whitespacesAndNewlines)
+        let detail = insight.detail.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard insight.isNothing || (!headline.isEmpty && !detail.isEmpty) else {
+            throw DailyInsightError.emptyOutput
+        }
+        if insight.isNothing { return insight }
+
+        let knownIDs = Set(facts.facts.map(\.id))
+        let unknown = insight.evidenceIDs.filter { !knownIDs.contains($0) }
+        guard unknown.isEmpty else { throw DailyInsightError.unknownEvidence(unknown) }
+        guard !insight.evidenceIDs.isEmpty else {
+            throw DailyInsightError.unknownEvidence(["(空)"])
+        }
+
+        let allowed = allowedNumbers(facts)
+        if NumericFirewall.introducesNewNumbers(headline + " " + detail, allowed: allowed) {
+            throw DailyInsightError.fabricatedNumber(headline + " " + detail)
+        }
+        return DailyInsight(
+            topic: insight.topic, headline: headline, detail: detail,
+            evidenceIDs: insight.evidenceIDs
+        )
+    }
+}
+
+public struct DailyInsightAgent: Sendable {
+    private let gateway: any LLMGateway
+
+    public init(gateway: any LLMGateway) {
+        self.gateway = gateway
+    }
+
+    /// 让模型从事实包里挑**一件**最值得现在告诉用户的事。
+    public func insight(facts: InsightFacts) async throws -> DailyInsight? {
+        guard !facts.isEmpty else { return nil }
+        let system = """
+        你是用户的私人财务助理。给你一份已经算好的事实清单（每行以 S1、S2… 编号）。
+        任务：选出**一件**最值得现在告诉用户的事，用两句话说明。
+        规则：
+        1) 只许挑一件事，不要罗列所有事实；
+        2) 提到任何数字都必须**逐字**来自清单，不许自己算、不许估算、不许编；
+        3) 优先选对用户行动有帮助的（超支、目标落后、订阅负担、异常），其次才是陈述；
+        4) 若清单里没有值得打扰用户的事，返回 topic="none"；
+        5) 只输出 JSON：{"topic":"spending|forecast|goal|subscription|anomaly|none","headline":"一句话标题","detail":"一到两句解释","evidenceIDs":["S1"]}
+        """
+        let user = "事实清单：\n\(facts.rendered())"
+
+        let response: DailyInsight = try await gateway.generate(request: StructuredLLMRequest(
+            promptVersion: "daily-insight-1",
+            schemaVersion: "daily-insight-1",
+            systemPrompt: system,
+            userContent: user,
+            model: ModelDescriptor(provider: "gateway", model: "router", version: nil),
+            maxTokens: 400
+        ))
+        if response.isNothing { return nil }
+        return try InsightFirewall.validate(response, facts: facts)
+    }
+}
