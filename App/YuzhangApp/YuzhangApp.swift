@@ -3586,19 +3586,26 @@ final class AppModel: RecordOrchestrationHost {
         await refresh()
     }
 
-    /// 单账户当前余额（重放派生；无事件数据时退回期初）。
-    /// 单账户当前余额；nil = 算不出来（账本不完整/事件未加载）。
+    /// 单账户当前余额的展示串；nil = 算不出来（账本不完整/事件未加载）。
     ///
     /// **不再退回期初余额**（C-45/B-23）：期初是"记账起点的假设"，不是"现在有多少钱"。
     /// 拿它冒充当前余额，用户会以为账户里真有这些钱。
+    ///
+    /// 按账户自己的币种渲染（`minorUnitScale`）：此前换算成元再套 ¥，
+    /// 于是日元账户 150,000 最小单位（= ¥150,000）在「我的」页显示成「¥1,500」——
+    /// 既是错的数字，也是错的符号（人民币符号冒充日元）。
     @MainActor
-    func balanceYuan(for account: Account) -> Double? {
+    func formattedBalance(for account: Account) -> String? {
         guard let verifiedEvents,
               let state = try? FinancialStateEngine.replayVerified(verifiedEvents, accounts: accounts),
               let balance = state.balance(of: account.id) else {
             return nil
         }
-        return Double(balance.minorUnits) / 100
+        return MoneyText.format(
+            minor: balance.minorUnits,
+            currencyCode: account.currency.rawValue,
+            minorUnitScale: account.currency.minorUnitScale
+        )
     }
 
     /// 账户余额分布（Ledger 重放派生，刷新时缓存）。
