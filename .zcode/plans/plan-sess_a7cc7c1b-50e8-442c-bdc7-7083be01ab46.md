@@ -1,78 +1,61 @@
-# 断链接线 + UI/UX 美化
+# 多币种 + 汇率换算 + 单笔汇率校正
 
 ## Context
 
-两轮只读审计（引擎 vs UI、UI/UX）后确认：**内核厚、产品面薄的老问题仍在**。核心发现：
+用户需要在国外消费：记外币账（JPY/USD/EUR…），且**信用卡账单里的实际汇率（含货币转换费）常与中间价不同**，需要能校正。
 
-**真断链（引擎算了、UI 永远看不到 / 测试与线上规则漂移）**
-1. `YuzhangApp.swift:2257` 把 `PersonalModelModulesBuilder.build(...)` 的结果整个丢弃（`_ =`）——11 个行为模块（消费弹性、风险姿态、财务身份、注意力偏好、储蓄行为等）每次刷新都算一遍然后扔掉，注释还写着"供 get_profile 与画像页"，实际 `get_profile` 返回的是 `PersonalProfile`、画像页显示的是 `personalModel`，两边都不是这份模块。这是投入产出比最高的修复。
-2. `RecordPipeline.suggestionJudgement`（`:803`）是有单测的确定性判据，但**生产从不调用**——管道在 `:377` 硬编码 `origin = .historicalMatch`，`.novel` 只靠 App 侧 SmartCategorizer 覆写。测试与线上规则不是同一段代码 = "测试给假信心"。
-3. Episode 生命周期整条链（`ChiefOfStaff.swift:293` 状态机 + `LedgerStore+Ports.swift:1399/1418` 读写 + `Migrations.swift:740` 建表）**App 一次没调**，`financial_episodes` 永远空；`fetchPriorityDecisions`（`:1451`）只写不读，控制塔"为什么选这条"的审计链无法回看。
-4. `ForecastEngine.backtest`（`FinancialEngines.swift:554`）只活在测试里；`learningInput.forecastBacktest` 恒为 `nil`（`YuzhangApp.swift:2255`）→ "预测校准度：已校准/未校准"文案永远渲染不出来。
-5. `AnalysisSnapshot` 三个死字段：`contribution`（超支归因算了但 `AnalysisMatrix.metrics` 不渲染）、`savingsObservedDays`、`forecastDays`（"诚实口径"零消费者，用户会把 12 天观察值当月储蓄率读）。
-6. `NotificationRoute` 对 `"reimbursement"` 前缀失配（`NotificationRoute.swift:35` 只认 `staleReimbursement`）→ 待报销通知落兜底 `.review`。
-7. 死词汇表：`GoalStatus`（`Goal.swift:6`）、`MemorySource`（`Memory.swift:78`）、`YZBarControl`（`RecordViews.swift:478`）全仓零引用；`WipeReport` 被 `_ =` 丢弃（`YuzhangApp.swift:1045`）。
+调查结论（探索已完成）：**账本真值语义已闭环**（`Transaction.amount` 保留原币种 + `effectAmount` 按账户币种 + 写入时快照 `fxRate` + 重放校验 `EconomicEventFactory.swift:62-69`），但有四处缺口：
 
-**UI/UX 硬伤**
-- 卡片容器**零封装**：`RoundedRectangle(YZRadius.card)` + `.background.secondary` 手抄 17+ 处；圆角 8/9/10/12/16 五套；品牌渐变卡渐变 stops 四处微差；确认卡描边 0.35 比其它卡（0.15）重一倍。
-- 首页输入条内嵌在 ScrollView 里会滚走（`YuzhangApp.swift:4976`），记账是最高频动作；Ask 页却用 `safeAreaInset` 固定。
-- Paywall 富文本降级为字面 `**`（`Screens.swift:2076` 三元 String 走 `StringProtocol` 初始化不解析 markdown）。
-- 26 处 `.font(.system(size:))` 硬字号绕过 `YZTypography`，Dynamic Type 下失调；Ask 麦克风 34pt、"知道了"胶囊 29pt 低于 44pt 触控下限。
-- 深链 `go(to:)`（`:6341`）只切 Tab 不重置 `LedgerScope`，停在"明细"时点预算通知看不到预算。
-- Ask 对话不自动滚到最新、无"新对话"清除；冷启动无骨架屏；引导页无页码/返回。
+1. **统计口径残缺**：`CashflowEngine`/`SpendingEngine`/`LedgerAnalytics`/`ForecastEngine` 全部按 `t.amount.currency == currency` 过滤——外币交易被**整体排除**而非折算（`FinancialEngines.swift:75,119`、`LedgerAnalytics.swift:59`）。记一笔"12000 日元"（CNY 账户）后余额动了，但这笔支出从所有消费报表里消失。
+2. **fxRate 只在审计链字符串**：`LedgerStore.swift:295-298` 把 `"ok fx=0.052 USD→CNY"` 写进 `audit_events.result`，transactions 表无 fx_rate/effect_amount 一等列（`001_initial.sql:32-48`）——统计层拿不到快照汇率。
+3. **JPY/KRW/KWD 两套 minor unit 约定并存**：NL 解析路径无条件 ×100（`ChineseRuleParser.swift:550`，"12000 日元"→1,200,000 minor），CSV 导入按 `minorUnitScale`（`LedgerImporter.swift:149-156`，"1000 日元"→1,000 minor）——同一笔钱两条路径差 100 倍，且各自有测试锁死。
+4. **无币种选择器、无"原币+折算"双显、确认卡硬编码 ¥**（`YZMoney.format(minor:)` 不接币种）。
 
-目标：把**已算出的能力真正接到用户眼前**，清掉死码与规则漂移，再做一轮**设计系统封装 + 核心路径交互**美化。
+用户已拍板：①外币**全部折算进统计**；②范围=记账主路径+单笔汇率校正（账单文件导入留下一轮）；③校正形态=**单笔交易改入账金额**；④折算用**写入时快照汇率**（与账本效应金额完全一致，不引入第二个真相）。
 
-## 工作单元（按序，每单元门禁绿 + commit/push）
+## 工作单元（按序，每单元 TDD + 门禁绿 + commit/push）
 
-### A1 接线：PersonalModel 11 模块上墙（最高价值）
-- `YuzhangApp.swift:2257` 存下 `personalModelModules = PersonalModelModulesBuilder.build(learningInput)`（新增 `@Published`）。
-- 画像页 `MeScreen.swift:854` 的 `personalModel` 区块旁，新增「行为画像」小节：消费弹性、风险姿态、财务身份、注意力偏好、储蓄行为、预测校准度（复用已算好的模块字段）；每个值带口径脚注（"近 90 天"）。数据不足的模块如实显示"积累中"，不编造（沿用模块自身 nil 语义）。
+### U1 精度统一：NL 路径按 minorUnitScale（TDD）
+- `ChineseRuleParser.swift:550` 的无条件 `value *= 100` 改为按币种 scale 换算（复用 `LedgerImporter.swift:149-156` 的同一口径：`for _ in 0..<scale { scaled *= 10 }`）。
+- 更新锁定 ×100 约定的测试（`TDDRounds2.swift:43-55`、`RecordPipelineTests.swift:99-122`）：JPY 12000 → 12,000 minor（不再 1,200,000）；新增 KWD（3 位小数）边界测试。
+- 同步修正过时文档：`docs/02-domain-ledger.md:28`、`RecordPipeline.swift:706`、`Money.swift:24-26` 的"统一 ×100 / JPY v1 同样 ×100"注释改为指向 minorUnitScale。
 
-### A2 接线：`suggestionJudgement` 与管道合一（信任面）
-- 管道 `:377` 的分支硬编码改为真正调用 `suggestionJudgement(proposedCategoryName:historicalCategoryName:)`：`learned` 分支产出的候选名 == 历史名 → `.historicalMatch`；内容关键词/AI 分支 → `.novel`。删掉 `origin(for:)` 这层无意义映射或让管道直接用它。
-- 目标：单测测的规则 = 线上跑的规则。
+### U2 Schema：fx_rate/effect_amount 一等列（迁移 019）
+- `Sources/YuzhangData/Migrations.swift` 加 `migration019FxSnapshot`：`ALTER TABLE transactions ADD COLUMN fx_rate REAL`、`ADD COLUMN effect_amount_minor INTEGER`、`ADD COLUMN effect_currency_code TEXT`（SQLite 加列不重建表，与 015/017 同模式）。
+- `LedgerStore.confirm` 写入路径（`RecordPipeline.swift:475-528` → `LedgerStore.record`）把 `resolveEffect` 产出的 rate/amount/currency 落列；审计链字符串保留（双写，不动既有审计）。
+- `LedgerStore.transaction(from:)`（`LedgerStore.swift:686-724`）读回三列（旧库行为 nil → 统计层回落"排除"口径，不崩）。
+- 测试：迁移升级用例（老库带数据升 019，外币交易读回带 fx）+ `ImportCurrencyTests` 风格的 round-trip。
 
-### A3 接线：Episode + 优先级决策可回看（审计页）
-- 新增「决策透明」页（Me 深层）：读 `fetchEpisodes` + `fetchPriorityDecisions` + `fetchInterventions`，展示控制塔"为什么选这条干预 / 为什么静默"。接通 Episode 写入（`upsertEpisode`），让已处理的干预不再重复提醒。
-- 若接线成本过高，退一步：删掉 `ProactiveEngine` 旧干预引擎（`P1Engines.swift:240`，被 ControlTower 取代的死架构）与 `fetchPriorityDecisions` 的只写路径，避免维护两套"干预"概念。**倾向接线**（审计链有真实价值）。
+### U3 统计折算：引擎消费快照汇率（TDD，本单最大的一块）
+- `Transaction` 增加便捷只读属性 `effectAmountMinor: Int64?` / `effectCurrency: CurrencyCode?`（从新列读，nil = 旧库无快照）。
+- `FinancialEngines.swift` 抽一个共享口径函数：
+  ```swift
+  /// 一笔交易对"本位币统计"的贡献额（分）：同币种原额；外币用写入时快照汇率折算；无快照 → nil（排除）。
+  static func settledMinor(for t: Transaction, base: CurrencyCode) -> Int64?
+  ```
+- `CashflowEngine.cashflow`/`SpendingEngine.byCategory`/`compareWithBaseline`/`contribution`、`LedgerAnalytics` 六函数、`ForecastEngine`、`SpendingPace`、`SavingsEngine.summary`、`NetWorthHistory` 的同币种过滤改为"同币种原额 OR 折算"（逐引擎替换 `t.amount.currency == currency` 守卫为 `settledMinor != nil`，金额取折算值）。
+- 外币账户余额（`FinancialSnapshot.cashTotalMinor`）暂仍只算 CNY 账户——多币种净值是 V10 全球线卖点，本轮不做（`BalanceSheet.swift:87` 现状保留）。
+- 测试：新增 `MultiCurrencyStatsTests`——记 JPY 12000（快照 0.052）后：本月支出含 ¥624、分类榜出现该笔、储蓄率分子正确；无快照的旧外币行仍被排除（不崩）；同币种路径零回归（全量门禁）。
 
-### A4 接线：`ForecastEngine.backtest` → 校准度
-- `YuzhangApp.swift:2255` 把 `forecastBacktest: nil` 改为真实调用 `ForecastEngine.backtest(...)`（参考 `ForecastReplayTests.swift:90` 的入参），让 `CalibrationStateModule` 的"已校准/未校准"活起来，随 A1 一起上墙。
+### U4 记账主路径：币种选择 + 双显 + 确认卡
+- **输入层**：`RecordInputView`（`RecordViews.swift:100`）收尾处加币种胶囊（默认账户币种，点开菜单选 JPY/USD/EUR/HKD/GBP/KRW——取 `Knowledge.swift:283-287` 已支持的六种+ CNY）；选中币种注入 `TransactionExtraction.currency`（解析器已产 currency 候选时以解析为准，选择器为兜底/覆盖）。
+- **确认卡**（`YuzhangApp.swift:5971` 附近）：金额显示改为带币种的 `MoneyText.format(minor:currencyCode:)`（`YuzhangShared.swift:156` 已有）；外币时第二行显示「≈ ¥624（汇率 0.052，写入时快照）」——折算值来自 confirm 前的 FX 预查（`CachedFXProvider` 已有 prime 机制）。
+- **列表/分析页**：`TransactionListBuilder` 已显示 ISO 前缀（保持）；消费报表经 U3 自动包含折算后，无需改 UI。
+- 测试：确认卡双显快照测试（`ConfirmEnrichmentTests` 风格）+ 解析器币种优先级（说"12000 日元"选 JPY 而非默认 CNY）。
 
-### A5 接线：AnalysisSnapshot 死字段 + NotificationRoute
-- `AnalysisMatrix.metrics`（`AnalysisViews.swift:32-88`）渲染 `contribution`（超支归因下钻）与 `savingsObservedDays`/`forecastDays`（诚实口径脚注）；或从快照删掉无消费者的字段。
-- `NotificationRoute.swift:35` 补 `"reimbursement"` 前缀映射到正确目的地。
+### U5 单笔汇率校正（信用卡实际汇率）
+- **数据**：`Transaction` 新增 `fxManualOverride: Bool`（是否用户改过）；改金额入口复用既有 amend 链路（`store.correct`，`YuzhangApp.swift:3238`）——校正=改 `effect_amount_minor`，不动原币金额与 fx_rate 快照（审计链如实记录两套数字：银行入账 vs 中间价折算）。
+- **UI**：交易详情 sheet（`TransactionDetailSheet`）外币交易显示三行——原币金额 / 按快照汇率折算 / **「银行实际入账 ¥633（含 1.5% 费用）？」可点改**；改后该笔在统计里用校正后的 effect 金额（fxManualOverride 标记进详情展示"已校正"徽标）。
+- 校正只影响该笔的 effect 列与统计，不改全局汇率偏好（用户已选单笔形态）。
+- 测试：校正后统计口径变化（`MultiCurrencyStatsTests` 扩展）+ 幂等（同一笔改两次）+ 撤销（改回快照值时 override 清除）。
 
-### A6 清死码
-- 删 `GoalStatus`、`MemorySource`、`YZBarControl`（全仓零引用）；`WipeReport` 接入清空确认文案（对齐 `RestoreReport` 的处理 `YuzhangApp.swift:3183-3199`）。
-
-### U1 设计系统封装（视觉一致性最大杠杆）
-- 新建 `YZCard(radius:stroke:)`、`YZIconTile(size:)`、`YZBadge` 三个 ViewModifier，收敛：17 处手抄卡片容器、五套圆角（统一 continuous）、图标 tile 尺寸（26/34 两档）、胶囊 padding（8×3）。
-- 品牌渐变卡统一为 `YZBrandCardBackground(level:)`：SafeToSpendCard / ReleaseHighlightsCard / AnalysisOverviewCard / QuickConfirmCard 四处渐变 stops + 描边统一为两档（0.15 / 0.22），确认卡 0.35 降到 0.22。
-- 语义色收敛：图表青统一 `Color.accentColor`，消掉 `.teal` 与品牌青并排"脏"的问题。
-- 修 Paywall 字面 `**`（`Screens.swift:2076`）：改 `Text(LocalizedStringKey)` 分支。
-
-### U2 核心路径交互
-- 首页输入条改 `safeAreaInset(edge: .bottom)` 固定（复用 Ask 页模式），内容区补 bottom padding。
-- 深链 `go(to:)` 带 `LedgerScope`：`.budget/.ledger` → 重置账本页为 `.overview` 并滚动到对应 Section。
-- Ask 对话加 `ScrollViewReader` 自动滚到最新 + 导航栏"新对话"清除按钮。
-- 冷启动为 `SafeToSpendCard` 加骨架占位（灰卡 shimmer 或静态占位高度），消除首帧跳动。
-- Tab 徽标：待确认草稿 + 干预队列数量 → `.badge(...)`。
-
-### U3 可访问性与适配
-- 26 处 `.font(.system(size:))` 改 `YZTypography` 语义字号或 `@ScaledMetric`。
-- 44pt 触控下限收敛为 `YZSpacing.tapMin`，补齐 Ask 麦克风、"知道了"胶囊、确认卡"采纳"按钮。
-- 补 Reduce Motion 适配：`ReleaseHighlightsCard` 位移动画、`YZPressable` 缩放包 `accessibilityReduceMotion` 判断。
-- 图表高度与轴标签随 Dynamic Type（`@ScaledMetric` + YZTypography.micro）。
-- `SafeToSpendCard` 主数值合成一句 VoiceOver `accessibilityElement`。
-- 11pt micro 指引文案（"点任意一笔可改金额…"）升 meta+secondary。
+### U6 汇率来源可靠性补强（顺手）
+- `CachedFXProvider`（`FXService.swift:10-53`）当前 12h TTL；海外消费场景一天内汇率波动可忽略，保持。
+- frankfurter.app 不含小币种（VND/THB 等）——`resolveEffect` 现有 Fail Closed（无汇率拒绝入账 + 明确文案 `fxRateUnavailable`）已正确，补一条测试：无汇率币种入账报错文案含双边币种（`RecordFlow.swift:325` 已有，锚定）。
 
 ## 验证
-- 每单元 `swift test` 全量绿（现 1827 为基数）+ `scripts/gate.sh` 产物断言过。
-- A1/A4 后：模拟器截图画像页「行为画像」小节（含校准度），确认数据真实来自模块而非编造。
-- A2 后：`AutonomyGateTests` + `RecordPipelineTests` 全绿，且 `suggestionJudgement` 在生产路径有真实调用（grep 验证）。
-- U1 后：模拟器截图四个品牌卡（首页主卡、上新卡、分析概览卡、确认卡）确认渐变/圆角/描边一致。
-- U2 后：模拟器验收首页输入条固定不滚走、深链落点正确、Ask 自动滚动。
-- 铁律自检：AI 只做措辞不碰数字（INV-02）；无 Key 用户获得完整确定性体验（INV-18）；冷启动样本不足如实显示"积累中"；删死码不影响任何现有测试。
-- 真机安装走 `YZ_SKIP_WIDGET=1 ./scripts/run-device.sh`（装后还原 `project.yml` 并 `xcodegen generate`）。
+- 每单元 `swift test` 全量绿（现 1,833 为基数新增）+ `gate.sh` 产物断言过。
+- U3 后：模拟器记「午饭 1200 日元」→ 账本页列表显示 "JPY 1,200"、首页本月支出含折算额、分析页分类榜出现该笔。
+- U5 后：交易详情点「银行实际入账」改 ¥633 → 首页/分析页统计随之变化，详情显示"已校正"。
+- 真机安装走 `YZ_SKIP_WIDGET=1 ./scripts/run-device.sh`（装后还原 project.yml + xcodegen）。
+- 铁律自检：INV-01（原币+快照汇率+校正后 effect 三者都是事实，审计链可回溯）；INV-02（折算不产生新真值，只消费写入时快照）；旧库外币行无快照 → 统计排除而非编数（Fail Closed）；跨币种转账仍不支持（显式拒绝，不在本轮范围）。

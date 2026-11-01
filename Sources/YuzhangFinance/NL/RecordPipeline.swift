@@ -703,7 +703,8 @@ public final class RecordPipeline: Sendable {
     // MARK: - Helpers
 
     /// 跨币种效应折算（写入时汇率快照；同币种返回 nil 表示无需 effectAmount）。
-    /// minor×rate 直接得到目标币种 minor（统一 ×100 缩放；JPY 等零小数币种 v1 同样按 ×100 存储并文档化）。
+    /// minor×rate 直接得到目标币种 minor；rate 语义 = "1 源币种 minor → N 目标币种 minor"。
+    /// 源金额已按 `CurrencyCode.minorUnitScale` 换算（C-35，与 CSV 导入同口径）。
     public static func resolveEffectAmount(
         amount: Money, accountCurrency: CurrencyCode, fx: FXProvider
     ) async throws -> Money? {

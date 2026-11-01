@@ -41,10 +41,17 @@ final class TDDRounds2: XCTestCase {
 /// R3：零小数币种与 FX。
 extension TDDRounds2 {
     func testR3_JPYStyleScaling() {
-        // JPY 统一 ×100 缩放（文档化决策）：12000 日元 = 1,200,000 minor
+        // JPY 按 minorUnitScale（0 位小数）：12000 日元 = 12,000 minor（不是 ×100 的 1,200,000）
         let parsed = ChineseRuleParser.parse("在日本买了个包 12000 日元")
-        XCTAssertEqual(parsed.extraction.amount?.minorUnits, 1_200_000)
+        XCTAssertEqual(parsed.extraction.amount?.minorUnits, 12_000)
         XCTAssertEqual(parsed.extraction.amount?.currency?.rawValue, "JPY")
+    }
+
+    func testR3_KRWStyleScaling() {
+        // KRW 与 JPY 同为 0 位小数：5000 韩元 = 5,000 minor（不是 ×100 的 500,000）
+        let parsed = ChineseRuleParser.parse("在韩国买了 5000 韩元")
+        XCTAssertEqual(parsed.extraction.amount?.minorUnits, 5_000)
+        XCTAssertEqual(parsed.extraction.amount?.currency?.rawValue, "KRW")
     }
 
     func testR3_MixedCurrencySentence() {

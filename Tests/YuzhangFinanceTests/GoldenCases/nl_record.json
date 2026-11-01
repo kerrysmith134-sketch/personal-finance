@@ -10,7 +10,7 @@
   { "id": "NL-005", "input": "用招行卡加油 300", "referenceDate": "2026-10-08T12:00:00Z",
     "expected": { "type": "expense", "amountMinor": 30000, "currency": "CNY", "merchant": "加油", "category": "加油", "accountHint": "招行" } },
   { "id": "NL-006", "input": "在日本买了个包 12000 日元", "referenceDate": "2026-10-08T12:00:00Z",
-    "expected": { "type": "expense", "amountMinor": 1200000, "currency": "JPY", "merchant": "包", "category": "服饰" } },
+    "expected": { "type": "expense", "amountMinor": 12000, "currency": "JPY", "merchant": "包", "category": "服饰" } },
   { "id": "NL-007", "input": "房租 3500", "referenceDate": "2026-10-08T12:00:00Z",
     "expected": { "type": "expense", "amountMinor": 350000, "currency": "CNY", "merchant": "房租", "category": "住房" } },
   { "id": "NL-008", "input": "美团外卖 42", "referenceDate": "2026-10-08T12:00:00Z",

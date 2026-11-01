@@ -547,14 +547,19 @@ public enum ChineseRuleParser {
     ) -> MoneyCandidate? {
         guard var value = Decimal(string: numberText.replacingOccurrences(of: ",", with: "")) else { return nil }
         value *= multiplier          // 万
-        value *= 100                 // → minor units
+        // **按币种的最小单位换算**（C-35）：日元/韩元没有小数位，一律 ×100 会放大 100 倍。
+        // 与 CSV 导入路径（LedgerImporter.swift:149-156）同口径：`for _ in 0..<scale { scaled *= 10 }`。
+        // 修前这里无条件 `value *= 100`——"12000 日元"会得到 1,200,000 minor（错 100 倍），
+        // 且与导入路径（12,000 minor）矛盾。
+        let code = CurrencyCode(rawValue: currency) ?? defaultCurrency
+        let scale = code.minorUnitScale
+        for _ in 0..<scale { value *= 10 }
         // Int64 溢出防护（R10 模糊测试发现：'99999999999999万' 直接 trap）——超界丢弃候选
         guard value <= Decimal(Int64.max), value >= 0 else { return nil }
         let rounded = NSDecimalNumber(decimal: value).rounding(accordingToBehavior:
             NSDecimalNumberHandler(roundingMode: .plain, scale: 0, raiseOnExactness: false, raiseOnOverflow: false, raiseOnUnderflow: false, raiseOnDivideByZero: false))
         let minor = rounded.int64Value
         guard minor >= 0 else { return nil }
-        let code = CurrencyCode(rawValue: currency) ?? defaultCurrency
         return MoneyCandidate(minorUnits: minor, currency: code, confidence: FieldConfidence(0.9))
     }
 

@@ -103,15 +103,16 @@ final class RecordPipelineTests: XCTestCase {
             categories: store,
             clock: FixedClock(reference),
             timeZone: TimeZone(identifier: "Asia/Shanghai")!,
-            fx: FixedRateFXProvider(["JPY-CNY": 0.05])
+            fx: FixedRateFXProvider(["JPY-CNY": 5.0])
         )
         let draft = try await fxPipeline.draft(from: "在日本买了个包 12000 日元")
         XCTAssertEqual(draft.resolvedAmount?.currency.rawValue, "JPY")
-        XCTAssertEqual(draft.resolvedAmount?.minorUnits, 1_200_000)
+        XCTAssertEqual(draft.resolvedAmount?.minorUnits, 12_000)
         let transaction = try await fxPipeline.confirm(draft, rawInput: "在日本买了个包 12000 日元", source: .text)
         XCTAssertEqual(transaction.amount.currency.rawValue, "JPY")
 
-        // 效应：12000 JPY × 0.05 = 600 CNY = 60_000 minor，从默认现金账户扣除
+        // 效应：12000 JPY × 5 = 60,000 CNY minor（rate 是"1 JPY minor → 5 CNY minor"），
+        // 从默认现金账户扣除
         let state = try FinancialStateEngine.replay(
             accounts: try await store.fetchAccounts(),
             events: try await store.fetchEvents(),
