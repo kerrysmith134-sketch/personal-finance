@@ -1602,6 +1602,17 @@ final class AppModel: RecordOrchestrationHost {
             }
         }
 
+        // QA/截图：建一个日元账户（带期初余额），让「财务状态」卡的外币分组能被截到。
+        // 幂等：已存在同名+同币种账户就跳过（否则每次启动都加一个）。
+        if DebugFlags.bool("yuzhang.debugForeignAccount"), DebugFlags.isDebugBuild {
+            if !accounts.contains(where: { $0.name == "日元现金" && $0.currency == .jpy }) {
+                _ = try? await readyStore()?.createAccount(
+                    name: "日元现金", type: .cash, currency: .jpy, initialBalanceMinor: 150_000
+                )
+                await refresh()
+            }
+        }
+
         // QA/截图：yuzhang.debugPaywall=true 直接打开付费墙
         if DebugFlags.bool("yuzhang.debugPaywall") {
             showPaywall = true
@@ -5299,6 +5310,7 @@ struct RootView: View {
 
                     // 第三层：财务状态（净值/健康度 + 30 天现金流曲线，一张卡看完）
                     financialStateCard
+                        .id("financial-state")
 
                     // 第四层：趋势与目标
                     trendAndGoalsSection
@@ -6013,7 +6025,7 @@ struct RootView: View {
                             Text(category).font(YZTypography.meta).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Text(entry.draft.resolvedAmount.map { MoneyText.format(minor: $0.minorUnits, currencyCode: $0.currency.rawValue) } ?? "—")
+                        Text(entry.draft.resolvedAmount.map { MoneyText.format(minor: $0.minorUnits, currencyCode: $0.currency.rawValue, minorUnitScale: $0.currency.minorUnitScale) } ?? "—")
                             .font(YZTypography.title.weight(.bold)).monospacedDigit()
                     }
                     // U4 币种行：外币时显示 ISO 码 + 折算提示；点开可改（国外可能用人民币付款、也可能付美金）。
@@ -6943,7 +6955,7 @@ struct RootView: View {
                             HStack {
                                 Text(line.name).font(YZTypography.primary).foregroundStyle(.primary)
                                 Spacer()
-                                Text(MoneyText.format(minor: line.balanceMinor, currencyCode: code.rawValue))
+                                Text(MoneyText.format(minor: line.balanceMinor, currencyCode: code.rawValue, minorUnitScale: code.minorUnitScale))
                                     .font(YZTypography.primary).monospacedDigit()
                                     .foregroundStyle(.primary)
                             }

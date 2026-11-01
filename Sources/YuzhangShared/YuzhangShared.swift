@@ -153,13 +153,29 @@ public enum MoneyText {
     /// 带币种的金额：本位币（CNY）用 ¥（与全 App 一致），其他币种用三位 ISO 代码前缀
     /// （"USD 12.34"）——多币种下符号更容易认错，代码不会。
     /// 参数收 `code: String` 而不是 `CurrencyCode`：Shared 不依赖 Domain（依赖方向不能倒过来）。
-    public static func format(minor: Int64, currencyCode: String) -> String {
+    ///
+    /// `minorUnitScale` 是该币种的**最小单位指数**（C-35：1 单位 = 10^scale 个最小单位）。
+    /// 必须由调用方传入（`CurrencyCode.minorUnitScale`）：此前这里恒按 ×100 渲染，
+    /// 于是 150,000 个 JPY 最小单位（= ¥150,000）被显示成「JPY 1,500」——缩小 100 倍。
+    /// 与 NL 解析 / CSV 导入用同一套 scale，否则"记进去一个数、显示另一个数"。
+    public static func format(minor: Int64, currencyCode: String, minorUnitScale: Int = 2) -> String {
         let code = currencyCode.uppercased()
         // 空码视为本位币（旧数据可能没有币种），不要渲染成 " 12.34"。
         if code.isEmpty || code == "CNY" { return format(minor: minor) }
         let sign = minor < 0 ? "-" : ""
-        let magnitude = format(minor: minor < 0 ? -minor : minor)
-        return sign + code + " " + magnitude.dropFirst()   // 去掉 ¥，换成币种代码
+        let magnitude = minor < 0 ? -minor : minor
+        let scale = max(0, minorUnitScale)
+        var divisor: Int64 = 1
+        for _ in 0..<scale { divisor *= 10 }
+        let whole = magnitude / divisor
+        let fraction = magnitude % divisor
+        if fraction == 0 { return sign + code + " " + groupDigits(whole) }
+        // 小数位按 scale 补零（KWD 3 位：1.200 而不是 1.2）。
+        var digits = String(fraction)
+        if digits.count < scale {
+            digits = String(repeating: "0", count: scale - digits.count) + digits
+        }
+        return sign + code + " " + groupDigits(whole) + "." + digits
     }
 
     /// 千分位（**手写，不用 NumberFormatter**）。

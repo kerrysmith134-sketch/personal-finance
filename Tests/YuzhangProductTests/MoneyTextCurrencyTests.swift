@@ -13,8 +13,22 @@ final class MoneyTextCurrencyTests: XCTestCase {
 
     func testForeignCurrencyUsesISOCodePrefix() {
         XCTAssertEqual(MoneyText.format(minor: 1_234, currencyCode: "USD"), "USD 12.34")
-        XCTAssertEqual(MoneyText.format(minor: 100_000, currencyCode: "JPY"), "JPY 1,000")
         XCTAssertEqual(MoneyText.format(minor: 5_000, currencyCode: "eur"), "EUR 50")
+    }
+
+    /// 无小数币种按自己的 scale 渲染（C-35）。
+    /// 缺陷来源：恒按 ×100 → 150,000 个 JPY 最小单位（= ¥150,000）显示成「JPY 1,500」。
+    func testZeroDecimalCurrencyIsNotDividedByHundred() {
+        XCTAssertEqual(MoneyText.format(minor: 150_000, currencyCode: "JPY", minorUnitScale: 0), "JPY 150,000")
+        XCTAssertEqual(MoneyText.format(minor: 1_200, currencyCode: "KRW", minorUnitScale: 0), "KRW 1,200")
+        XCTAssertEqual(MoneyText.format(minor: 0, currencyCode: "JPY", minorUnitScale: 0), "JPY 0")
+    }
+
+    /// 三位小数币种（KWD 等）补满三位，不要退化成 "1.2"。
+    func testThreeDecimalCurrencyKeepsThreeDigits() {
+        XCTAssertEqual(MoneyText.format(minor: 1_234, currencyCode: "KWD", minorUnitScale: 3), "KWD 1.234")
+        XCTAssertEqual(MoneyText.format(minor: 1_200, currencyCode: "KWD", minorUnitScale: 3), "KWD 1.200")
+        XCTAssertEqual(MoneyText.format(minor: 1_000, currencyCode: "KWD", minorUnitScale: 3), "KWD 1")
     }
 
     /// 负号要在币种**之前**（-USD 12.34），而且不能把 ¥ 残留下来。

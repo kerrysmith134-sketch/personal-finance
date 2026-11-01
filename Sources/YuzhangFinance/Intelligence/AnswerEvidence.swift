@@ -155,6 +155,6 @@ public enum AnswerGrounding {
     /// 金额呈现只有一处实现（`MoneyText`）：此前这里又写了一份 NumberFormatter，
     /// 于是证据链上写的是「CNY 88.00」，而卡片标题写的是「¥88」——同一笔钱两种写法。
     static func formatMinor(_ minor: Int64, _ currency: CurrencyCode) -> String {
-        MoneyText.format(minor: minor, currencyCode: currency.rawValue)
+        MoneyText.format(minor: minor, currencyCode: currency.rawValue, minorUnitScale: currency.minorUnitScale)
     }
 }

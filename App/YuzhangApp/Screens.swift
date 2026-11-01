@@ -1490,7 +1490,7 @@ struct TransactionDetailSheet: View {
                 if transaction.amount.currency != .cny,
                    let snapshotEffect = transaction.effectAmountMinor {
                     Section {
-                        LabeledContent("原币金额", value: MoneyText.format(minor: transaction.amount.minorUnits, currencyCode: transaction.amount.currency.rawValue))
+                        LabeledContent("原币金额", value: MoneyText.format(minor: transaction.amount.minorUnits, currencyCode: transaction.amount.currency.rawValue, minorUnitScale: transaction.amount.currency.minorUnitScale))
                         if let rate = transaction.fxRate {
                             LabeledContent("汇率快照", value: String(format: "%.6f", NSDecimalNumber(decimal: rate).doubleValue))
                         }
