@@ -1619,8 +1619,13 @@ final class AppModel: RecordOrchestrationHost {
         }
 
         // 打开第一笔交易详情（验证从二级页也能弹出 sheet）
+        // `debugOpenDetail = "foreign"` 定向打开第一笔外币交易，用于验收汇率校正区（U5）。
         if DebugFlags.bool("yuzhang.debugOpenDetail") {
             detailTransaction = transactions.first { $0.financialStatus == .active }
+        } else if DebugFlags.string("yuzhang.debugOpenDetail") == "foreign" {
+            detailTransaction = transactions.first {
+                $0.financialStatus == .active && $0.amount.currency != .cny
+            }
         }
     }
 

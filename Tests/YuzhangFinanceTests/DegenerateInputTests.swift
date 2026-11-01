@@ -110,6 +110,16 @@ final class DegenerateInputTests: XCTestCase {
         XCTAssertNil(YuanConversion.minorUnits(fromYuanText: "１２３４"), "全角数字不该被当成金额")
     }
 
+    /// 按币种精度换算（C-35）：日元输入 500 就是 500 个最小单位，不能 ×100。
+    func testMinorUnitsRespectCurrencyScale() {
+        XCTAssertEqual(YuanConversion.minorUnits(fromText: "500", scale: 0), 500)
+        XCTAssertEqual(YuanConversion.minorUnits(fromText: "1,500", scale: 0), 1_500)
+        XCTAssertEqual(YuanConversion.minorUnits(fromText: "12.34", scale: 2), 1_234)
+        XCTAssertEqual(YuanConversion.minorUnits(fromText: "1.234", scale: 3), 1_234)
+        XCTAssertNil(YuanConversion.minorUnits(fromText: "abc", scale: 0))
+        XCTAssertNil(YuanConversion.minorUnits(fromValue: .infinity, scale: 0))
+    }
+
     // MARK: 错误文案
 
     /// 每种记账错误都要有一句**能据此行动**的话（不能渗出枚举名）。

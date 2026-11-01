@@ -54,4 +54,27 @@ public enum YuanConversion {
         guard let yuan = Double(cleaned) else { return nil }
         return minorUnits(fromYuan: yuan)
     }
+
+    /// 「主币值」→「最小单位」，按币种的 `minorUnitScale` 换算（C-35）。
+    ///
+    /// 与 `minorUnits(fromYuan:)` 的区别：那个恒 ×100，只适用于 2 位小数币种。
+    /// 日元/韩元（scale 0）用户输入 "500" 就是 500 个最小单位，不能 ×100；
+    /// KWD 等（scale 3）输入 "1.234" 才是 1,234。
+    /// 非法（非有限 / 超量级 / 溢出）返回 nil，绝不 trap。
+    public static func minorUnits(fromValue value: Double, scale: Int) -> Int64? {
+        guard value.isFinite, abs(value) <= maxYuan else { return nil }
+        var factor: Double = 1
+        for _ in 0..<max(0, scale) { factor *= 10 }
+        let scaled = (value * factor).rounded()
+        guard scaled.isFinite, abs(scaled) <= exactIntegerBound else { return nil }
+        return Int64(scaled)
+    }
+
+    /// 「主币值」文本 →「最小单位」，按 `scale` 换算。解析失败返回 nil。
+    public static func minorUnits(fromText text: String, scale: Int) -> Int64? {
+        let cleaned = text.replacingOccurrences(of: ",", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let value = Double(cleaned) else { return nil }
+        return minorUnits(fromValue: value, scale: scale)
+    }
 }

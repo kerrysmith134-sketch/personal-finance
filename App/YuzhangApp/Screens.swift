@@ -1356,8 +1356,10 @@ struct TransactionDetailSheet: View {
 
     private func applyFxCorrection() async {
         let trimmed = correctedAmountText.replacingOccurrences(of: ",", with: "")
-        guard let yuan = Double(trimmed),
-              let minor = YuanConversion.minorUnits(fromYuan: yuan), minor > 0 else { return }
+        // 校正的是**折算后**金额，币种是 effectCurrency（入账账户币种），按其精度换算。
+        let effectCode = transaction.effectCurrency ?? transaction.amount.currency
+        guard let minor = YuanConversion.minorUnits(fromText: trimmed, scale: effectCode.minorUnitScale),
+              minor > 0 else { return }
         await model.correctEffectAmount(transaction.id, correctedMinor: minor)
         dismiss()
     }
@@ -1386,8 +1388,10 @@ struct TransactionDetailSheet: View {
 
     private var amendment: TransactionAmendment? {
         let trimmed = editAmountText.replacingOccurrences(of: ",", with: "")
-        guard let yuan = Double(trimmed),
-              let minor = YuanConversion.minorUnits(fromYuan: yuan) else { return nil }
+        // 按交易币种精度换算（C-35）：日元 500 就是 500 个最小单位，不能 ×100。
+        guard let minor = YuanConversion.minorUnits(
+            fromText: trimmed, scale: transaction.amount.currency.minorUnitScale
+        ) else { return nil }
         return TransactionAmendment(
             type: editType, amountMinor: minor, currency: transaction.amount.currency,
             accountID: transaction.accountID,
@@ -1494,9 +1498,19 @@ struct TransactionDetailSheet: View {
                         if let rate = transaction.fxRate {
                             LabeledContent("汇率快照", value: String(format: "%.6f", NSDecimalNumber(decimal: rate).doubleValue))
                         }
-                        LabeledContent("折算金额", value: YZMoney.format(minor: snapshotEffect))
+                        // 折算金额的币种是**入账账户币种**（effectCurrency），不是恒为人民币。
+                        let effectCode = transaction.effectCurrency ?? .cny
+                        LabeledContent("折算金额", value: MoneyText.format(
+                            minor: snapshotEffect,
+                            currencyCode: effectCode.rawValue,
+                            minorUnitScale: effectCode.minorUnitScale
+                        ))
                         if let corrected = transaction.correctedEffectAmountMinor {
-                            LabeledContent("已校正", value: YZMoney.format(minor: corrected))
+                            LabeledContent("已校正", value: MoneyText.format(
+                                minor: corrected,
+                                currencyCode: effectCode.rawValue,
+                                minorUnitScale: effectCode.minorUnitScale
+                            ))
                         }
                         HStack {
                             Text("银行实际入账")
@@ -1551,7 +1565,11 @@ struct TransactionDetailSheet: View {
                 guard !loaded else { return }
                 loaded = true
                 editType = transaction.type
-                editAmountText = String(format: "%.2f", Double(transaction.amount.minorUnits) / 100)
+                // 按交易自己的币种精度回填（JPY 500 → "500"，不是 "5.00"）。
+                let scale = transaction.amount.currency.minorUnitScale
+                var factor = 1.0
+                for _ in 0..<scale { factor *= 10 }
+                editAmountText = String(format: "%.\(scale)f", Double(transaction.amount.minorUnits) / factor)
                 editDate = transaction.occurredAt
                 note = transaction.note ?? ""
                 categoryID = transaction.categoryID

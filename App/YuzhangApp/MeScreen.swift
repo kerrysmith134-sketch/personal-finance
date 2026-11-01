@@ -218,7 +218,7 @@ struct MeScreen: View {
             HStack {
                 TextField("新账户名称", text: $newAccountName)
                 // 外币账户：海外消费场景（美元信用卡/日元现金）。
-                // 默认 CNY；点开复用 U4 的 CurrencyPickerSheet（搜索+位置推荐）。
+                // 默认 CNY；菜单直接列 CurrencyCatalog（账户只需选一次，不必搜索交互）。
                 Menu {
                     ForEach(CurrencyCatalog.options) { option in
                         Button {
