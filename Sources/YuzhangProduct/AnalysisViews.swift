@@ -31,6 +31,16 @@ public struct AnalysisMetric: Identifiable, Sendable {
 public enum AnalysisMatrix {
     public static func metrics(from snapshot: AnalysisSnapshot, periodName: String) -> [AnalysisMetric] {
         var out: [AnalysisMetric] = []
+        // 收支结余：引擎权威值，记过账就有值——分析卡不该因"没算出高级指标"就消失。
+        if let flow = snapshot.cashflow {
+            let net = flow.netMinor
+            out.append(AnalysisMetric(
+                id: "net", label: "结余",
+                value: YZMoney.format(minor: net),
+                caption: periodName + "·收入−支出",
+                tint: net >= 0 ? "green" : "red"
+            ))
+        }
         if let rate = snapshot.savingsRatePercent {
             // 诚实口径：观察不足一个月时点明窗口，否则 12 天的样本会被当成月储蓄率读。
             let caption: String
@@ -135,17 +145,23 @@ public struct AnalysisOverviewCard: View {
 
     public var body: some View {
         let metrics = AnalysisMatrix.metrics(from: snapshot, periodName: periodName)
-        if !metrics.isEmpty {
-            Section {
-                VStack(alignment: .leading, spacing: YZSpacing.medium) {
-                    HStack(spacing: 6) {
-                        Image(systemName: "sparkles")
-                            .font(YZTypography.icon(12))
-                            .foregroundStyle(Color.accentColor.opacity(0.7))
-                        Text("洞察")
-                            .font(YZTypography.meta.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                    }
+        Section {
+            VStack(alignment: .leading, spacing: YZSpacing.medium) {
+                HStack(spacing: 6) {
+                    Image(systemName: "sparkles")
+                        .font(YZTypography.icon(12))
+                        .foregroundStyle(Color.accentColor.opacity(0.7))
+                    Text("洞察")
+                        .font(YZTypography.meta.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+                if metrics.isEmpty {
+                    // 空态：数据不足时如实说明，而不是整卡消失（用户会以为功能没做）。
+                    Text("数据还在积累中。记满一周、或在「我的」里设一个现金底线，这里就会出现储蓄率、支出波动、超支归因等多维分析。")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
                     // AI 措辞优先；无措辞/空 → 确定性模板（数字全部来自引擎）
                     Text(aiSummary?.isEmpty == false ? aiSummary! : templateHeadline)
                         .font(.subheadline)
@@ -201,12 +217,12 @@ public struct AnalysisOverviewCard: View {
                         .padding(.top, YZSpacing.small)
                     }
                 }
-                .padding(YZSpacing.large)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .yzBrandCard()
-                .padding(.horizontal, YZSpacing.large)
-                .listRowSeparator(.hidden)
             }
+            .padding(YZSpacing.large)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .yzBrandCard()
+            .padding(.horizontal, YZSpacing.large)
+            .listRowSeparator(.hidden)
         }
     }
 }

@@ -5075,32 +5075,6 @@ struct RootView: View {
                         }
                     }
 
-                    // 待确认队列：**每一笔都能点开看明细**（此前只显示最后一张卡，
-                    // 出现"提示 2 笔却点不开"的问题）
-                    draftQueueSection
-                        .animation(.snappy(duration: 0.3), value: model.pendingDrafts.count)
-
-                    // 第二层：需要我注意的事（合并洞察与干预队列，最多 2 条；无事时一行说明）
-                    attentionSection
-
-                    // 第三层：财务状态（净值/健康度 + 30 天现金流曲线，一张卡看完）
-                    financialStateCard
-
-                    // 第四层：趋势与目标
-                    trendAndGoalsSection
-
-                    // 第五层：最近交易（明细归账本页，首页只留最近 5 笔）
-                    recentTransactions
-                        .id("recent-transactions")
-                        .padding(.horizontal, YZSpacing.large)
-                }
-                .padding(.vertical, YZSpacing.large)
-            }
-            // 记账是最高频动作：输入条必须**一直够得着**。
-            // 此前它嵌在 ScrollView 中段，内容一长就被顶出屏幕——想记账得先滚回顶部。
-            // 拆到 safeAreaInset 后它常驻底部，票据识别的依据行紧随其下（同一块，不拆散）。
-            .safeAreaInset(edge: .bottom) {
-                VStack(alignment: .leading, spacing: YZSpacing.small) {
                     RecordInputView(
                         session: $model.session,
                         onSubmit: { text in Task { await model.submitRecord(text) } },
@@ -5230,9 +5204,27 @@ struct RootView: View {
                         }
                         .padding(.horizontal, YZSpacing.large)
                     }
+
+                    // 待确认队列：**每一笔都能点开看明细**（此前只显示最后一张卡，
+                    // 出现"提示 2 笔却点不开"的问题）
+                    draftQueueSection
+                        .animation(.snappy(duration: 0.3), value: model.pendingDrafts.count)
+
+                    // 第二层：需要我注意的事（合并洞察与干预队列，最多 2 条；无事时一行说明）
+                    attentionSection
+
+                    // 第三层：财务状态（净值/健康度 + 30 天现金流曲线，一张卡看完）
+                    financialStateCard
+
+                    // 第四层：趋势与目标
+                    trendAndGoalsSection
+
+                    // 第五层：最近交易（明细归账本页，首页只留最近 5 笔）
+                    recentTransactions
+                        .id("recent-transactions")
+                        .padding(.horizontal, YZSpacing.large)
                 }
-                .padding(.top, YZSpacing.small)
-                .background(.bar)
+                .padding(.vertical, YZSpacing.large)
             }
             .task {
                 // QA/截图：滚到指定区块（首页很长，屏外区块没法直接验收）。

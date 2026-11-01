@@ -19,6 +19,8 @@ import YuzhangFinance
 /// `hasAnyMetric` 供空态判定：全 nil 时分析页整体提示"积累中"，而不是摆空格子。
 public struct AnalysisSnapshot: Sendable {
     // MARK: 支出节奏（近 30 天口径，与 Safe-to-Spend 同源）
+    /// 本期收支结余（引擎权威值；空账本 → nil）。
+    public var cashflow: CashflowSummary?
     /// 日均支出（近 30 天，分）。
     public var dailyExpenseMinor: Int64?
     /// 日均波动 σ 占日均的**百分比**（σ/日均×100）。0=每日均匀，越大越"忽多忽少"。
@@ -49,8 +51,10 @@ public struct AnalysisSnapshot: Sendable {
     public var topGrowth: CategoryTrend?
 
     /// 是否有任何一个指标可用（空账本 → false，分析页整体空态）。
+    /// 收支结余也算一个指标——记过账就有值，分析卡不该消失。
     public var hasAnyMetric: Bool {
-        dailyExpenseMinor != nil
+        cashflow != nil
+            || dailyExpenseMinor != nil
             || savingsRatePercent != nil
             || forecastP50Minor != nil
             || timelineMinimumMinor != nil
@@ -122,8 +126,9 @@ public enum AnalysisHub {
         snapshot.topGrowth = topGrowth ?? largestGrowth(in: trends)
 
         _ = profile   // 预留：画像口径充足度（D1–D4）供展示层"数据成熟度"标注
-        _ = cashflow
         _ = currency
+        // 收支结余：引擎权威值（收入/支出/结余），记过账就有值。
+        snapshot.cashflow = cashflow
         return snapshot
     }
 

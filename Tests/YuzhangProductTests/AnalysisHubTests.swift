@@ -44,6 +44,7 @@ final class AnalysisHubTests: XCTestCase {
         XCTAssertNil(snapshot.forecastP50Minor)
         XCTAssertNil(snapshot.timelineMinimumMinor)
         XCTAssertNil(snapshot.topGrowth)
+        XCTAssertNil(snapshot.cashflow, "空账本结余也应缺席")
         XCTAssertTrue(snapshot.contribution.isEmpty)
         XCTAssertFalse(snapshot.hasAnyMetric, "空账本不该声称有任何指标")
     }
@@ -75,7 +76,32 @@ final class AnalysisHubTests: XCTestCase {
         XCTAssertFalse(snapshot.volatilityPercent?.isInfinite ?? false)
     }
 
-    // MARK: ③ 储蓄率取引擎的权威值
+    // MARK: ③ 收支结余进快照 + metrics
+
+    /// 记过账就有结余——分析卡不该消失（此前 hasAnyMetric 忽略 cashflow，导致空账本分析页整体空态）。
+    func testCashflowEntersSnapshotAndMetrics() {
+        // 引擎真算：收 1000、支 700 → 结余 +300
+        let flow = CashflowEngine.cashflow(
+            transactions: [
+                tx(1_000_000, 3, type: .income),
+                tx(700_000, 2),
+            ],
+            period: DateInterval(start: now.addingTimeInterval(-7 * 86_400), end: now),
+            currency: .cny
+        )
+        let snapshot = AnalysisHub.build(
+            cashflow: flow, savings: nil, dailyExpense: nil, volatility: nil,
+            forecast: nil, timeline: nil, profile: nil, contribution: [],
+            topGrowth: nil, currency: .cny
+        )
+        XCTAssertEqual(snapshot.cashflow?.netMinor, 300_000)
+        XCTAssertTrue(snapshot.hasAnyMetric, "记过账就不该整体空态")
+        let metrics = AnalysisMatrix.metrics(from: snapshot, periodName: "本月")
+        XCTAssertEqual(metrics.first?.id, "net", "结余格排在最前")
+        XCTAssertTrue(metrics.first?.value.contains("3,000") ?? false, "结余值可读（300000 分 = ¥3,000）")
+    }
+
+    // MARK: ④ 储蓄率取引擎的权威值
 
     func testSavingsRateComesFromEngine() {
         // 用引擎真算（SavingsSummary 初始化是 internal）：收 1000、支 700 → 率 30%
