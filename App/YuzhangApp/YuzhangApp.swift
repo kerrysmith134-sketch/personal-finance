@@ -4120,12 +4120,16 @@ final class AppModel: RecordOrchestrationHost {
     @MainActor
     func updatePendingDraft(
         _ id: UUID, amountMinor: Int64?, categoryID: CategoryID?, accountID: AccountID?,
-        date: Date? = nil
+        date: Date? = nil, currency: CurrencyCode? = nil
     ) {
         guard let index = pendingDraftIndex(id) else { return }
         var draft = pendingDrafts[index].draft
         if let amountMinor, amountMinor > 0 {
-            draft.resolvedAmount = Money(unchecked: amountMinor, currency: draft.resolvedAmount?.currency ?? .cny)
+            draft.resolvedAmount = Money(unchecked: amountMinor, currency: currency ?? draft.resolvedAmount?.currency ?? .cny)
+        }
+        // 币种独立更新（金额没变但用户改了币种也要生效）
+        if let currency, draft.resolvedAmount != nil {
+            draft.resolvedAmount = Money(unchecked: draft.resolvedAmount!.minorUnits, currency: currency)
         }
         // 注意：extraction 是 let（AI 原始抽取结果，不该被改写）。
         // 展示名由 resolvedCategoryID 反查，见 draftCategoryName。
@@ -4367,6 +4371,13 @@ final class AppModel: RecordOrchestrationHost {
     private(set) var receiptRawText: String?
     /// 正在编辑的草稿（点队列任一笔打开）
     var editingDraftID: UUID?
+    /// 正在选币种的草稿（U4：确认卡币种胶囊点开 → 弹 CurrencyPickerSheet）。
+    var currencyPickerDraftID: UUID?
+
+    @MainActor
+    func showCurrencyPicker(for draftID: UUID) {
+        currencyPickerDraftID = draftID
+    }
     /// 用户声明的重复计划（订阅/房贷/房租…）。
     private(set) var recurringPlans: [RecurringPlan] = []
     /// 用户在这次输入里关掉了"以后自动重复"的草稿 id（显式识别出来的默认开启）。
@@ -5017,6 +5028,20 @@ struct RootView: View {
         }
         .sheet(isPresented: $showWeeklyReview) {
             WeeklyReviewSheet(review: model.weeklyReview())
+        }
+        // U4 币种选择：首次打开按设备区域推荐；搜索支持中文名/英文名/国家/ISO 代码。
+        .sheet(isPresented: Binding(
+            get: { model.currencyPickerDraftID != nil },
+            set: { if !$0 { model.currencyPickerDraftID = nil } }
+        )) {
+            CurrencyPickerSheet(
+                recommended: CurrencyCatalog.option(forRegion: DeviceRegion.currentRegionCode ?? "CN")
+            ) { option in
+                if let draftID = model.currencyPickerDraftID {
+                    model.updatePendingDraft(draftID, amountMinor: nil, categoryID: nil, accountID: nil, currency: option.code)
+                }
+                model.currencyPickerDraftID = nil
+            }
         }
         // 交易详情挂根层：首页/账本/全部交易任一入口点开都在此弹出并可就地编辑。
         // （此前只挂在 LedgerScreen，从二级页点开会静默无反应）
@@ -5968,9 +5993,11 @@ struct RootView: View {
                             Text(category).font(YZTypography.meta).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Text(entry.draft.resolvedAmount.map { MoneyText.format(minor: $0.minorUnits) } ?? "—")
+                        Text(entry.draft.resolvedAmount.map { MoneyText.format(minor: $0.minorUnits, currencyCode: $0.currency.rawValue) } ?? "—")
                             .font(YZTypography.title.weight(.bold)).monospacedDigit()
                     }
+                    // U4 币种行：外币时显示 ISO 码 + 折算提示；点开可改（国外可能用人民币付款、也可能付美金）。
+                    currencyRow(entry: entry)
                     // 云端第二意见：「也可能是 Y」点一下即换——Copilot 范式的备选置顶
                     alternativeCategoryRow(entry: entry)
                     // U3 来源感知：AI 建议了与你历史/规则**不同**的新分类 → 在这里点头采纳。
@@ -6009,6 +6036,36 @@ struct RootView: View {
                 // 确认卡此前是纯色 0.08 + 描边 0.35（比其它三张品牌卡重一倍）——
                 // 统一到 yzBrandCard(.subtle)，四张卡同一种语言。
                 .yzBrandCard(.subtle)
+            }
+        }
+
+        /// U4 币种行：默认显示当前币种（点开可改）；非 CNY 时加折算提示。
+        @ViewBuilder
+        private func currencyRow(entry: AppModel.PendingDraft) -> some View {
+            let currency = entry.draft.resolvedAmount?.currency ?? .cny
+            let isForeign = currency != .cny
+            HStack(spacing: 8) {
+                Button {
+                    model.showCurrencyPicker(for: entry.id)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "coloncurrencysign.circle")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(isForeign ? Color.orange : Color.accentColor)
+                        Text(isForeign ? currency.rawValue : "CNY")
+                            .font(YZTypography.meta.weight(.semibold))
+                            .foregroundStyle(isForeign ? Color.orange : .secondary)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(isForeign ? Color.orange.opacity(0.12) : Color.accentColor.opacity(0.10), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("选择币种，当前 \(currency.rawValue)")
+                Spacer()
             }
         }
 
