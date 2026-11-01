@@ -120,6 +120,11 @@ final class RecordPipelineTests: XCTestCase {
         )
         XCTAssertEqual(state.balance(of: transaction.accountID)?.currency.rawValue, "CNY")
         XCTAssertEqual(state.balance(of: transaction.accountID)?.minorUnits, 10_000 - 60_000)
+
+        // fx 快照三列已落库（迁移 028）：统计层据此折算外币进消费报表
+        XCTAssertEqual(transaction.fxRate, 5.0)
+        XCTAssertEqual(transaction.effectAmountMinor, 60_000)
+        XCTAssertEqual(transaction.effectCurrency?.rawValue, "CNY")
     }
 
     /// 分类自动建目：未知分类提示词自动创建（扁平体系，PRD §7.3）。

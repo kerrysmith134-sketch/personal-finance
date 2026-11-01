@@ -269,6 +269,9 @@ public actor LedgerStore {
                 rawInput: command.rawInput,
                 receiptPath: command.receiptPath,
                 source: command.source,
+                fxRate: command.fxRate,
+                effectAmountMinor: command.effectAmount?.minorUnits,
+                effectCurrency: command.effectAmount?.currency,
                 createdAt: now,
                 updatedAt: now
             )
@@ -718,6 +721,9 @@ public actor LedgerStore {
             reimbursement: ReimbursementStatus(rawValue: row["reimbursement"]?.text ?? "") ?? .notApplicable,
             beneficiaryTagID: (row["beneficiary_tag_id"]?.text)
                 .flatMap(UUID.init(uuidString:)).map(BeneficiaryTagID.init),
+            fxRate: row["fx_rate"]?.real.map { Decimal($0) },
+            effectAmountMinor: row["effect_amount_minor"]?.int,
+            effectCurrency: row["effect_currency_code"]?.text.flatMap(CurrencyCode.init(rawValue:)),
             createdAt: ISO8601.date(from: row["created_at"]?.text ?? "") ?? Date(),
             updatedAt: ISO8601.date(from: row["updated_at"]?.text ?? "") ?? Date()
         ), false)

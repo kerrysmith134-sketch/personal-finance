@@ -1935,29 +1935,34 @@ extension LedgerStore {
         category: ReferenceResolution = .keep,
         merchant: ReferenceResolution = .keep
     ) throws {
+        let params: [SQLiteValue] = [
+            .text(t.id.rawValue.uuidString), .text(t.accountID.rawValue.uuidString),
+            t.destinationAccountID.map { .text($0.rawValue.uuidString) } ?? .null,
+            .text(t.type.rawValue), .int(t.amount.minorUnits), .text(t.amount.currency.rawValue),
+            .text(ISO8601.string(from: t.occurredAt)),
+            Self.bindID(merchant, fallback: t.merchantID?.rawValue.uuidString),
+            Self.bindID(category, fallback: t.categoryID?.rawValue.uuidString),
+            t.note.map { .text($0) } ?? .null,
+            t.rawInput.map { .text($0) } ?? .null,
+            t.receiptPath.map { .text($0) } ?? .null,
+            .text(t.source.rawValue), .text(t.financialStatus.rawValue), .text(t.workflowStatus.rawValue),
+            .text(t.reimbursement.rawValue),
+            t.beneficiaryTagID.map { .text($0.rawValue.uuidString) } ?? .null,
+            t.fxRate.map { .real(NSDecimalNumber(decimal: $0).doubleValue) } ?? .null,
+            t.effectAmountMinor.map { .int($0) } ?? .null,
+            t.effectCurrency.map { .text($0.rawValue) } ?? .null,
+            .text(ISO8601.string(from: t.createdAt)), .text(ISO8601.string(from: t.updatedAt)),
+        ]
         try db.run(
             """
             INSERT INTO transactions
             (id,account_id,destination_account_id,type,amount_minor,currency_code,occurred_at,
              merchant_id,category_id,note,raw_input,receipt_path,
-             source,financial_status,workflow_status,reimbursement,beneficiary_tag_id,created_at,updated_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+             source,financial_status,workflow_status,reimbursement,beneficiary_tag_id,
+             fx_rate,effect_amount_minor,effect_currency_code,created_at,updated_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """,
-            [
-                .text(t.id.rawValue.uuidString), .text(t.accountID.rawValue.uuidString),
-                t.destinationAccountID.map { .text($0.rawValue.uuidString) } ?? .null,
-                .text(t.type.rawValue), .int(t.amount.minorUnits), .text(t.amount.currency.rawValue),
-                .text(ISO8601.string(from: t.occurredAt)),
-                Self.bindID(merchant, fallback: t.merchantID?.rawValue.uuidString),
-                Self.bindID(category, fallback: t.categoryID?.rawValue.uuidString),
-                t.note.map { .text($0) } ?? .null,
-                t.rawInput.map { .text($0) } ?? .null,
-                t.receiptPath.map { .text($0) } ?? .null,
-                .text(t.source.rawValue), .text(t.financialStatus.rawValue), .text(t.workflowStatus.rawValue),
-                .text(t.reimbursement.rawValue),
-                t.beneficiaryTagID.map { .text($0.rawValue.uuidString) } ?? .null,
-                .text(ISO8601.string(from: t.createdAt)), .text(ISO8601.string(from: t.updatedAt)),
-            ]
+            params
         )
     }
 

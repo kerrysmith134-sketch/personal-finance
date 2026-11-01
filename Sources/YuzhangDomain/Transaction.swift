@@ -73,6 +73,15 @@ public struct Transaction: Hashable, Codable, Sendable {
     /// 只对 **支出** 有意义（`.expense` / `.refund`）；收入/转账恒为 `.notApplicable`。
     public var reimbursement: ReimbursementStatus
 
+    // MARK: 多币种 fx 快照（U2/U3，迁移 028）
+
+    /// 写入时快照的折算汇率（"1 原币 minor → N 账户币 minor"）。nil = 同币种或旧库无快照。
+    public var fxRate: Decimal?
+    /// 折算后的账户币效应金额。nil = 同币种或旧库无快照。
+    public var effectAmountMinor: Int64?
+    /// 效应币种（= 账户币种）。nil = 同币种或旧库无快照。
+    public var effectCurrency: CurrencyCode?
+
     /// **为谁花的**（身份标签）。`nil` = 「未归属」，**完全正常**，不是缺失。
     ///
     /// 加性模型：不打标签不影响任何总额；报表把「未归属」作为常驻一行显示。
@@ -98,6 +107,9 @@ public struct Transaction: Hashable, Codable, Sendable {
         workflowStatus: WorkflowStatus = .confirmed,
         reimbursement: ReimbursementStatus = .notApplicable,
         beneficiaryTagID: BeneficiaryTagID? = nil,
+        fxRate: Decimal? = nil,
+        effectAmountMinor: Int64? = nil,
+        effectCurrency: CurrencyCode? = nil,
         createdAt: Date = Date(),
         updatedAt: Date = Date()
     ) {
@@ -117,6 +129,9 @@ public struct Transaction: Hashable, Codable, Sendable {
         self.workflowStatus = workflowStatus
         self.reimbursement = reimbursement
         self.beneficiaryTagID = beneficiaryTagID
+        self.fxRate = fxRate
+        self.effectAmountMinor = effectAmountMinor
+        self.effectCurrency = effectCurrency
         self.createdAt = createdAt
         self.updatedAt = updatedAt
     }

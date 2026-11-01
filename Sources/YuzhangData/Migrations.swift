@@ -4,7 +4,7 @@ import Foundation
 // 001 基线对应 Migrations/001_initial.sql；两处必须同步维护（测试校验一致性）。
 
 enum Migrations {
-    static let latestVersion: Int64 = 27
+    static let latestVersion: Int64 = 28
 
     static let migration001 = """
     -- 语账 Ledger 基线（Truth 表族 + 版本表）
@@ -264,6 +264,18 @@ enum Migrations {
             // 先删重复再建 UNIQUE：历史库可能已有重复行，迁移必须能把它修好，
             // 而不是假设一个干净的库（那正是 Fail Closed 的反面）。
             try applyStep(db, migration027EpisodeKeyUnique, toVersion: 27)
+        }
+
+        if current < 28 {
+            // 028：fx 快照三列一等化（多币种统计折算的前提）。
+            // 此前 fxRate 只落在 audit_events.result 字符串里（"ok fx=0.052 USD→CNY"），
+            // 统计层拿不到快照汇率——外币交易只能被整体排除，无法折算进消费报表。
+            // 三列：折算所用汇率 / 折算后的效应金额 / 效应币种。旧库行为 NULL → 统计层回落"排除"。
+            try applyAddColumn(db, migration028FxSnapshot, toVersion: 28, guardedColumns: [
+                (table: "transactions", column: "fx_rate"),
+                (table: "transactions", column: "effect_amount_minor"),
+                (table: "transactions", column: "effect_currency_code"),
+            ])
         }
 
         // **每次打开都对账与校验**（不只升级时）：
@@ -540,6 +552,14 @@ enum Migrations {
     );
     DROP INDEX IF EXISTS idx_episodes_key;
     CREATE UNIQUE INDEX idx_episodes_key ON financial_episodes(key);
+    """
+
+    /// 028：fx 快照三列一等化（多币种统计折算的前提）。
+    /// 旧库行为 NULL → 统计层回落"排除"口径（不崩、不编数）。
+    static let migration028FxSnapshot = """
+    ALTER TABLE transactions ADD COLUMN fx_rate REAL;
+    ALTER TABLE transactions ADD COLUMN effect_amount_minor INTEGER;
+    ALTER TABLE transactions ADD COLUMN effect_currency_code TEXT;
     """
 
     /// 025：`ai_runs.agent_run_id`。
