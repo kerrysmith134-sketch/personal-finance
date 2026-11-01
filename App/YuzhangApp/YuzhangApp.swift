@@ -188,6 +188,19 @@ final class AppModel: RecordOrchestrationHost {
     var cloudBaseURL: String = UserDefaults.standard.string(forKey: "yuzhang.cloudAI.baseURL") ?? "https://api.deepseek.com/v1"
     var cloudModel: String = UserDefaults.standard.string(forKey: "yuzhang.cloudAI.model") ?? "deepseek-chat"
 
+    /// 智能归类开关（**不受 Pro 门控**）。
+    ///
+    /// 为什么与 `cloudAIEnabled` 分开：归类是记账体验的一部分（核心记账永久免费），
+    /// 问答/深度分析才是 Pro。此前两者共用一个开关，而那个开关对免费用户是禁用的——
+    /// 结果就是"装完 App，AI 一次都不会被调用"。这里给归类一条独立的、免费的通路。
+    var smartCategorizationEnabled: Bool = {
+        // 首次引入时：已经配好 Key 的老用户默认享受（否则等于静默降级）。
+        if UserDefaults.standard.object(forKey: "yuzhang.smartCategorization.enabled") == nil {
+            return !AppModel.loadCloudAPIKey().trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        return UserDefaults.standard.bool(forKey: "yuzhang.smartCategorization.enabled")
+    }()
+
     // 三层服务（路线 A）：默认 ownKey 保持老用户行为不变；转发层要过同意门才可能出网。
     var cloudTier: CloudAIServiceTier = CloudAIServiceTier(
         rawValue: UserDefaults.standard.string(forKey: "yuzhang.cloudAI.tier") ?? ""
@@ -1576,6 +1589,27 @@ final class AppModel: RecordOrchestrationHost {
     @MainActor
     private func runDebugHooks() async {
         // 读取一律走 DebugFlags（Release 恒空/恒 false）——见 DebugFlags 的纪律说明。
+
+        // QA：从沙盒 JSON 注入云端 LLM 凭据（{"baseURL":…,"model":…,"apiKey":…}），
+        // 用于在模拟器里**真实验证 AI 归类**（simctl 无法输入密钥）。
+        // **必须排在 debugRecord 之前**：记账时就要用上它，否则记完才注入 = 没测到。
+        // 只在 DEBUG；Key 只在内存里，不落 Keychain/UserDefaults。
+        #if DEBUG
+        if let path = DebugFlags.string("yuzhang.debugCloudKeyPath"), !path.isEmpty {
+            if let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+               let object = try? JSONSerialization.jsonObject(with: data) as? [String: String],
+               let key = object["apiKey"], !key.isEmpty {
+                if let base = object["baseURL"], !base.isEmpty { cloudBaseURL = base }
+                if let model = object["model"], !model.isEmpty { cloudModel = model }
+                cloudAPIKey = key
+                setSmartCategorization(true)
+                YuzhangLog.info("QA 注入云端凭据：\(cloudBaseURL) / \(cloudModel)")
+            } else {
+                notice("QA 凭据文件读不到或格式不对：\(path)", isError: true)
+            }
+        }
+        #endif
+
         // QA/截图：yuzhang.debugRecord="房贷还款 4823 每个月15号都还" 直接走一次记账
         if let text = DebugFlags.string("yuzhang.debugRecord"), !text.isEmpty {
             await submitRecord(text)
@@ -1729,6 +1763,42 @@ final class AppModel: RecordOrchestrationHost {
             inner: gateway, recorder: store, agent: "AskAgent", modelName: modelName,
             agentRunIDProvider: { [currentAgentRunID] in currentAgentRunID.withLock { $0 } }
         )
+    }
+
+    /// 智能归类用的网关：**不过 Pro 门控**（归类是核心记账体验的一部分）。
+    ///
+    /// 与 `buildCloudGateway` 的区别只有一处：不检查 `allows(.cloudAI)`。
+    /// 其余口径完全一致——仍要求用户显式开启（`smartCategorizationEnabled`）、
+    /// 仍走 `CloudAIService` 的三层解析与同意门、仍把每次调用记进审计链。
+    private func buildSmartCategorizationGateway() -> (any LLMGateway)? {
+        guard smartCategorizationEnabled, let store else { return nil }
+        let ownKey: CloudAIService.OwnKeyConfig? = cloudAPIKey.trimmingCharacters(in: .whitespaces).isEmpty
+            ? nil : .init(baseURL: cloudBaseURL, apiKey: cloudAPIKey, model: cloudModel)
+        guard let gateway = CloudAIService.cloudGateway(
+            tier: cloudTier, consent: relayConsent, ownKey: ownKey, relayToken: relayToken
+        ) else { return nil }
+        let modelName = cloudTier == .relay ? CloudAIService.relayModel : cloudModel
+        return RecordingLLMGateway(
+            inner: gateway, recorder: store, agent: "CategorizationAgent", modelName: modelName,
+            agentRunIDProvider: { [currentAgentRunID] in currentAgentRunID.withLock { $0 } }
+        )
+    }
+
+    /// 智能归类当前是否真的会生效（供界面如实说明"现在到底有没有 AI"）。
+    /// 只看这条通路真正需要的东西：开关 + 一条可用的通道（自带 Key 或已同意的转发）。
+    var smartCategorizationActive: Bool {
+        guard smartCategorizationEnabled else { return false }
+        let hasOwnKey = !cloudAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let relayReady = !relayToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && relayConsent != nil
+        return hasOwnKey || relayReady
+    }
+
+    /// 持久化智能归类开关（与 Key 一起保存，重启后仍生效）。
+    @MainActor
+    func setSmartCategorization(_ enabled: Bool) {
+        smartCategorizationEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: "yuzhang.smartCategorization.enabled")
     }
 
     /// 云端 API Key 是否**仍以明文**留在 UserDefaults 里（= Keychain 写失败后的降级状态）。
@@ -4024,8 +4094,9 @@ final class AppModel: RecordOrchestrationHost {
             notice("有 \(result.skippedSegments.count) 句没读出金额，没有加入待确认：\(sample)", isError: true)
         }
         // 云端智能分类（默认承载；失败/未配置回落规则——绝不挡记账）
+        // 走独立通路：归类不受 Pro 门控，配好 Key 就生效（含免费用户）。
         var drafts = result.drafts
-        if cloudAIEnabled {
+        if smartCategorizationActive {
             var guessesByIndex: [Int: ([CategoryGuess], String?)] = [:]
             let segments = ChineseRuleParser.splitIntoEntrySegments(text)
             for index in drafts.indices {
@@ -4049,7 +4120,7 @@ final class AppModel: RecordOrchestrationHost {
     private func refineCategoryWithCloud(
         _ draft: TransactionDraft, text: String
     ) async -> (TransactionDraft, [CategoryGuess], String?) {
-        guard let gateway = buildCloudGateway() else { return (draft, [], nil) }
+        guard let gateway = buildSmartCategorizationGateway() else { return (draft, [], nil) }
         let names = categories.map(\.name)
         guard !names.isEmpty else { return (draft, [], nil) }
         let categorizer = SmartCategorizer(gateway: gateway)
@@ -4058,15 +4129,28 @@ final class AppModel: RecordOrchestrationHost {
                 text: text, categories: names, ruleHint: draft.extraction.category
             )
             var draft = draft
-            // 覆盖判定：达门槛且与规则不同 → 换成云端主猜测（映射到本机分类）。
-            // 这是「AI 建议了与你历史/规则不同的新分类」的唯一来源（U3）：
-            // 不直接改 `resolvedCategoryID`（那是"已定"的分类），而是挂到
-            // `pendingAIRecommendation`，由确认卡上的人点头才采纳——AI 建议不进真值。
-            if SmartCategorizer.shouldAdopt(result, ruleCategory: draft.extraction.category),
-               let topName = result.top?.name,
-               let resolved = categories.first(where: { $0.name == topName }) {
+            guard let top = result.top, let resolved = categories.first(where: { $0.name == top.name })
+            else { return (draft, result.guesses, result.reason) }
+            switch SmartCategorizer.adoption(
+                confidence: top.confidence, topName: top.name, ruleCategory: draft.extraction.category
+            ) {
+            case .auto:
+                // 高置信度：**直接归类**，不再要求用户点头。
+                // 这是"AI 进入记账闭环"与"AI 只给建议"的分水岭：
+                // 一个每笔都要点一下的 AI，在用户体感上等于没有 AI。
+                // 仍然可撤销——确认卡上分类可改，改了会记住（学习闭环）。
+                draft.resolvedCategoryID = resolved.id
+                draft.pendingAIRecommendation = nil
+                draft.notes.append(
+                    "AI 归为「\(top.name)」（把握 \(Int((top.confidence * 100).rounded()))%"
+                        + (result.reason.map { "，\($0)" } ?? "") + "）"
+                )
+            case .suggest:
+                // 中等置信度：给一行「AI 建议改为 X」+ 一键采纳（不替用户做决定）。
                 draft.pendingAIRecommendation = resolved.id
-                draft.notes.append("AI 建议改成「\(topName)」（\(result.reason ?? "比本机规则更有把握")）。确认后会记住。")
+                draft.notes.append("AI 建议改成「\(top.name)」（\(result.reason ?? "比本机规则更有把握")）。")
+            case .none:
+                break
             }
             return (draft, result.guesses, result.reason)
         } catch {
@@ -6047,6 +6131,9 @@ struct RootView: View {
                     // U3 来源感知：AI 建议了与你历史/规则**不同**的新分类 → 在这里点头采纳。
                     // 同模式（学习命中）不出现这一行——它已自动填好分类，不必每笔重问。
                     aiRecommendationRow(entry: entry)
+                    // 引擎说明（含"AI 归为 X（把握 92%）"）：自动做的决定必须能看见，
+                    // 否则 AI 悄悄改了分类，用户只会觉得"分类怎么自己变了"。
+                    engineNotesRow(entry: entry)
                     HStack(spacing: 10) {
                         Button {
                             Task {
@@ -6119,6 +6206,27 @@ struct RootView: View {
                 pageIndex += 1
             } else {
                 model.session.reset()
+            }
+        }
+
+        /// 引擎说明行：把 `draft.notes` 摆出来（最多两条，避免长文淹没确认按钮）。
+        ///
+        /// 这些说明此前只写进草稿、从不显示——包括"AI 已把分类定为 X（把握 92%）"
+        /// 和"按你的自主授权设置，这次没替你自动分类"。AI 自动决策若不可见，
+        /// 用户既无法理解也无法信任。
+        @ViewBuilder
+        private func engineNotesRow(entry: AppModel.PendingDraft) -> some View {
+            let notes = entry.draft.notes.filter { !$0.isEmpty }
+            if !notes.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(Array(notes.prefix(2)), id: \.self) { note in
+                        Label(note, systemImage: "sparkles")
+                            .font(YZTypography.meta)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
 

@@ -1162,6 +1162,28 @@ struct CloudAISettingsScreen: View {
 
     var body: some View {
         List {
+            // 智能归类：**免费**（归类是记账体验的一部分，不是 Pro 的深度功能）。
+            // 与下面的「云端 AI」分开，是因为两者门控不同；写在一起会让免费用户
+            // 以为归类也要付费，从而一次都不开。
+            Section {
+                Toggle("让 AI 归类每一笔", isOn: Binding(
+                    get: { model.smartCategorizationEnabled },
+                    set: { model.setSmartCategorization($0) }
+                ))
+                HStack {
+                    Text("当前状态")
+                    Spacer()
+                    Text(model.smartCategorizationActive ? "AI 归类已生效" : "本地规则归类")
+                        .foregroundStyle(model.smartCategorizationActive ? Color.green : Color.secondary)
+                        .multilineTextAlignment(.trailing)
+                }
+            } header: {
+                Text("智能归类")
+            } footer: {
+                Text("免费。开启后每笔记账由 AI 从你的分类里选一个：很确定就直接定，"
+                     + "拿不准才在确认卡上问你；你改了会记住。关掉则完全按本地词表归类。")
+            }
+
             Section {
                 // 门控 3/3：AI 问答与解释属 Pro（深度功能；算力由 Apple/PCC 或用户自带 Key 承担）
                 if !model.allows(.cloudAI) {

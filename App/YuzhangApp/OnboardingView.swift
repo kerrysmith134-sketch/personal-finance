@@ -15,6 +15,12 @@ struct OnboardingView: View {
     /// 余额必然是 0。引导时问一句，Safe-to-Spend 立刻就有意义。
     @State private var cashYuanText = ""
 
+    /// 三步开通 AI：选服务商 → 填 Key → 测通即生效。
+    @State private var aiProvider = CloudProviderPreset.all[0]
+    @State private var aiKey = ""
+    @State private var aiTesting = false
+    @State private var aiResult: String?
+
     var body: some View {
         VStack(spacing: 28) {
             Spacer()
@@ -25,12 +31,14 @@ struct OnboardingView: View {
                 howTo
             case 2:
                 privacyNotice
+            case 3:
+                aiSetup
             default:
                 getStarted
             }
             Spacer()
-            Button(page < 3 ? "继续" : "开始记账") {
-                if page < 3 {
+            Button(page < 4 ? "继续" : "开始记账") {
+                if page < 4 {
                     Haptics.selection()
                     withAnimation { page += 1 }
                 } else {
@@ -114,6 +122,100 @@ struct OnboardingView: View {
         HStack(alignment: .top, spacing: 12) {
             Image(systemName: icon).font(.body).frame(width: 24)
             Text(.init(text)).font(.subheadline).foregroundStyle(.secondary)
+        }
+    }
+
+    /// 第 4 页：三步开通 AI 归类。
+    ///
+    /// 为什么必须放在引导里：AI 若只在设置深处可开，绝大多数人一辈子不会打开它，
+    /// 于是"AI native"只存在于宣传里。归类是记账体验的一部分，所以**入职第一天就该生效**，
+    /// 且**不占 Pro 权益**（核心记账永久免费）。配 Key 是可选项，跳过仍可用本地规则记账。
+    private var aiSetup: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("让 AI 接管归类").font(.title2.bold())
+            Text("三步，约 1 分钟。配好之后你只管说话，分类自动定；不确定的才问你。")
+                .font(.callout).foregroundStyle(.secondary)
+
+            // 第 1 步
+            stepHeader(index: 1, title: "选服务商")
+            Menu {
+                ForEach(CloudProviderPreset.all) { preset in
+                    Button("\(preset.title) · \(preset.model)") { aiProvider = preset }
+                }
+            } label: {
+                HStack {
+                    Text(aiProvider.title).foregroundStyle(.primary)
+                    Spacer()
+                    Text(aiProvider.model).foregroundStyle(.secondary).font(.footnote)
+                    Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(.tertiary)
+                }
+                .padding(.horizontal, 12).frame(minHeight: 44)
+                .background(Color.secondary.opacity(0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+
+            // 第 2 步
+            stepHeader(index: 2, title: "填 API Key")
+            SecureField("粘贴 Key", text: $aiKey)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .textFieldStyle(.roundedBorder)
+            Text("Key 只存在这台手机的钥匙串，不经过我们。模型调用费由你直接付给服务商。")
+                .font(YZTypography.meta).foregroundStyle(.tertiary)
+
+            // 第 3 步
+            stepHeader(index: 3, title: "测通即生效")
+            Button {
+                Task { await activateAI() }
+            } label: {
+                HStack {
+                    if aiTesting { ProgressView().controlSize(.small) }
+                    Text(aiTesting ? "正在测试…" : "测试并开启")
+                }
+                .frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .buttonStyle(.bordered)
+            .disabled(aiTesting || aiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+            if let aiResult {
+                Text(aiResult)
+                    .font(YZTypography.meta)
+                    .foregroundStyle(model.smartCategorizationActive ? Color.green : Color.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Text("现在不配也行：不上 AI 时按本地规则归类，其余功能不变。"
+                 + "之后可在「我的 → 云端 AI」随时开通。")
+                .font(YZTypography.meta).foregroundStyle(.tertiary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func stepHeader(index: Int, title: String) -> some View {
+        HStack(spacing: 8) {
+            Text("\(index)")
+                .font(.caption.bold())
+                .foregroundStyle(.white)
+                .frame(width: 20, height: 20)
+                .background(Color.accentColor, in: Circle())
+            Text(title).font(.headline)
+        }
+    }
+
+    @MainActor
+    private func activateAI() async {
+        aiTesting = true
+        aiResult = nil
+        defer { aiTesting = false }
+        model.cloudBaseURL = aiProvider.baseURL
+        model.cloudModel = aiProvider.model
+        model.cloudAPIKey = aiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        await model.saveCloudSettings()
+        await model.setSmartCategorization(true)
+        await model.testCloudConnection()
+        if model.connectionTestPassed {
+            aiResult = "已开启：以后记账会由 AI 归类，不确定时才问你。"
+        } else {
+            aiResult = model.connectionTestVerdict ?? "没测通。可以稍后在「我的 → 云端 AI」再试，现在仍能正常记账。"
         }
     }
 

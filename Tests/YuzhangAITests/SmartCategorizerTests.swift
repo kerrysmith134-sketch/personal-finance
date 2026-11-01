@@ -74,6 +74,42 @@ final class SmartCategorizerTests: XCTestCase {
         XCTAssertFalse(SmartCategorizer.shouldAdopt(high, ruleCategory: "人情"), "与规则一致 → 不折腾")
     }
 
+    /// 自动采纳：高把握直接定，中把握只建议，低把握不动，与规则一致不折腾。
+    ///
+    /// 这条规则决定"AI 到底有没有进入记账闭环"：只有 .auto 才算 AI 替用户做了决定。
+    func testAdoptionLevels() {
+        // 高把握且与规则不同 → 直接归类（不再要求用户点一下）
+        XCTAssertEqual(
+            SmartCategorizer.adoption(confidence: 0.92, topName: "人情", ruleCategory: "餐饮"),
+            .auto
+        )
+        // 恰好 0.85 → auto（门槛含等号）
+        XCTAssertEqual(
+            SmartCategorizer.adoption(confidence: 0.85, topName: "人情", ruleCategory: "餐饮"),
+            .auto
+        )
+        // 中等把握 → 只建议
+        XCTAssertEqual(
+            SmartCategorizer.adoption(confidence: 0.80, topName: "人情", ruleCategory: "餐饮"),
+            .suggest
+        )
+        // 低把握 → 不动（规则结果保留）
+        XCTAssertEqual(
+            SmartCategorizer.adoption(confidence: 0.40, topName: "人情", ruleCategory: "餐饮"),
+            .none
+        )
+        // 与规则一致 → 不动（即便模型非常自信，也没有"改进"）
+        XCTAssertEqual(
+            SmartCategorizer.adoption(confidence: 0.99, topName: "餐饮", ruleCategory: "餐饮"),
+            .none
+        )
+        // 规则没给出分类 → 高把握直接定
+        XCTAssertEqual(
+            SmartCategorizer.adoption(confidence: 0.90, topName: "餐饮", ruleCategory: nil),
+            .auto
+        )
+    }
+
     /// 提示词必须带逐字名单约束——这是防幻觉的第一道防线。
     func testPromptCarriesVerbatimConstraint() async throws {
         let gateway = MockLLMGateway()

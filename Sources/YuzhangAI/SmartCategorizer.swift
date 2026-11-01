@@ -48,6 +48,14 @@ public struct SmartCategorizer: Sendable {
     /// 与 Copilot 的"不确定就不套用"同一范式。
     public static let adoptThreshold: Double = 0.75
 
+    /// **自动采纳**门槛：达到它就**直接归类**，不再要求用户在确认卡上点一下。
+    ///
+    /// 为什么要与 `adoptThreshold` 分开：两者语义不同——前者是"值不值得摆给用户看"，
+    /// 后者是"能不能替用户直接定"。只有 0.75 一条线时，每一笔都要人手点「采纳」，
+    /// 体感上等于没有 AI（用户 2026-11-01 原话："把 AI 去掉好像也没什么差别"）。
+    /// 仍然可撤销：确认卡上分类可改，改了进学习闭环。
+    public static let autoAdoptThreshold: Double = 0.85
+
     private let gateway: any LLMGateway
 
     public init(gateway: any LLMGateway) {
@@ -101,5 +109,25 @@ public struct SmartCategorizer: Sendable {
     public static func shouldAdopt(_ categorization: SmartCategorization, ruleCategory: String?) -> Bool {
         guard let top = categorization.top, top.confidence >= adoptThreshold else { return false }
         return ruleCategory == nil || top.name != ruleCategory
+    }
+
+    /// 云端主猜测应当如何落地。抽成纯函数是为了让"AI 到底动不动账本"这条规则可测：
+    /// 埋在 ViewModel 里的分支，测试只能靠猜。
+    ///
+    /// - `.auto`：直接定（AI 进入记账闭环，用户不必每笔点确认）
+    /// - `.suggest`：摆一行「AI 建议改为 X」，等人点头
+    /// - `.none`：不动（与规则一致，或把握不足）
+    public enum Adoption: Equatable, Sendable {
+        case auto
+        case suggest
+        case none
+    }
+
+    public static func adoption(confidence: Double, topName: String, ruleCategory: String?) -> Adoption {
+        // 与规则判得一样就不折腾：即使模型很自信，也没有"改进"可言。
+        if let ruleCategory, ruleCategory == topName { return .none }
+        if confidence >= autoAdoptThreshold { return .auto }
+        if confidence >= adoptThreshold { return .suggest }
+        return .none
     }
 }
