@@ -163,6 +163,35 @@ final class TransactionListBuilderTests: XCTestCase {
         XCTAssertEqual(TransactionListBuilder.expenseTotal(transactions), 0)
     }
 
+    /// 外币交易按快照汇率计入合计（与首页/分析页同一口径）。
+    /// 修前只把 CNY 行相加，外币交易从合计里消失——列表写着「−JPY 500」，合计却当作没发生。
+    func testExpenseTotalIncludesForeignAtSnapshotRate() {
+        let device = Date(timeIntervalSince1970: 1_750_000_000)
+        let foreign = Transaction(
+            accountID: AccountID(), type: .expense,
+            amount: Money(unchecked: 500, currency: .jpy),
+            occurredAt: device, source: .manual,
+            effectAmountMinor: 21, effectCurrency: .cny
+        )
+        let domestic = Transaction(
+            accountID: AccountID(), type: .expense,
+            amount: Money(unchecked: 3_800, currency: .cny),
+            occurredAt: device, source: .manual
+        )
+        XCTAssertEqual(TransactionListBuilder.expenseTotal([foreign, domestic]), 3_821,
+                       "500 日元按快照折算 ¥0.21，与首页「本月已支出 ¥38.21」一致")
+    }
+
+    /// 外币但**没有**汇率快照 → 排除出合计（Fail Closed，不当作人民币入账）。
+    func testExpenseTotalExcludesForeignWithoutSnapshot() {
+        let foreign = Transaction(
+            accountID: AccountID(), type: .expense,
+            amount: Money(unchecked: 500, currency: .jpy),
+            occurredAt: Date(timeIntervalSince1970: 1_750_000_000), source: .manual
+        )
+        XCTAssertEqual(TransactionListBuilder.expenseTotal([foreign]), 0)
+    }
+
     // MARK: - 性能（这层被抽出来的主要理由）
 
     /// 2 万笔账下，"筛选 + 分组 + 合计"整套计算必须足够快——

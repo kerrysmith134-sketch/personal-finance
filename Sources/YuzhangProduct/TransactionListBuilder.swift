@@ -60,10 +60,13 @@ public enum TransactionListBuilder {
     /// **带币种**：此前一律渲染成 `¥`，于是外币账目在列表里被显示成人民币
     /// （US$100 写成 ¥100）——用户拿着这张表核对账目就会算错。
     /// 本位币（CNY）仍然只显示 `¥`，非本位币显示三位代码前缀（与 MoneyText 同一处实现）。
+    /// 精度按币种 `minorUnitScale`（日元 500 就是 500，不是 5）。
     public static func amountText(_ transaction: Transaction) -> String {
         let sign = transaction.type == .income ? "+" : (transaction.type == .transfer ? "" : "−")
         return sign + MoneyText.format(
-            minor: transaction.amount.minorUnits, currencyCode: transaction.amount.currency.rawValue
+            minor: transaction.amount.minorUnits,
+            currencyCode: transaction.amount.currency.rawValue,
+            minorUnitScale: transaction.amount.currency.minorUnitScale
         )
     }
 
@@ -118,16 +121,19 @@ public enum TransactionListBuilder {
 
     /// 筛选后的支出合计（退款冲减、排除转账与被冲销的记录）。
     ///
-    /// **只统计本位币（CNY）**：此前把外币金额直接加进合计，
-    /// 于是 US$300 会被当成 ¥300 混进"支出合计"（本项目在净值口径上明确禁止这种相加）。
-    /// 外币账目仍然显示在列表里（带币种前缀），只是不并入这个人民币合计。
+    /// **与首页/分析页同一口径**（`settledMinor`）：同币种取原额；外币取写入时快照汇率
+    /// 折算后的入账额（已校正优先）；外币无快照 → 排除（Fail Closed，不编数）。
+    /// 修前这里只把 `amount.currency == CNY` 的行加起来——外币交易直接从合计里消失，
+    /// 列表上明明写着「−JPY 500」，合计却当作没发生；首页已经折算成 ¥38.21，
+    /// 两个页面同一笔账给出两个数。
     public static func expenseTotal(_ transactions: [Transaction], currency: CurrencyCode = .cny) -> Int64 {
         let gross = transactions
-            .filter { $0.countsTowardTotals && $0.amount.currency == currency }
+            .filter(\.countsTowardTotals)
             .reduce(Int64(0)) { sum, transaction in
+                guard let settled = settledMinor(for: transaction, base: currency) else { return sum }
                 switch transaction.type {
-                case .expense: return sum + transaction.amount.minorUnits
-                case .refund: return sum - transaction.amount.minorUnits
+                case .expense: return sum + settled
+                case .refund: return sum - settled
                 case .income, .transfer, .adjustment: return sum
                 }
             }
