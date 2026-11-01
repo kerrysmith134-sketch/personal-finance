@@ -75,15 +75,20 @@ final class BalanceSheetTests: XCTestCase {
         XCTAssertTrue(sheet.health.reasons.contains { $0.contains("低于安全底线") })
     }
 
-    func testNonCNYAccountExcludedFromNetWorth() {
+    func testNonCNYAccountExcludedFromNetWorthButVisibleInForeignLines() {
         let cnyAccount = account("现金", .cash, opening: 500_000)
-        var jpy = Account(name: "日元", type: .bank, currency: .jpy, initialBalanceMinor: 10_000_000)
+        let jpy = Account(name: "日元", type: .bank, currency: .jpy, initialBalanceMinor: 10_000_000)
+        let usd = Account(name: "美元", type: .bank, currency: .usd, initialBalanceMinor: 50_000_00)
         let sheet = BalanceSheetEngine.sheet(
-            accounts: [cnyAccount, jpy], balances: [:],
+            accounts: [cnyAccount, jpy, usd], balances: [:],
             monthlyAverageExpenseMinor: nil, bufferMinor: nil
         )
         XCTAssertEqual(sheet.totalAssetsMinor, 500_000, "外币账户不并入人民币净值")
-        _ = jpy
+        XCTAssertEqual(sheet.foreignLines.count, 2, "外币账户按币种分组")
+        XCTAssertEqual(sheet.foreignLines[.jpy]?.count, 1)
+        XCTAssertEqual(sheet.foreignLines[.usd]?.count, 1)
+        XCTAssertEqual(sheet.foreignLines[.jpy]?.first?.balanceMinor, 10_000_000, "保留原币余额")
+        XCTAssertEqual(sheet.foreignLines[.usd]?.first?.balanceMinor, 50_000_00)
     }
 
     // MARK: 储蓄

@@ -41,6 +41,8 @@ struct MeScreen: View {
     @Environment(AppModel.self) private var model
     @State private var path = NavigationPath()
     @State private var newAccountName = ""
+    /// 新账户币种（默认 CNY；外币账户支持海外消费场景）。
+    @State private var newAccountCurrency: CurrencyCode = .cny
     @State private var renameAccountTarget: Account?
     @State private var renameAccountText = ""
     @State private var showExportShare = false
@@ -215,10 +217,27 @@ struct MeScreen: View {
             }
             HStack {
                 TextField("新账户名称", text: $newAccountName)
+                // 外币账户：海外消费场景（美元信用卡/日元现金）。
+                // 默认 CNY；点开复用 U4 的 CurrencyPickerSheet（搜索+位置推荐）。
+                Menu {
+                    ForEach(CurrencyCatalog.options) { option in
+                        Button {
+                            newAccountCurrency = option.code
+                        } label: {
+                            Label("\(option.chineseName)（\(option.code.rawValue)）",
+                                  systemImage: newAccountCurrency == option.code ? "checkmark" : "")
+                        }
+                    }
+                } label: {
+                    Text(newAccountCurrency.rawValue)
+                        .font(YZTypography.meta.weight(.semibold))
+                        .foregroundStyle(newAccountCurrency == .cny ? Color.secondary : Color.orange)
+                }
                 Button("添加") {
                     Task {
-                        await model.addAccount(name: newAccountName)
+                        await model.addAccount(name: newAccountName, currency: newAccountCurrency)
                         newAccountName = ""
+                        newAccountCurrency = .cny
                     }
                 }
                 .disabled(newAccountName.trimmingCharacters(in: .whitespaces).isEmpty)

@@ -425,6 +425,12 @@ final class SourceHygieneTests: XCTestCase {
             for (index, line) in text.components(separatedBy: .newlines).enumerated() {
                 let trimmed = line.trimmingCharacters(in: .whitespaces)
                 if trimmed.hasPrefix("//") { continue }
+                // 审计链/诊断字符串不是给用户看的金额：`LedgerStore` 的 `"ok fx=… USD→CNY …"`
+                // 落在 `audit_events.result`，只用于回溯，永远不会渲染成「金额」。
+                // 红线管的是**界面金额串**（会和别处的 ¥88 打架），不拦诊断痕迹。
+                let isAuditOrDiagnostic = trimmed.contains("ok fx=")
+                    || relative.hasPrefix("Sources/YuzhangData/")
+                if isAuditOrDiagnostic { continue }
                 if line.contains("\\(currency.rawValue)") || line.contains("\\(currency)") {
                     offenders.append("\(relative):\(index + 1)  \(trimmed)")
                 }

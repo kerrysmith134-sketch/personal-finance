@@ -54,6 +54,12 @@ public enum CurrencyCatalog {
         options.first { $0.regionCode == regionCode.uppercased() }
     }
 
+    /// 按币种代码取展示用的中文名（"JPY" → "日元"）。
+    /// 用于提示/文案里给币种一个可读名字，而不是把裸 ISO 码丢给用户。
+    public static func chineseName(for code: CurrencyCode) -> String? {
+        options.first { $0.code == code }?.chineseName
+    }
+
     /// 按关键词搜索：ISO 代码 / 中文名 / 国家名，前缀匹配优先。
     public static func search(_ query: String) -> [CurrencyOption] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()

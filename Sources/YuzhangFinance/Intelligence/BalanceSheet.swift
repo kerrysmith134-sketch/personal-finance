@@ -22,6 +22,9 @@ public struct BalanceSheet: Hashable, Sendable {
 
     public let assets: [Line]
     public let liabilities: [Line]
+    /// 外币账户按币种分组（不跨币种相加——INV-01/02：余额是原币真值，折算是统计层的事）。
+    /// 空 = 全部 CNY 账户。海外消费场景：美元信用卡/日元现金账户在这里可见。
+    public let foreignLines: [CurrencyCode: [Line]]
     public let totalAssetsMinor: Int64
     public let totalLiabilitiesMinor: Int64
     /// 净值 = 资产 − 负债（信用卡负余额自然计入负债）。
@@ -66,6 +69,7 @@ public enum BalanceSheetEngine {
     ) -> BalanceSheet {
         var assets: [BalanceSheet.Line] = []
         var liabilities: [BalanceSheet.Line] = []
+        var foreignLines: [CurrencyCode: [BalanceSheet.Line]] = [:]
         var totalAssets: Int64 = 0
         var totalLiabilities: Int64 = 0
         var liquid: Int64 = 0
@@ -83,9 +87,18 @@ public enum BalanceSheetEngine {
         }
 
         for account in accounts where account.status == .active {
-            // 非主币种账户不并入同一净值口径（避免把日元当人民币相加）
-            guard account.currency == .cny else { continue }
             let replayed = balances[account.id]?.minorUnits
+            // 外币账户：按币种分组，不并入净值口径（避免把日元当人民币相加）。
+            // 但要在报表里可见——海外消费场景用户需要看到自己的外币账户。
+            if account.currency != .cny {
+                if replayed == nil { hasMissingBalances = true }
+                let balance = replayed ?? account.initialBalanceMinor
+                let line = BalanceSheet.Line(
+                    accountID: account.id, name: account.name, type: account.type, balanceMinor: balance
+                )
+                foreignLines[account.currency, default: []].append(line)
+                continue
+            }
             if replayed == nil { hasMissingBalances = true }
             // 保留期初兜底是为了界面不出现"账户消失"，但**必须标记不完整**。
             let balance = replayed ?? account.initialBalanceMinor
@@ -137,6 +150,7 @@ public enum BalanceSheetEngine {
         return BalanceSheet(
             assets: assets.sorted { $0.balanceMinor > $1.balanceMinor },
             liabilities: liabilities.sorted { $0.balanceMinor > $1.balanceMinor },
+            foreignLines: foreignLines,
             totalAssetsMinor: totalAssets,
             totalLiabilitiesMinor: totalLiabilities,
             netWorthMinor: netWorth,

@@ -3792,12 +3792,15 @@ final class AppModel: RecordOrchestrationHost {
     }
 
     @MainActor
-    func addAccount(name: String) async {
+    func addAccount(name: String, currency: CurrencyCode = .cny) async {
         guard let store = readyStore() else { return }
         guard let trimmed = validatedName(name, current: nil) else { return }
         do {
-            let account = try await store.createAccount(name: trimmed, type: .bank, currency: .cny)
-            notice("已添加账户「\(account.name)」")
+            let account = try await store.createAccount(name: trimmed, type: .bank, currency: currency)
+            let currencySuffix = currency != .cny
+                ? "（\(CurrencyCatalog.chineseName(for: currency) ?? "外币")）"
+                : ""
+            notice("已添加账户「\(account.name)」" + currencySuffix)
         } catch {
             // 用户手输的写入：失败要说清（此前 try? 静默，出现"点了添加没反应"）
             notice("添加账户失败：\(error.localizedDescription)", isError: true)
@@ -6858,6 +6861,10 @@ struct RootView: View {
                 if let reason = sheet.health.reasons.first {
                     Text(reason).font(YZTypography.meta).foregroundStyle(.secondary)
                 }
+                if !sheet.foreignLines.isEmpty {
+                    Divider()
+                    foreignAccountSection(sheet.foreignLines)
+                }
                 cashFlowChart
                 if model.netWorthHistory.count > 1 {
                     Divider()
@@ -6918,6 +6925,35 @@ struct RootView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(.background.secondary, in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
             .padding(.horizontal, YZSpacing.large)
+        }
+    }
+
+    /// 外币账户分组展示：按币种分列、**不跨币种相加**（INV-01/02）。
+    /// 折算是统计层的事，这里的余额是原币真值——把日元当人民币加进净值会凭空造钱。
+    @ViewBuilder
+    private func foreignAccountSection(_ lines: [CurrencyCode: [BalanceSheet.Line]]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label("外币账户", systemImage: "globe.americas")
+                .font(YZTypography.sectionHeader)
+                .foregroundStyle(.teal)
+            ForEach(lines.keys.sorted { $0.rawValue < $1.rawValue }, id: \.self) { code in
+                if let group = lines[code] {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(group, id: \.accountID) { line in
+                            HStack {
+                                Text(line.name).font(YZTypography.primary).foregroundStyle(.primary)
+                                Spacer()
+                                Text(MoneyText.format(minor: line.balanceMinor, currencyCode: code.rawValue))
+                                    .font(YZTypography.primary).monospacedDigit()
+                                    .foregroundStyle(.primary)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+            Text("外币按原币显示，未并入上方净值（需按快照汇率折算后才计入）")
+                .font(YZTypography.meta).foregroundStyle(.secondary)
         }
     }
 
