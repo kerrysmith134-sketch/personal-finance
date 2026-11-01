@@ -1866,6 +1866,83 @@ final class AppModel: RecordOrchestrationHost {
         }
     }
 
+    // MARK: - 可执行提议（AI 提议 → 用户确认 → 确定性执行）
+
+    /// 生成一条可执行提议（当前只有"疑似重复记账 → 冲销多余那笔"）。
+    ///
+    /// 与每日洞察分开的原因：它们的**后果**不同。洞察只是文案，提议会（在用户确认后）
+    /// 改动账本，所以缓存、免打扰、撤销的规则都要独立。
+    @MainActor
+    func refreshActionProposal() async {
+        // 免费额度有限：候选为空就不必问模型。
+        let candidates = ActionProposalEngine.duplicateCandidates(
+            transactions: transactions,
+            merchantNames: merchantNames,
+            categoryNames: Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0.name) })
+        ).filter { !Self.isProposalDismissed($0.id) }
+        aiProposalCandidates = candidates
+        guard smartCategorizationActive, !candidates.isEmpty,
+              let gateway = buildSmartCategorizationGateway() else {
+            aiProposal = nil
+            return
+        }
+        do {
+            aiProposal = try await ActionProposalAgent(gateway: gateway).propose(candidates: candidates)
+        } catch {
+            // 措辞失败也要能提议：用确定性文案（用户看到的仍是同一张单子）。
+            aiProposal = Self.fallbackProposalMessage(candidates[0])
+            YuzhangLog.info("提议措辞回落确定性文案：\(String(describing: error))")
+        }
+    }
+
+    /// 模型不可用时的确定性措辞（保证"能做事"不依赖模型）。
+    nonisolated static func fallbackProposalMessage(_ action: ProposedAction) -> ActionProposalMessage {
+        ActionProposalMessage(
+            proposalID: action.id,
+            headline: "「\(action.label)」可能有重复记账",
+            detail: "同一金额在 \(action.evidence.count > 1 ? "很短时间" : "短时间内")内记了两次。"
+                + "如果是同一笔，冲销后一笔；确实是两笔就点「不用了」，我不会再提。"
+        )
+    }
+
+    @MainActor
+    func acceptProposal(_ message: ActionProposalMessage) async {
+        guard let action = aiProposalCandidates.first(where: { $0.id == message.proposalID }) else {
+            notice("这条提议已经失效了（账本可能变过），刷新后再看。", isError: true)
+            return
+        }
+        // 走既有冲销链路：留痕、可审计、余额与统计同源。
+        await correct(transactionID: action.targetTransactionID, mode: .reverse, reason: "重复记账（AI 提议，用户确认）")
+        Self.dismissProposal(action.id)
+        aiProposal = nil
+        notice("已冲销重复的一笔（保留较早录入的）")
+    }
+
+    @MainActor
+    func rejectProposal(_ message: ActionProposalMessage) {
+        Self.dismissProposal(message.proposalID)
+        aiProposal = nil
+        notice("好，以后不再提这条")
+    }
+
+    private static let dismissedProposalsKey = "yuzhang.aiProposal.dismissed"
+
+    /// 已经拒绝/处理过的提议 id（避免反复打扰——这是主动式产品的底线）。
+    nonisolated static func isProposalDismissed(_ id: String) -> Bool {
+        dismissedProposalIDs().contains(id)
+    }
+
+    nonisolated static func dismissedProposalIDs() -> Set<String> {
+        Set(UserDefaults.standard.stringArray(forKey: "yuzhang.aiProposal.dismissed") ?? [])
+    }
+
+    nonisolated static func dismissProposal(_ id: String) {
+        var ids = dismissedProposalIDs()
+        ids.insert(id)
+        // 只保留最近 200 条，避免无限增长。
+        UserDefaults.standard.set(Array(ids.suffix(200)), forKey: "yuzhang.aiProposal.dismissed")
+    }
+
     /// 缓存键里的日期部分（按用户时区，跨时区不误判"同一天"）。
     nonisolated static func insightDayKey(_ date: Date, timeZone: TimeZone) -> String {
         var calendar = Calendar(identifier: .gregorian)
@@ -2218,6 +2295,8 @@ final class AppModel: RecordOrchestrationHost {
         if let facts = aiInsightFacts {
             Task { await refreshDailyInsight(facts: facts) }
         }
+        // 可执行提议：确定性候选 → AI 只负责"要不要问、怎么问"。
+        Task { await refreshActionProposal() }
 
         // 目标计划（里程碑与预计完成）
         goalPlans = [:]
@@ -3211,6 +3290,12 @@ final class AppModel: RecordOrchestrationHost {
     /// 已生成洞察的缓存键（日期 + 账本版本）：同一天同一版本不重复调模型。
     /// 免费额度 rpm=10，这个缓存不是优化，是可用性。
     private var aiInsightCacheKey: String?
+
+    /// 可执行提议（ActionProposal）：AI 措辞 + 确定性候选。
+    /// 只有用户点「冲销这笔」才会写账本；AI 从不直接改账。
+    private(set) var aiProposal: ActionProposalMessage?
+    /// 候选全集（界面据此找到 target/keep 的 id，AI 只给 proposalID）。
+    private(set) var aiProposalCandidates: [ProposedAction] = []
     /// 基线是否充足（上月无可比数据 → 显示"积累中"而非"一切正常"）
     private(set) var hasComparableBaseline = false
     /// 待关注队列（Control Tower 仲裁后的干预计划：带优先级与通道）
@@ -6610,8 +6695,9 @@ struct RootView: View {
                 && series.nextExpectedAt.timeIntervalSince(Date()) <= 7 * 86_400
         }
         let aiInsight = model.aiInsight
+        let proposal = model.aiProposal
         let hasNothing = briefItems.isEmpty && queue.isEmpty && watchlist.isEmpty
-            && savings.isEmpty && upcomingCharges.isEmpty && aiInsight == nil
+            && savings.isEmpty && upcomingCharges.isEmpty && aiInsight == nil && proposal == nil
         return VStack(alignment: .leading, spacing: YZSpacing.small) {
             HStack {
                 Label("秘书简报", systemImage: "bell.badge")
@@ -6635,8 +6721,14 @@ struct RootView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(.background.secondary, in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
             } else {
-                if !queue.isEmpty {
+                if let proposal {
                     subHeader("今天", systemImage: "sun.max.fill", tint: .orange)
+                    proposalCard(proposal)
+                }
+                if !queue.isEmpty {
+                    if proposal == nil {
+                        subHeader("今天", systemImage: "sun.max.fill", tint: .orange)
+                    }
                     // 队列条目内联可操作（V2）+「去看看」直达对应页面（U4）
                     ForEach(queue.prefix(3)) { item in interventionRow(item) }
                     if queue.count > 3 {
@@ -6732,6 +6824,64 @@ struct RootView: View {
         .background(.background.secondary, in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
     }
 
+
+    /// 可执行提议卡：AI 提议 + **两个按钮**（冲销 / 不用了）。
+    ///
+    /// 这是"助理"与"报表"的分界：它能请你确认一个动作，并在你点头后真的改账本。
+    /// AI 从不直接写账——按钮是唯一入口，执行走既有冲销链路（留痕、可审计）。
+    private func proposalCard(_ message: ActionProposalMessage) -> some View {
+        let action = model.aiProposalCandidates.first { $0.id == message.proposalID }
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "wand.and.stars")
+                    .font(YZTypography.meta.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 26, height: 26)
+                    .background(Color.orange.gradient, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                Text(message.headline).font(.subheadline.weight(.semibold))
+                Spacer()
+                Text("待你确认")
+                    .font(YZTypography.meta.weight(.semibold))
+                    .foregroundStyle(.orange)
+                    .padding(.horizontal, 7).padding(.vertical, 3)
+                    .background(Color.orange.opacity(0.13), in: Capsule())
+            }
+            Text(message.detail).font(YZTypography.meta).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if let action {
+                DisclosureGroup {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(action.evidence, id: \.self) { line in
+                            Text("· \(line)")
+                                .font(YZTypography.micro).foregroundStyle(.tertiary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 4)
+                } label: {
+                    Text("依据（本机核对过）").font(YZTypography.meta).foregroundStyle(.secondary)
+                }
+            }
+            HStack(spacing: 10) {
+                Button {
+                    Task { await model.acceptProposal(message) }
+                } label: {
+                    Label("冲销这一笔", systemImage: "arrow.uturn.backward")
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.borderedProminent)
+                Button("不用了") {
+                    model.rejectProposal(message)
+                }
+                .frame(minHeight: 44)
+                .buttonStyle(.bordered)
+            }
+        }
+        .padding(YZSpacing.large)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.background.secondary, in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
+    }
 
     /// AI 每日洞察：AI 自己挑的一件 + 可展开的「依据」。
     ///
