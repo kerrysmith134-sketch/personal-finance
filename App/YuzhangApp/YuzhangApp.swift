@@ -6854,7 +6854,9 @@ struct RootView: View {
         let proposal = model.aiProposal
         let hasNothing = briefItems.isEmpty && queue.isEmpty && watchlist.isEmpty
             && savings.isEmpty && upcomingCharges.isEmpty && aiInsight == nil && proposal == nil
-        return VStack(alignment: .leading, spacing: YZSpacing.small) {
+        // 不要在这里写 `return`：`attentionSection` 是 @ViewBuilder，
+        // 显式 return 会关掉 builder（编译告警，且让后续加分支时容易再踩）。
+        VStack(alignment: .leading, spacing: YZSpacing.small) {
             HStack {
                 Label("秘书简报", systemImage: "bell.badge")
                     .font(YZTypography.sectionHeader)

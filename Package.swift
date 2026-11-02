@@ -73,7 +73,12 @@ let package = Package(
             dependencies: [
                 "YuzhangProduct", "YuzhangFinance", "YuzhangDomain",
                 "YuzhangShared", "YuzhangData", "YuzhangAI",
-            ]
+            ],
+            // 小票测试图是**磁盘上的测试数据**，不参与编译。
+            // 测试用 `#filePath` 定位它们，所以显式 exclude 即可；
+            // 不声明会被 SwiftPM 报 "unhandled files"，而"顺手声明成 resources"
+            // 会改变测试读到的路径——exclude 才是对的。
+            exclude: ["Fixtures"]
         ),
         .testTarget(
             name: "YuzhangAITests",

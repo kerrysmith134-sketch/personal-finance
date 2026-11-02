@@ -118,12 +118,19 @@ targets:
         products:
           - YuzhangProduct
           - YuzhangShared
+      # 显式链接 AppIntents：否则 appintentsmetadataprocessor 会对本 target 报
+      # "Metadata extraction skipped, no AppIntents.framework dependency found"。
+      # 小组件本身不定义 Intent，但 WidgetKit 的配置意图依赖这个框架。
+      - sdk: AppIntents.framework
     # 由 XcodeGen **生成完整 Info.plist**（CFBundlePackageType/Executable 等必需键
     # 必须齐全，否则模拟器安装时会判为无效扩展：IXPlaceholder installType 错误）。
     info:
       path: YuzhangWidget/Info.plist
       properties:
         CFBundleDisplayName: 语账
+        # 版本号必须与宿主一致（否则 ValidateEmbeddedBinary 每构建一次告警一次）。
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     settings:

@@ -210,7 +210,7 @@ struct OnboardingView: View {
         model.cloudModel = aiProvider.model
         model.cloudAPIKey = aiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         await model.saveCloudSettings()
-        await model.setSmartCategorization(true)
+        model.setSmartCategorization(true)   // 同步方法，不需要 await
         await model.testCloudConnection()
         if model.connectionTestPassed {
             aiResult = "已开启：以后记账会由 AI 归类，不确定时才问你。"
