@@ -13,7 +13,7 @@ import Foundation
 // 允许集合来自**工具输出**而不是提示词，所以擦除提示词不会影响数字校验。
 public enum CloudScrubber {
     /// 顺序即优先级：证件号（18 位，末位可为 X）必须先于卡号（16 位以上）。
-    static let patterns: [(regex: String, replacement: String)] = [
+    private static let patternTexts: [(regex: String, replacement: String)] = [
         ("(?<!\\d)\\d{17}[0-9Xx](?!\\d)", "〔证件号〕"),
         // 16 位以上的一整段数字必是卡号/流水号（金额到不了 16 位）；
         // **不设上限**——写成 {16,19} 时 20 位流水号会从缝里整条漏掉（测试抓到过）。
@@ -21,10 +21,23 @@ public enum CloudScrubber {
         ("(?<!\\d)1[3-9]\\d{9}(?!\\d)", "〔手机号〕"),
     ]
 
+    /// **只编译一次**：scrub 在每次 LLM 调用（含每笔分类）都会跑，
+    /// 原先在函数体内逐条 `NSRegularExpression(pattern:)`——同样的三个模式
+    /// 一天要编译几百遍。静态编译一次即可。
+    private static let compiled: [(regex: NSRegularExpression, replacement: String)] = {
+        patternTexts.compactMap { text, replacement in
+            (try? NSRegularExpression(pattern: text)).map { ($0, replacement) }
+        }
+    }()
+
+    /// 编译成功的条数必须与模式表一致——少一条 = 某类号码**静默不擦**。
+    /// 这是隐私承诺的裂缝，必须启动即炸，不能静默降级（与 SafeRegex 同一纪律）。
+    static var compileVerified: Bool { compiled.count == patternTexts.count }
+
     public static func scrub(_ text: String) -> String {
+        precondition(compileVerified, "CloudScrubber 有模式编译失败——号码类 PII 将静默漏擦")
         var result = text
-        for (pattern, replacement) in patterns {
-            guard let regex = try? NSRegularExpression(pattern: pattern) else { continue }
+        for (regex, replacement) in compiled {
             result = regex.stringByReplacingMatches(
                 in: result, range: NSRange(result.startIndex..., in: result),
                 withTemplate: replacement

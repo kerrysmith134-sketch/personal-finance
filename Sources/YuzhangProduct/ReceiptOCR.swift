@@ -88,33 +88,53 @@ public enum ReceiptOCR {
         }
         return try await withCheckedThrowingContinuation { rawContinuation in
             let continuation = OneShotContinuation(rawContinuation)
-            let request = VNRecognizeTextRequest { request, error in
-                if let error {
-                    continuation.resume(throwing: OCRError.recognitionFailed(String(describing: error)))
-                    return
-                }
-                let observations = (request.results ?? []).compactMap { $0 as? VNRecognizedTextObservation }
-                let rows = Self.reconstructRows(from: observations)
-                continuation.resume(returning: Result(
-                    text: observations.compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n"),
-                    lines: rows.map(\.text),
-                    lineHeights: rows.map(\.height),
-                    lineAmountHeights: rows.map(\.amountHeight)
-                ))
-            }
-            request.recognitionLevel = .accurate
-            request.recognitionLanguages = ["zh-Hans", "en-US"]
-            // 默认不做语言纠正：避免 "35" 被"纠正"成别的字。
-            // 需要读准中文名称时（票头商户名）另跑一次纠正开启的识别——
-            // 实测 "红烧黄鱼" 在不纠正时会被读成 "红烧薄魚"（黄/薄 形近）。
-            request.usesLanguageCorrection = usesLanguageCorrection
 
-            let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+            // e5rt（CoreML/ANE 执行引擎）偶发"创建预编译算子失败"：
+            // 同进程第二次加载 Vision 模型时尤其常见（实测连扫两张小票必现、
+            // 测试进程里第一个 Vision 用例过后其余全挂）。
+            // 关键：**重试必须重建 request**——失败发生在 request 内部的预编译算子上，
+            // 复用同一个 request 对象重试只会原样再失败一次（我第一版就栽在这）。
+            // 仍失败才如实上报；对用户而言这与"识别失败"一致，但概率大幅降低。
+            func performOnce() throws {
+                let request = VNRecognizeTextRequest { request, error in
+                    if let error {
+                        continuation.resume(throwing: OCRError.recognitionFailed(String(describing: error)))
+                        return
+                    }
+                    let observations = (request.results ?? []).compactMap { $0 as? VNRecognizedTextObservation }
+                    let rows = Self.reconstructRows(from: observations)
+                    continuation.resume(returning: Result(
+                        text: observations.compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n"),
+                        lines: rows.map(\.text),
+                        lineHeights: rows.map(\.height),
+                        lineAmountHeights: rows.map(\.amountHeight)
+                    ))
+                }
+                request.recognitionLevel = .accurate
+                request.recognitionLanguages = ["zh-Hans", "en-US"]
+                // 默认不做语言纠正：避免 "35" 被"纠正"成别的字。
+                // 需要读准中文名称时（票头商户名）另跑一次纠正开启的识别——
+                // 实测 "红烧黄鱼" 在不纠正时会被读成 "红烧薄魚"（黄/薄 形近）。
+                request.usesLanguageCorrection = usesLanguageCorrection
+
+                let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+                try handler.perform([request])
+            }
+
             DispatchQueue.global(qos: .userInitiated).async {
                 do {
-                    try handler.perform([request])
+                    try performOnce()
                 } catch {
-                    continuation.resume(throwing: OCRError.recognitionFailed(String(describing: error)))
+                    let description = String(describing: error)
+                    guard description.contains("e5rtError") else {
+                        continuation.resume(throwing: OCRError.recognitionFailed(description))
+                        return
+                    }
+                    do {
+                        try performOnce()
+                    } catch {
+                        continuation.resume(throwing: OCRError.recognitionFailed(String(describing: error)))
+                    }
                 }
             }
         }
@@ -791,6 +811,15 @@ public enum ReceiptOCR {
         return nil
     }
 
+    /// 金额 token 的正则（**static 编译一次**）：OCR 每张小票都要跑
+    /// parseAmountTokens + parseAmounts，原先各自在函数体内编译一遍。
+    private static let signedAmountRegex = try? NSRegularExpression(
+        pattern: "(?<![\\d.])[\\-−－﹣]?\\d+(?:\\.\\d{1,2})?"
+    )
+    private static let plainAmountRegex = try? NSRegularExpression(
+        pattern: "(?<![\\d.])\\d+(?:\\.\\d{1,2})?"
+    )
+
     /// 原始数字序列（**含负号与零**，已剔除日期/单号/门牌号）。
     ///
     /// 只用于"标签列 ↔ 金额列"的顺序对齐：流水号对齐需要完整序列，
@@ -801,7 +830,7 @@ public enum ReceiptOCR {
             cleaned = cleaned.replacingOccurrences(of: pattern, with: " ", options: .regularExpression)
         }
         var results: [Int64] = []
-        guard let regex = try? NSRegularExpression(pattern: "(?<![\\d.])[\\-−－﹣]?\\d+(?:\\.\\d{1,2})?") else { return [] }
+        guard let regex = signedAmountRegex else { return [] }
         let characters = Array(cleaned)
         for match in regex.matches(in: cleaned, range: NSRange(cleaned.startIndex..., in: cleaned)) {
             guard let range = Range(match.range, in: cleaned) else { continue }
@@ -843,7 +872,7 @@ public enum ReceiptOCR {
             cleaned = cleaned.replacingOccurrences(of: pattern, with: " ", options: .regularExpression)
         }
         var results: [Int64] = []
-        guard let regex = try? NSRegularExpression(pattern: "(?<![\\d.])\\d+(?:\\.\\d{1,2})?") else { return [] }
+        guard let regex = plainAmountRegex else { return [] }
         let characters = Array(cleaned)
         for match in regex.matches(in: cleaned, range: NSRange(cleaned.startIndex..., in: cleaned)) {
             guard let range = Range(match.range, in: cleaned) else { continue }

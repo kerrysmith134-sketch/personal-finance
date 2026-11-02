@@ -60,6 +60,11 @@ public struct Money: Hashable, Codable, Sendable, CustomStringConvertible {
 public enum MoneyError: Error, Equatable, Sendable {
     case currencyMismatch(CurrencyCode, CurrencyCode)
     case negativeAmount
+    /// 金额加减超出 Int64 可表示范围。
+    ///
+    /// 为什么单独一个 case：溢出与"金额为负"是两回事——此前 add 溢出抛
+    /// `negativeAmount`，调用方会把数据异常（出现 9.2e18 分的账）误当正常业务分支。
+    case amountOverflow
 }
 
 // 币种相同才可加减；跨币种必须显式走 FX（Phase 3）。
@@ -69,7 +74,7 @@ public enum MoneyCalculator {
             throw MoneyError.currencyMismatch(lhs.currency, rhs.currency)
         }
         let (sum, overflow) = lhs.minorUnits.addingReportingOverflow(rhs.minorUnits)
-        if overflow { throw MoneyError.negativeAmount }
+        if overflow { throw MoneyError.amountOverflow }
         return Money(unchecked: sum, currency: lhs.currency)
     }
 
