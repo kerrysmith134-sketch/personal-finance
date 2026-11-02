@@ -18,15 +18,30 @@ final class ExplanationWiringTests: XCTestCase {
     }
 
     /// 合法解释：只用引擎已有数字 → 采用。
+    /// v2 占位符契约：模型只给模板（无裸数字），数字由 App 替换。
+    /// 数字对、归属错的根源是"数字过模型的手"——v2 连"用对的数字"都不允许。
+    /// 旧式"数字正确"的回答（直接写 ¥826）在 v2 下**同样被拒**——
+    /// 数字一旦过模型的手，"这次是对的"无法被机器保证。
     func testAcceptsExplanationUsingOnlyEngineNumbers() async {
         let gateway = MockLLMGateway()
         gateway.register(type: ExplanationResponse.self) { _ in
-            // 注意：detail 里不能出现引擎没有的数字（连「2 个分类」里的 2 也算新数字）
             ExplanationResponse(headline: "本月支出 ¥826，主要集中在餐饮与服饰", detail: "分类贡献已列在证据里")
         }
         let agent = ExplanationAgent(gateway: gateway)
         let result = await agent.explain(answer())
-        XCTAssertEqual(result, "本月支出 ¥826，主要集中在餐饮与服饰")
+        XCTAssertEqual(result, "本月已支出 ¥826", "裸数字模板整条拒绝（v2 契约）")
+    }
+
+    /// v2 契约下的"采用"路径：模板引用 m0 → 金额由 App 替换。
+    func testAcceptsSlotTemplate() async {
+        let gateway = MockLLMGateway()
+        gateway.register(type: ExplanationResponse.self) { _ in
+            ExplanationResponse(headline: "本月已支出 {{m0}}", detail: "分类贡献已列在证据里")
+        }
+        let agent = ExplanationAgent(gateway: gateway)
+        let result = await agent.explain(answer())
+        XCTAssertTrue(result.contains("¥"), "金额应被 App 替换进来：\(result)")
+        XCTAssertFalse(result.contains("{{"), "槽位必须全部替换：\(result)")
     }
 
     /// 幻觉数字：编造一个引擎里没有的金额 → 必须拒绝并退回确定性文案。

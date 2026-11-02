@@ -17,8 +17,24 @@ final class ExplanationAgentTests: XCTestCase {
         )
     }
 
-    /// LLM 忠实重述（只用已有数字）→ 采用。
+    /// LLM 用槽位模板重述 → App 替换后采用（数字没经过模型的手）。
     func testFaithfulParaphraseAccepted() async {
+        let gateway = MockLLMGateway()
+        gateway.register(type: ExplanationResponse.self) { _ in
+            ExplanationResponse(
+                headline: "这个月花得多，主要是{{e0}}。",
+                detail: "折算差值{{m0}}，占比可见证据。"
+            )
+        }
+        let agent = ExplanationAgent(gateway: gateway)
+        let result = await agent.explain(sampleAnswer())
+        XCTAssertTrue(result.contains("外卖"), result)
+        XCTAssertTrue(result.contains("¥420"), result)
+    }
+
+    /// **旧式"忠实重述"（直接写数字）在 v2 下同样被拒**：数字对、归属错
+    /// 的根源就是让数字过模型的手——即使这次数字全对，也不允许。
+    func testLegacyDigitStyleIsRejectedInV2() async {
         let gateway = MockLLMGateway()
         gateway.register(type: ExplanationResponse.self) { _ in
             ExplanationResponse(
@@ -28,7 +44,7 @@ final class ExplanationAgentTests: XCTestCase {
         }
         let agent = ExplanationAgent(gateway: gateway)
         let result = await agent.explain(sampleAnswer())
-        XCTAssertTrue(result.contains("外卖"), result)
+        XCTAssertEqual(result, sampleAnswer().headline, "带裸数字的模板整条拒绝，退回确定性文案")
     }
 
     /// LLM 编造新数字 → 防火墙拦截，退回确定性 headline。

@@ -123,15 +123,6 @@ enum AppSecrets {
     static let legacyCloudAPIKey = "yuzhang.cloudAI.key"
 }
 
-/// 每日洞察的持久化键。
-///
-/// 放在文件层而不是 `AppModel` 里：`@MainActor` 类型的 `static let` 也是主线程隔离的，
-/// `nonisolated` 的读写函数引用它编译不过（这个坑项目里已经踩过两次）。
-enum DailyInsightStorage {
-    static let payload = "yuzhang.aiInsight.payload"
-    static let cacheKey = "yuzhang.aiInsight.cacheKey"
-}
-
 /// 数据目录（**测试可覆盖**）。
 ///
 /// 为什么要单独一个类型：`AppModel` 是 `@MainActor`，而 Swift 6 不允许
@@ -206,13 +197,9 @@ final class AppModel: RecordOrchestrationHost {
     /// 为什么与 `cloudAIEnabled` 分开：归类是记账体验的一部分（核心记账永久免费），
     /// 问答/深度分析才是 Pro。此前两者共用一个开关，而那个开关对免费用户是禁用的——
     /// 结果就是"装完 App，AI 一次都不会被调用"。这里给归类一条独立的、免费的通路。
-    var smartCategorizationEnabled: Bool = {
-        // 首次引入时：已经配好 Key 的老用户默认享受（否则等于静默降级）。
-        if UserDefaults.standard.object(forKey: "yuzhang.smartCategorization.enabled") == nil {
-            return !AppModel.loadCloudAPIKey().trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }
-        return UserDefaults.standard.bool(forKey: "yuzhang.smartCategorization.enabled")
-    }()
+    var smartCategorizationEnabled: Bool = SmartCategorizationGate.isEnabled(
+        hasStoredKey: !AppModel.loadCloudAPIKey().trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    )
 
     // 三层服务（路线 A）：默认 ownKey 保持老用户行为不变；转发层要过同意门才可能出网。
     var cloudTier: CloudAIServiceTier = CloudAIServiceTier(
@@ -1931,37 +1918,9 @@ final class AppModel: RecordOrchestrationHost {
         }
     }
 
-    /// 模型不可用时的确定性措辞（保证"能做事"不依赖模型）。
+    /// 模型不可用时的确定性措辞——逻辑在 `ProposalDisposition.fallbackMessage`（可测）。
     nonisolated static func fallbackProposalMessage(_ action: ProposedAction) -> ActionProposalMessage {
-        switch action.kind {
-        case .reverseDuplicate:
-            return ActionProposalMessage(
-                proposalID: action.id,
-                headline: "「\(action.label)」可能有重复记账",
-                detail: "同一金额在很短时间里记了两次。如果是同一笔，冲销后一笔；"
-                    + "确实是两笔就点「不用了」，我不会再提。"
-            )
-        case .classifyUncategorized:
-            // 不知道目标分类时不替他猜——给一个"去整理"的动作入口而不是随便塞一个分类。
-            return ActionProposalMessage(
-                proposalID: action.id,
-                headline: "「\(action.label)」还有支出没分类",
-                detail: "这些支出还没归类，归类后报表才能算准。点「去整理」自己选，或先放着。",
-                categoryName: nil
-            )
-        case .recordMissing:
-            let amount = MoneyText.format(
-                minor: action.amountMinor,
-                currencyCode: action.currency.rawValue,
-                minorUnitScale: action.currency.minorUnitScale
-            )
-            return ActionProposalMessage(
-                proposalID: action.id,
-                headline: "「\(action.label)」这个月好像还没记",
-                detail: "预计 \(DateText.monthDay(action.occurredAt)) 该扣 \(amount)，账本里没有这一笔。"
-                    + "已经付了就点「补记这笔」；没付或想自己记，点「不用了」。"
-            )
-        }
+        ProposalDisposition.fallbackMessage(for: action)
     }
 
     @MainActor
@@ -2055,49 +2014,28 @@ final class AppModel: RecordOrchestrationHost {
         notice("好，以后不再提这条")
     }
 
-    private static let dismissedProposalsKey = "yuzhang.aiProposal.dismissed"
-
-    /// 已经拒绝/处理过的提议 id（避免反复打扰——这是主动式产品的底线）。
+    /// 免打扰逻辑已下沉到 `ProposalDisposition`（Product 层，可测）；这里只留转发。
     nonisolated static func isProposalDismissed(_ id: String) -> Bool {
-        dismissedProposalIDs().contains(id)
-    }
-
-    nonisolated static func dismissedProposalIDs() -> Set<String> {
-        Set(UserDefaults.standard.stringArray(forKey: "yuzhang.aiProposal.dismissed") ?? [])
+        ProposalDisposition.isDismissed(id)
     }
 
     nonisolated static func dismissProposal(_ id: String) {
-        var ids = dismissedProposalIDs()
-        ids.insert(id)
-        // 只保留最近 200 条，避免无限增长。
-        UserDefaults.standard.set(Array(ids.suffix(200)), forKey: "yuzhang.aiProposal.dismissed")
+        ProposalDisposition.dismiss(id)
     }
 
-    /// 缓存键里的日期部分（按用户时区，跨时区不误判"同一天"）。
+    /// 缓存键里的日期部分（按用户时区切天）——逻辑在 `DailyInsightCache.dayKey`。
     nonisolated static func insightDayKey(_ date: Date, timeZone: TimeZone) -> String {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = timeZone
-        let parts = calendar.dateComponents([.year, .month, .day], from: date)
-        return String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
+        DailyInsightCache.dayKey(date, timeZone: timeZone)
     }
 
+    /// 逻辑已下沉到 `DailyInsightCache`（Product 层，可测）；这里只留转发。
     nonisolated static func persistDailyInsight(_ insight: DailyInsight?, key: String) {
-        guard let insight, let data = try? JSONEncoder().encode(insight) else {
-            UserDefaults.standard.removeObject(forKey: DailyInsightStorage.payload)
-            UserDefaults.standard.removeObject(forKey: DailyInsightStorage.cacheKey)
-            return
-        }
-        UserDefaults.standard.set(data, forKey: DailyInsightStorage.payload)
-        UserDefaults.standard.set(key, forKey: DailyInsightStorage.cacheKey)
+        DailyInsightCache.persist(insight, key: key)
     }
 
     /// 启动时恢复：同一份账本同一天不必重新问模型（离线也能看到上次的结论）。
-    nonisolated static func restoreDailyInsight() -> (DailyInsight?, String?) {
-        guard let data = UserDefaults.standard.data(forKey: DailyInsightStorage.payload),
-              let insight = try? JSONDecoder().decode(DailyInsight.self, from: data) else {
-            return (nil, nil)
-        }
-        return (insight, UserDefaults.standard.string(forKey: DailyInsightStorage.cacheKey))
+    nonisolated static func restoreDailyInsight() -> (insight: DailyInsight?, cacheKey: String?) {
+        DailyInsightCache.restore()
     }
 
     /// 云端 API Key 是否**仍以明文**留在 UserDefaults 里（= Keychain 写失败后的降级状态）。

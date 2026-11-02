@@ -50,7 +50,10 @@ public enum CorrectionSensor {
                 field: InsightEngine.fieldName("category", learnedKeyword: confirmed.learnedKeyword),
                 before: predicted.category,
                 after: confirmed.categoryName,
-                origin: .aiPrediction
+                origin: .aiPrediction,
+                // 预测时的数值置信度：标定（第 9 项）要"按置信度分桶的修改率"，
+                // 没有它，0.5 的错和 0.9 的错无法区分，阈值永远靠拍脑袋。
+                confidence: predicted.confidence.value
             ))
         }
 

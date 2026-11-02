@@ -114,12 +114,19 @@ public struct FieldChange: Hashable, Codable, Sendable {
     /// **必须有这个标记**：只有"AI 猜错被改"才算监督信号。
     /// 把"用户自己打错又改掉"也算进来，会让系统学到一堆与 AI 无关的噪声。
     public let origin: Origin
+    /// 预测时的**数值置信度**（0-1；旧数据/不适用时为 nil）。
+    ///
+    /// 为什么要有它：标定（备忘录第 9 项）需要"按置信度分桶的用户修改率"。
+    /// 只记"猜了什么/改成了什么"而没有"当时把握多少"，0.5 和 0.9 的错无法区分，
+    /// 阈值（如云端补全的 0.7）就永远是拍脑袋。可选字段：旧行 JSON 缺键解码为 nil。
+    public let confidence: Double?
 
-    public init(field: String, before: String?, after: String?, origin: Origin) {
+    public init(field: String, before: String?, after: String?, origin: Origin, confidence: Double? = nil) {
         self.field = field
         self.before = before
         self.after = after
         self.origin = origin
+        self.confidence = confidence
     }
 
     public enum Origin: String, Codable, Sendable {

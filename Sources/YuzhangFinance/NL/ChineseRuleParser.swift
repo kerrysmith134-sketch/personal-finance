@@ -65,7 +65,37 @@ public enum ChineseRuleParser {
 
     // MARK: - 入口
 
-    public static func parse(_ rawInput: String, config: NLParserConfig = .standard) -> ParsedRecord {
+    /// 规则置信度的**加法权重表**（备忘录第 9 项标定入口）。
+    ///
+    /// 此前这 9 个数字散在 `parse()` 的 `+=` 里——想标定就得在解析器里捉迷藏，
+    /// 而且没有任何数据支撑（标定需要"按置信度分桶的用户修改率"，见
+    /// `FieldChange.confidence` 的落盘）。抽成 policy 后：
+    ///   · 标定 = 改这里的字段（未来可做成配置）；
+    ///   · 默认值 = 历史行为（`ConfidenceCalibrationTests` 的 golden 钉着）；
+    ///   · 改任何权重、加任何信号，golden 先红。
+    public struct ParserConfidencePolicy: Sendable {
+        public var base: Double = 0.4
+        public var typeKeywordFound: Double = 0.2
+        public var typeKeywordMissing: Double = 0.05
+        public var amountFound: Double = 0.25
+        public var recurringHint: Double = 0.05
+        public var dateHint: Double = 0.05
+        public var destinationHint: Double = 0.05
+        public var accountHint: Double = 0.05
+        public var merchantHint: Double = 0.1
+        /// 置信度帽子：规则永远不要自称 100%（确定性引擎也会在脏输入上翻车）。
+        public var cap: Double = 0.95
+
+        public init() {}
+
+        public static let standard = ParserConfidencePolicy()
+    }
+
+    public static func parse(
+        _ rawInput: String,
+        config: NLParserConfig = .standard,
+        policy: ParserConfidencePolicy = .standard
+    ) -> ParsedRecord {
         var text = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
         // 口语逐字报数先规整（「1 2 3 4 5块」「一二三四五块」→「12345块」）。
         // 必须在中文数字展开**之前**：展开会把「一二三四五」截成「五」，
@@ -89,11 +119,11 @@ public enum ChineseRuleParser {
         text = Self.expandColloquialTenThousands(text)
 
         var notes: [String] = []
-        var confidence = 0.4
+        var confidence = policy.base
 
         // 1. 交易类型（transfer > income > expense，PRD §6.2）
         let (type, typeKeywordFound, matchedTypeKeyword) = detectType(text)
-        if typeKeywordFound { confidence += 0.2 } else { confidence += 0.05 }
+        if typeKeywordFound { confidence += policy.typeKeywordFound } else { confidence += policy.typeKeywordMissing }
         if typeKeywordFound == false {
             notes.append("若为转账请修改")
         }
@@ -105,7 +135,7 @@ public enum ChineseRuleParser {
         var chosen: MoneyCandidate?
         if let last = amountCandidates.last {
             chosen = isAA ? last : (amountCandidates.first { $0.minorUnits > 0 } ?? last)
-            confidence += 0.25
+            confidence += policy.amountFound
         }
         if isAA {
             notes.append("AA分摊")
@@ -116,7 +146,7 @@ public enum ChineseRuleParser {
         if let recurring = matches(Knowledge.recurringPattern, in: text).first,
            let matched = substring(text, recurring.range) {
             notes.append("周期性：\(matched)")
-            confidence += 0.05
+            confidence += policy.recurringHint
         }
 
         // 4. 时间词
@@ -142,7 +172,7 @@ public enum ChineseRuleParser {
         }
         if let best {
             dateExpression = best.text
-            confidence += 0.05
+            confidence += policy.dateHint
         }
 
         // 4.5 转账对方线索（「给妈妈转了 2000」→ 妈妈；「转给房东 3500」→ 房东）
@@ -152,7 +182,7 @@ public enum ChineseRuleParser {
             if let match = matches(destPattern, in: text).first,
                let group = substring(text, match.range(at: 1)), !group.isEmpty {
                 destinationHint = group
-                confidence += 0.05
+                confidence += policy.destinationHint
             }
         }
 
@@ -161,16 +191,16 @@ public enum ChineseRuleParser {
         if let hint = matches(Knowledge.accountPattern, in: text).first,
            let group = substring(text, hint.range(at: 1)) {
             accountHint = group
-            confidence += 0.05
+            confidence += policy.accountHint
         } else if let wallet = matches(Knowledge.walletPattern, in: text).first,
                   let group = substring(text, wallet.range(at: 1)) {
             accountHint = group
-            confidence += 0.05
+            confidence += policy.accountHint
         }
 
         // 6. 商户（M1 词典 > 活动型 > M2 动宾 > M3 残余名词段 > 类型名词兜底）
         let (merchant, residual) = extractMerchant(text: text, type: type, matchedTypeKeyword: matchedTypeKeyword)
-        if merchant != nil { confidence += 0.1 }
+        if merchant != nil { confidence += policy.merchantHint }
 
         // 7. 分类关键词（内容优先于内置商户默认；学习映射在管线层解析）
         var categoryHint: String?
@@ -242,7 +272,7 @@ public enum ChineseRuleParser {
             }
         }
 
-        confidence = min(confidence, 0.95)
+        confidence = min(confidence, policy.cap)
 
         let extraction = TransactionExtraction(
             amount: chosen,
