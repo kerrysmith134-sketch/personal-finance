@@ -30,6 +30,9 @@ targets:
           - YuzhangData
           - YuzhangProduct
           - YuzhangShared
+      # QuickRecordIntent 用了 AppIntents（Siri/快捷指令）。显式链接框架，
+      # 否则 appintentsmetadataprocessor 会报 "no AppIntents.framework dependency found"。
+      - sdk: AppIntents.framework
       # 小组件扩展：随 App 一起打包（Embed App Extensions）。
       # **默认是嵌入的**——发布断言 §6.5 会检查 PlugIns/yuzhangWidget.appex 存在。
       # YZ_SKIP_WIDGET=1 时由 run-device.sh 临时注释掉这两行（真机快速验证：

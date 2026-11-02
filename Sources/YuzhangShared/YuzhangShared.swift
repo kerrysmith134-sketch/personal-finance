@@ -106,37 +106,48 @@ public enum DateText {
 
 public enum MoneyText {
     /// 负数符号在 ¥ **之前**（-¥15 而不是 ¥-15）。
+    ///
+    /// **不许崩**：`minor` 可能来自 OCR/导入/模型输出，`Int64.min` 完全可能出现。
+    /// 此前用 `-minor` 取绝对值——`-Int64.min` 在 Swift 里直接 trap（实测信号 5）。
     public static func format(minor: Int64, approximate: Bool = false) -> String {
-        if minor < 0 { return "-" + format(minor: -minor, approximate: approximate) }
+        if minor < 0 {
+            // 用 `magnitude`（UInt64）而不是 `-minor`：后者对 Int64.min 溢出。
+            return "-" + format(magnitude: minor.magnitude, approximate: approximate)
+        }
+        return format(magnitude: UInt64(minor), approximate: approximate)
+    }
+
+    private static func format(magnitude: UInt64, approximate: Bool) -> String {
         if approximate {
-            let yuan = Double(minor) / 100
-            guard yuan > 0 else { return format(minor: 0) }
+            let yuan = Double(magnitude) / 100
+            guard yuan > 0 else { return "¥0" }
             if yuan >= 100 {
                 // 大额：整到百元（既有口径：¥12,062.74 → ¥12,100）
                 let rounded = (yuan / 100).rounded() * 100
-                return "¥" + grouped(Int64(rounded))
+                return "¥" + groupDigits(UInt64(rounded))
             }
             // 小额：整到**两位有效数字**。
             // 为什么不能用百元尺子：对 ¥49 它会把信息全部抹掉（→ ¥0），
             // 于是画像里出现「固定支出 约 ¥0」——像坏了，而且明显不实。
             // 「禁假精确」要的是别给假精度，不是别给信息。
-            let magnitude = log10(yuan).rounded(.down)
-            let step = pow(10, magnitude - 1)
+            let exponent = log10(yuan).rounded(.down)
+            let step = pow(10, exponent - 1)
             let roundedYuan = (yuan / step).rounded() * step
             // 交回精确档渲染：有分给分、无分不带小数，避免浮点尾巴（¥49.0000001）。
             // 走 `YuanConversion`：近似档算出的 roundedYuan 理论上安全，
             // 但"理论上安全"正是这个坑每次复发的理由；统一走唯一实现。
-            guard let roundedMinor = YuanConversion.minorUnits(fromYuan: roundedYuan) else {
-                return format(minor: 0)
+            guard let roundedMinor = YuanConversion.minorUnits(fromYuan: roundedYuan),
+                  roundedMinor >= 0 else {
+                return "¥0"
             }
             return format(minor: roundedMinor)
         }
-        if minor % 100 != 0 {
-            let yuan = minor / 100
-            let cents = minor % 100
+        let yuan = magnitude / 100
+        let cents = magnitude % 100
+        if cents != 0 {
             return "¥" + groupDigits(yuan) + "." + String(format: "%02d", cents)
         }
-        return "¥" + groupDigits(minor / 100)
+        return "¥" + groupDigits(yuan)
     }
 
     /// 按「元」（浮点）渲染金额。
@@ -163,9 +174,10 @@ public enum MoneyText {
         // 空码视为本位币（旧数据可能没有币种），不要渲染成 " 12.34"。
         if code.isEmpty || code == "CNY" { return format(minor: minor) }
         let sign = minor < 0 ? "-" : ""
-        let magnitude = minor < 0 ? -minor : minor
+        // 同样用 magnitude 而不是 -minor：Int64.min 取负会 trap。
+        let magnitude = minor.magnitude
         let scale = max(0, minorUnitScale)
-        var divisor: Int64 = 1
+        var divisor: UInt64 = 1
         for _ in 0..<scale { divisor *= 10 }
         let whole = magnitude / divisor
         let fraction = magnitude % divisor
@@ -185,15 +197,22 @@ public enum MoneyText {
     /// 输入一个字就卡半秒。手写后是纯字符串操作，没有对象分配。
     static func groupDigits(_ value: Int64) -> String {
         let negative = value < 0
-        var digits = String(negative ? -value : value)
-        guard digits.count > 3 else { return (negative ? "-" : "") + digits }
+        let body = groupDigits(value.magnitude)
+        return (negative ? "-" : "") + body
+    }
+
+    /// 无符号版本：`Int64.min` 的幅值超出 Int64 能表示的正数范围，
+    /// 用 UInt64 才不会在取负时溢出。
+    static func groupDigits(_ value: UInt64) -> String {
+        var digits = String(value)
+        guard digits.count > 3 else { return digits }
         var grouped = ""
         while digits.count > 3 {
             let split = digits.index(digits.endIndex, offsetBy: -3)
             grouped = "," + digits[split...] + grouped
             digits = String(digits[..<split])
         }
-        return (negative ? "-" : "") + digits + grouped
+        return digits + grouped
     }
 
     /// 兼容旧调用（此前是 NumberFormatter 版本，签名保持不变）。
