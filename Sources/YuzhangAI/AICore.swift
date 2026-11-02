@@ -60,8 +60,25 @@ public enum LLMGatewayError: Error, Sendable {
     /// 早先把空 content 当成 `refusal`（模型拒绝），于是这种**随机**故障永不重试。
     case malformedResponse(String)
     case providerUnavailable
+    /// 服务端返回了非 2xx，且状态码对我们有意义（401 Key 错 / 404 地址错 / 429 限流）。
+    ///
+    /// 为什么要带状态码：`providerUnavailable` 把"Key 过期"和"限流"说成了同一句话，
+    /// 排查时只能靠猜（我因此误判过一轮：后台刷新一直失败，其实是 Keychain 里的旧 Key）。
+    case httpFailure(status: Int)
     /// 模型明确拒绝回答（重试无用）。
     case refusal
+
+    /// 是否值得重试：限流与 5xx 可重试，鉴权/地址错误重试没有意义。
+    public var isRetryable: Bool {
+        switch self {
+        case .httpFailure(let status):
+            return status == 429 || (500..<600).contains(status)
+        case .providerUnavailable, .malformedResponse:
+            return true
+        case .schemaViolation, .refusal:
+            return false
+        }
+    }
 }
 
 /// Schema-first：响应必须是强类型结构，禁止裸 String 进业务（docs/04 §1）。

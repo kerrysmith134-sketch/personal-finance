@@ -97,6 +97,10 @@ struct YuzhangApp: App {
             .displayFrequency(.immediate),
             .datastoreLocation(.applicationDefault),
         ])
+        // 后台刷新必须在启动早期注册（晚于 didFinishLaunching 会静默失效）。
+        // 同时排下一次：用户装完就锁屏，也能在第二天早上拿到洞察。
+        BackgroundRefresh.register()
+        BackgroundRefresh.scheduleNext()
         // QA/截图：隐藏全部引导气泡（TipKit 官方测试接口），避免遮挡被截内容
         #if DEBUG
         if DebugFlags.bool("yuzhang.debugHideTips") {
@@ -1634,6 +1638,15 @@ final class AppModel: RecordOrchestrationHost {
         #if DEBUG
         // bootstrap 已经注入过；这里再调一次是幂等的（幂等比"记得顺序"可靠）。
         applyDebugCloudCredentials()
+        // QA：模拟器基本不触发后台任务，用这条钩子直接跑一次后台逻辑并回报结果。
+        if DebugFlags.bool("yuzhang.debugRunBackgroundRefresh") {
+            // 等前台那次洞察先发完：免费额度对同秒并发很敏感，
+            // 两个请求撞在一起会让后台那条拿到 429，看起来像后台坏了。
+            try? await Task.sleep(for: .seconds(8))
+            let ok = await BackgroundRefresh.runOnce()
+            notice(ok ? "后台刷新已执行（见 ai_runs / 通知）" : "后台刷新执行失败（见日志）",
+                   isError: !ok)
+        }
         #endif
 
         // QA/截图：yuzhang.debugRecord="房贷还款 4823 每个月15号都还" 直接走一次记账

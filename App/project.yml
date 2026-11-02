@@ -75,6 +75,12 @@ targets:
         NSSpeechRecognitionUsageDescription: 用于把你说的一句话转成文字记账，音频不会上传
         NSMicrophoneUsageDescription: 用于语音记账，录音仅在设备端识别
         UILaunchScreen: {}
+        # 后台刷新（主动式 AI 的关键）：没有它，"每日洞察"只能在用户打开 App 时才算。
+        # iOS 只给 best-effort（可能一整天不执行），所以前台刷新路径必须仍然完整。
+        UIBackgroundModes:
+          - fetch
+        BGTaskSchedulerPermittedIdentifiers:
+          - com.yuzhang.app.refresh
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
         UISupportedInterfaceOrientations:

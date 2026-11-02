@@ -96,10 +96,10 @@ public final class OpenAICompatibleProvider: LLMGateway, @unchecked Sendable {
                 let content = try Self.contentString(from: data)
                 return try Self.decodePayload(content, as: T.self)
             }
-            let retryable = http.statusCode == 429 || (500..<600).contains(http.statusCode)
-            guard retryable, attempt < Self.maxRateLimitRetries else {
+            let error = LLMGatewayError.httpFailure(status: http.statusCode)
+            guard error.isRetryable, attempt < Self.maxRateLimitRetries else {
                 YuzhangLog.info("LLM HTTP \(http.statusCode)（第 \(attempt + 1) 次，放弃）")
-                throw LLMGatewayError.providerUnavailable
+                throw error
             }
             attempt += 1
             YuzhangLog.info("LLM HTTP \(http.statusCode)，\(Self.retryDelay(attempt))s 后重试")

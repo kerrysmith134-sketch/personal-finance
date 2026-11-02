@@ -248,10 +248,9 @@ public enum AgentRuntime {
     ///   所以按"不可重试"处理，如实降级。
     public static func isTransient(_ error: Error) -> Bool {
         guard let gatewayError = error as? LLMGatewayError else { return false }
-        switch gatewayError {
-        case .providerUnavailable, .malformedResponse: return true
-        case .refusal, .schemaViolation: return false
-        }
+        // 统一口径走 `LLMGatewayError.isRetryable`（状态码决定 429/5xx 可重试，
+        // 401/403/404 不可）——两处各写一份早晚会分叉。
+        return gatewayError.isRetryable
     }
 
     public static func run(
