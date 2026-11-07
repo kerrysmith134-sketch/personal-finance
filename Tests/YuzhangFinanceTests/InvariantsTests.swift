@@ -218,7 +218,7 @@ final class InvariantsTests: XCTestCase {
         let result = ControlTower.evaluate(
             trigger: .appLaunch, candidates: many,
             budget: AttentionBudget(dailyLimit: 3, highPriorityLimit: 2),
-            notificationHistory: [], now: reference
+            notificationHistory: [], now: reference, calendar: calendar
         )
         XCTAssertEqual(result.plans.filter { $0.channel != .silent }.count, 3,
                        "无论多少候选，注意力支出有上限（INV-19）")

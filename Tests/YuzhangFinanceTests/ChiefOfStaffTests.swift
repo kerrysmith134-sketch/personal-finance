@@ -80,7 +80,7 @@ final class ChiefOfStaffTests: XCTestCase {
                 candidate("P2 更高分", priority: .p2, materiality: 0.9, value: 0.9, episode: "c"),
             ],
             budget: AttentionBudget(dailyLimit: 3, highPriorityLimit: 2),
-            notificationHistory: [], now: afternoon
+            notificationHistory: [], now: afternoon, calendar: calendar
         )
         XCTAssertEqual(result.decisions.first?.rank, 1)
         let first = result.plans.first?.candidate.title
@@ -93,7 +93,7 @@ final class ChiefOfStaffTests: XCTestCase {
         let result = ControlTower.evaluate(
             trigger: .scheduledReview, candidates: many,
             budget: AttentionBudget(dailyLimit: 3, highPriorityLimit: 2),
-            notificationHistory: [], now: afternoon
+            notificationHistory: [], now: afternoon, calendar: calendar
         )
         let surfaced = result.plans.filter { $0.channel != .silent }
         XCTAssertEqual(surfaced.count, 3, "注意力预算 3 条/天（INV-19）")
@@ -108,7 +108,7 @@ final class ChiefOfStaffTests: XCTestCase {
         let result = ControlTower.evaluate(
             trigger: .scheduledReview, candidates: [critial] + fillers,
             budget: AttentionBudget(dailyLimit: 1, highPriorityLimit: 1, consumed: 0),
-            notificationHistory: [], now: afternoon
+            notificationHistory: [], now: afternoon, calendar: calendar
         )
         let p0plan = result.plans.first { $0.candidate.priority == .p0 }
         XCTAssertNotEqual(p0plan?.channel, .silent, "P0 不受日常预算限制")
@@ -120,28 +120,55 @@ final class ChiefOfStaffTests: XCTestCase {
         // 非 P0 → 不推送
         XCTAssertFalse(NotificationGate.canPush(
             candidate("目标偏离", priority: .p1), policy: NotificationPolicy(),
-            history: [], now: afternoon).allowed)
+            history: [], now: afternoon, calendar: calendar).allowed)
         // P0 但无需行动 → 不推送
         XCTAssertFalse(NotificationGate.canPush(
             candidate("P0 无需行动", priority: .p0, requiresAction: false),
-            policy: NotificationPolicy(), history: [], now: afternoon).allowed)
+            policy: NotificationPolicy(), history: [], now: afternoon, calendar: calendar).allowed)
         // P0 证据不足 → 不推送
         XCTAssertFalse(NotificationGate.canPush(
             candidate("P0 证据不足", priority: .p0, evidence: 1),
-            policy: NotificationPolicy(), history: [], now: afternoon).allowed)
+            policy: NotificationPolicy(), history: [], now: afternoon, calendar: calendar).allowed)
         // 合格 → 推送
         XCTAssertTrue(NotificationGate.canPush(
             candidate("流动性击穿", priority: .p0, materiality: 0.9, evidence: 3),
-            policy: NotificationPolicy(), history: [], now: afternoon).allowed)
+            policy: NotificationPolicy(), history: [], now: afternoon, calendar: calendar).allowed)
     }
 
     func testQuietHoursSuppressPush() {
         let decision = NotificationGate.canPush(
             candidate("流动性击穿", priority: .p0), policy: NotificationPolicy(),
-            history: [], now: night
+            history: [], now: night, calendar: calendar
         )
         XCTAssertFalse(decision.allowed)
         XCTAssertTrue(decision.reason.contains("免打扰"))
+    }
+
+    /// 免打扰按**调用方注入的日历**判，绝不读机器本地时区（时钟卫生）。
+    ///
+    /// 背景（2026-11-07 真实红灯）：本测试文件此前不传 calendar，
+    /// `canPush` 落到默认 `.current`——夹具 night 是上海 23:00，
+    /// 机器时区一变（上海→耶路撒冷）就变成当地 16:00，门放行，断言崩。
+    /// 同一时刻两个日历给出相反结论 = 参数真的被用上了，不是摆设。
+    func testQuietHoursJudgedByInjectedCalendarNotMachineTimezone() {
+        let shanghaiNight = night   // 上海 23:00（免打扰）= 耶路撒冷 16:00（非免打扰）
+        var jerusalem = Calendar(identifier: .gregorian)
+        jerusalem.timeZone = TimeZone(identifier: "Asia/Jerusalem")!
+
+        XCTAssertFalse(
+            NotificationGate.canPush(
+                candidate("流动性击穿", priority: .p0), policy: NotificationPolicy(),
+                history: [], now: shanghaiNight, calendar: calendar
+            ).allowed,
+            "上海日历下 23:00 必须被判为免打扰"
+        )
+        XCTAssertTrue(
+            NotificationGate.canPush(
+                candidate("流动性击穿", priority: .p0), policy: NotificationPolicy(),
+                history: [], now: shanghaiNight, calendar: jerusalem
+            ).allowed,
+            "同一时刻、耶路撒冷日历下是 16:00，必须放行——证明判定用的是注入的日历"
+        )
     }
 
     func testQuietHoursSpanMidnight() {
@@ -157,7 +184,7 @@ final class ChiefOfStaffTests: XCTestCase {
         let history = [("liquidity-break", afternoon.addingTimeInterval(-3_600))]
         let decision = NotificationGate.canPush(
             candidate("流动性击穿", priority: .p0, episode: "liquidity-break"),
-            policy: NotificationPolicy(), history: history, now: afternoon
+            policy: NotificationPolicy(), history: history, now: afternoon, calendar: calendar
         )
         XCTAssertFalse(decision.allowed)
         XCTAssertTrue(decision.reason.contains("去重"))
@@ -167,7 +194,7 @@ final class ChiefOfStaffTests: XCTestCase {
         let history = (0..<3).map { ("other-\($0)", afternoon.addingTimeInterval(-Double($0) * 3_600)) }
         let decision = NotificationGate.canPush(
             candidate("流动性击穿", priority: .p0, episode: "new"),
-            policy: NotificationPolicy(), history: history, now: afternoon
+            policy: NotificationPolicy(), history: history, now: afternoon, calendar: calendar
         )
         XCTAssertFalse(decision.allowed)
         XCTAssertTrue(decision.reason.contains("上限"))
@@ -180,7 +207,7 @@ final class ChiefOfStaffTests: XCTestCase {
             trigger: .appLaunch,
             candidates: [candidate("有趣但无关", priority: .p4, requiresAction: false, episode: "x")],
             budget: AttentionBudget(dailyLimit: 3, highPriorityLimit: 2),
-            notificationHistory: [], now: afternoon
+            notificationHistory: [], now: afternoon, calendar: calendar
         )
         XCTAssertEqual(result.status, .idle)
         XCTAssertNotNil(result.noActionHeadline, "没有重要的事要明确说出来（Negative Assurance）")
@@ -195,7 +222,7 @@ final class ChiefOfStaffTests: XCTestCase {
         let result = ControlTower.evaluate(
             trigger: .appLaunch, candidates: [expired, live],
             budget: AttentionBudget(dailyLimit: 3, highPriorityLimit: 2),
-            notificationHistory: [], now: afternoon
+            notificationHistory: [], now: afternoon, calendar: calendar
         )
         XCTAssertEqual(result.candidates.count, 1)
         XCTAssertEqual(result.candidates.first?.title, "有效")
@@ -207,7 +234,7 @@ final class ChiefOfStaffTests: XCTestCase {
             trigger: .appLaunch,
             candidates: [candidate("流动性击穿", priority: .p0, materiality: 0.95, episode: "lb")],
             budget: AttentionBudget(dailyLimit: 3, highPriorityLimit: 2),
-            notificationHistory: [], now: night
+            notificationHistory: [], now: night, calendar: calendar
         )
         XCTAssertEqual(result.plans.first?.channel, .insight, "降级为应用内展示")
         XCTAssertTrue(result.plans.first?.reason.contains("降级") == true)
