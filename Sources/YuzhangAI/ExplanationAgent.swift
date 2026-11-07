@@ -77,7 +77,9 @@ public final class ExplanationAgent: Sendable {
     public static func render(_ template: ExplanationResponse, in answer: FinancialAnswer) throws -> ExplanationResponse {
         // 逐字符扫描：`{{...}}` 之外出现任何数字都拒绝。
         for text in [template.headline, template.detail] {
-            if hasDigitOutsideSlots(text) { throw ExplanationError.rawDigitInTemplate }
+            // 扫描逻辑与 agent-answer-v2 共用同一实现（PlaceholderScanner）：
+            // 同一口径两份实现会悄悄跑偏（SafeNumber 的教训）。
+            if PlaceholderScanner.hasDigitOutsideSlots(text) { throw ExplanationError.rawDigitInTemplate }
         }
         let headline = try substitute(template.headline, in: answer)
         let detail = try substitute(template.detail, in: answer)
@@ -91,18 +93,8 @@ public final class ExplanationAgent: Sendable {
         case unknownSlot(String)
     }
 
-    /// `{{...}}` 之外是否还有数字。
-    static func hasDigitOutsideSlots(_ text: String) -> Bool {
-        var remaining = Substring(text)
-        while let start = remaining.range(of: "{{") {
-            guard let end = remaining.range(of: "}}", range: start.upperBound..<remaining.endIndex) else {
-                // 未闭合的槽位按裸文本处理（里面的数字算裸数字）。
-                return remaining[start.lowerBound...].contains(where: \.isNumber)
-            }
-            remaining = remaining[..<start.lowerBound] + "\u{0}" + remaining[end.upperBound...]
-        }
-        return remaining.contains(where: { $0.isNumber })
-    }
+    // `{{...}}` 之外是否还有数字：实现已抽到 `PlaceholderScanner`（与
+    // AgentAnswerSlots 的 agent-answer-v2 渲染器共用，见那里的"为什么"）。
 
     static func substitute(_ template: String, in answer: FinancialAnswer) throws -> String {
         var result = ""

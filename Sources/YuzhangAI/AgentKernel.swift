@@ -8,12 +8,13 @@ import YuzhangShared
 // 这是「确定性内核 + 概率边缘」的真正落法（此前概率边缘几乎不存在：Ask 靠关键词路由，
 // 规格定义的 P0 工具清单一个都没暴露给模型）：
 //
-//   问题 ─► LLM 规划（该查哪些工具）─► 确定性工具执行（唯一数字来源）─► LLM 综合作答
-//              │                                                      │
-//              │                                            数字防火墙：答案里出现工具
-//              │                                            结果之外的数字 → 整体拒绝
-//              ▼                                                      ▼
-//        工具是只读的（INV-03）                          退回确定性回答（Fail Closed）
+//   问题 ─► LLM 规划（该查哪些工具）─► 确定性工具执行（唯一数字来源）─► LLM 综合作答（agent-answer-v2：
+//              │                                                      只写模板与 {{nN}} 槽位引用，数值由
+//              │                                            App 从确定性槽位表替换——数字不过模型的手，
+//              │                                            「数字对、归属错」物理上不再可能）
+//              ▼                                                      │
+//        工具是只读的（INV-03）                          模板含裸数字/槽位不存在 → 拒绝；
+//                                                        渲染后再过数字防火墙（双保险）→ Fail Closed
 //
 // 不变量：INV-02（LLM 不产生金融 Truth——数字全部来自工具输出）
 //        INV-03（循环内没有任何写账本通道）
@@ -253,17 +254,30 @@ public enum AgentContextBudget {
     }
 
     /// 截断（超额时加显式标记）。**只截尾部**：工具是按重要性排序调用的。
+    ///
+    /// 槽位标记加固（agent-answer-v2）：transcript 里每个带数字的值后面跟 `{{nN}}`，
+    /// 截断点可能正好落在标记中间（`…{{n5`）。残留的未闭合 `{{` 有两层害处：
+    /// 模型会以为标记还在（引用一个被切掉的编号），渲染器也会按未闭合槽位整条拒绝。
+    /// 所以裁剪后若尾部有未闭合的 `{{`，回退到该 `{{` 之前——少看一段没关系，
+    /// 看到半个标记必然作废整条回答。
     public static func trimTranscript(_ transcript: String, contextTokens: Int? = nil) -> String {
         let budget = transcriptCharacterBudget(contextTokens: contextTokens)
         guard transcript.count > budget else { return transcript }
-        let kept = String(transcript.prefix(budget))
+        var kept = String(transcript.prefix(budget))
+        // 只看**最后一个** `{{`：它之后没有 `}}` 就是被切断的那个（更早的标记若闭合就还在）。
+        if let lastOpen = kept.range(of: "{{", options: .backwards),
+           !kept[lastOpen.upperBound...].contains("}}") {
+            kept = String(kept[..<lastOpen.lowerBound])
+        }
         return kept + "\n…（工具输出过长，已按上下文窗口截断；看不到的部分不要凭空推断）"
     }
 }
 
 public struct LLMAgentPlanner: AgentPlanner {
     public static let planPromptVersion = "agent-plan-v1"
-    public static let answerPromptVersion = "agent-answer-v1"
+    /// agent-answer-v2：占位符回答（模型只输出模板与 {{nN}} 槽位引用，
+    /// 数值由 App 从确定性槽位表替换——与 explain-v2 同款契约，根治"数字对、归属错"）。
+    public static let answerPromptVersion = "agent-answer-v2"
     /// 推理模型（如 MiMo）会先消耗 token 思考：配额太小会导致 content 为空
     /// （实测 256 被思考吃光 → finish=length → 空内容 → 上层记为 refusal）。
     public static let maxTokens = 1024
@@ -318,35 +332,50 @@ public struct LLMAgentPlanner: AgentPlanner {
     }
 
     public func composeAnswer(question: String, toolResults: [ToolResult]) async throws -> String {
-        let transcript = toolResults.map { result in
-            "[\(result.call.tool)] \(result.isError ? "（出错）" : "")\(result.output)"
-        }.joined(separator: "\n")
-        // 按上下文窗口裁剪：端侧模型在 OS 26 / M1-M2 上只有 4,096 token，
-        // 不裁的话"工具输出把窗口撑爆"会表现成"AI 没回答"，用户看不到任何原因。
-        // 截断只影响模型**能看到**什么，不影响防火墙的允许集合（那来自完整输出）。
-        let budgetedTranscript = AgentContextBudget.trimTranscript(transcript, contextTokens: contextTokens)
-        // 注意两点（都是真实模型联调发现的）：
+        // 1) 槽位标注：每个带数字的值后面跟 {{nN}} 标记，值与 (id, path, rawValue)
+        //    一起进槽位表。**数字物理上不过模型的手**——旧模式下模型可以引用
+        //    工具输出里真实存在但属于另一个字段的数字（把餐饮的 300 说成交通的），
+        //    allowedNumbers 这种集合级校验拦不住归属错；v2 下它只能写"引用哪个槽位"。
+        let annotated = AnswerSlotAnnotator.annotate(toolResults)
+        // 2) 按上下文窗口裁剪：端侧模型在 OS 26 / M1-M2 上只有 4,096 token，
+        //    不裁的话"工具输出把窗口撑爆"会表现成"AI 没回答"，用户看不到任何原因。
+        //    截断只影响模型**能看到**什么，不影响防火墙的允许集合（那来自完整输出）。
+        //    trimTranscript 已加固：不会留下被切断的半个 {{nN}} 标记。
+        let budgetedTranscript = AgentContextBudget.trimTranscript(annotated.transcript, contextTokens: contextTokens)
+        // 3) 可见槽位表：被裁掉的槽位即使表里存在也不许引用——模型引用一个它没看见的
+        //    编号只可能是"猜的"，猜中就把没见过的数字放进了答案（归属错换条路复发）。
+        //    判据 = 标记完整留在裁剪后的 transcript 里（标记跟在值后面，标记在值必在）。
+        let visibleSlots = annotated.slots.filter { budgetedTranscript.contains("{{\($0.value.id)}}") }
+        // 提示词两点（都是真实模型联调发现的，v2 沿用仍然成立的部分）：
         // 1) 网关强制 response_format=json_object，提示词若不给出 JSON 结构，
-        //    推理模型会输出空对象 `{ }`（agent-answer 失败的根因）
-        // 2) 工具输出金额单位是分，必须明确告诉模型「回答用元」，
-        //    否则它会把 1417450 分直接说成 141 万元级别的数
+        //    推理模型会输出空对象 `{ }`（agent-answer 失败的根因）→ 结构必须写明。
+        // 2) 「回答用元、÷100 由模型做」**已不适用**：v2 的金额槽位由 App 按元渲染
+        //    （MoneyText），模型自己换算正是"数字过手"的最后一条通道，v2 要删掉它。
         let system = """
         你是个人财务助手。只输出 JSON：{"headline":"一句话结论","detail":"最多两句说明"}
+        <tool_results> 里每个带数字的值后面都跟着 {{nN}} 槽位标记（金额已按「元」格式化好）。
         规则：
-        1. 数字**只能**来自工具输出，禁止出现工具结果之外的任何数字（包括估算、约数）。
-        2. 工具输出里的金额单位是「分」（minor units），回答时换算成「元」（÷100）。
-        3. 工具没有覆盖的问题，明确说「账本里还没有这个数据」，不要编。
-        4. 用中文，直接回答问题，不要解释你的推理过程。
-        5. 工具输出若标明「已按上下文窗口截断」，只回答看得到的部分，不要推测被截掉的内容。
+        1. 回答里**禁止出现任何数字字符**（日期、序号里的数字也不行）——需要任何值一律引用槽位标记（如 {{n0}}、{{n3}}）；
+        2. 金额槽位已按「元」格式化（如 ¥800、¥800.50），直接引用，不要自己换算或改写；
+        3. 槽位必须真实存在于 <tool_results> 里，不许自创、不许猜编号；
+        4. 工具没有覆盖的问题，明确说「账本里还没有这个数据」，不要编；
+        5. 用中文，直接回答问题，不要解释你的推理过程；
+        6. 工具输出若标明「已按上下文窗口截断」，只回答看得到的部分，不要推测被截掉的内容。
         <tool_results>\n\(budgetedTranscript)\n</tool_results>
         """
-        return try await gateway.generate(request: StructuredLLMRequest<ExplanationResponse>(
+        let template = try await gateway.generate(request: StructuredLLMRequest<ExplanationResponse>(
             promptVersion: Self.answerPromptVersion,
-            schemaVersion: "agent-answer-1",
+            schemaVersion: "agent-answer-2",
             systemPrompt: system,
             userContent: Self.sanitizedQuestion(question),
             model: ModelDescriptor(provider: openAICompatibleProviderName, model: "router", version: nil),
             maxTokens: Self.maxTokens
-        )).headline
+        ))
+        // 4) 渲染：模板里有裸数字 / 引用了不存在的槽位 / 标记未闭合 → throw，
+        //    走既有 fallback（INV-18，AgentLoop/AgentRuntime 的 "作答失败：…"）。
+        //    只返回 headline（与 ExplanationAgent.explain 一致：detail 同样渲染校验，
+        //    但对外仍是一句话回答）。渲染值全部源自工具输出，之后的 NumericFirewall
+        //    （AgentLoop/AgentRuntime）必然通过——那是双保险，不是主防线。
+        return try AnswerSlotRenderer.render(template, slots: visibleSlots).headline
     }
 }
