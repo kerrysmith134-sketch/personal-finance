@@ -568,16 +568,6 @@ final class AppModel: RecordOrchestrationHost {
         }
     }
 
-    static func nextWeekday(_ weekday: Int, hour: Int) -> Date {
-        var cal = Calendar(identifier: .gregorian)
-        cal.timeZone = .current
-        var comps = DateComponents()
-        comps.weekday = weekday
-        comps.hour = hour
-        comps.minute = 0
-        return cal.nextDate(after: Date(), matching: comps, matchingPolicy: .nextTime) ?? Date().addingTimeInterval(7 * 86_400)
-    }
-
     /// Evidence 下钻：加载分类交易 + sheet 标题。
     @MainActor
     func loadEvidence(categoryName: String) async {
@@ -4992,7 +4982,8 @@ final class AppModel: RecordOrchestrationHost {
             askHistory.append(AskExchange(question: question, result: .decision(answer), grounded: nil, at: Date()))
             return
         }
-        if let (delta, horizon) = Self.parseWhatIf(question), let view = verifiedLedgerView {
+        // what-if 路由已下沉 Product（AskWhatIf，可测——App target 没有测试入口）
+        if let (delta, horizon) = AskWhatIf.parse(question), let view = verifiedLedgerView {
             let questionModel = ScenarioQuestion(monthlyExpenseDeltaMinor: delta, horizonDays: horizon)
             let result = ScenarioEngine.simulate(
                 question: questionModel, view: view,
@@ -5040,26 +5031,12 @@ final class AppModel: RecordOrchestrationHost {
             var exchange = AskExchange(question: question, result: .analysis(answer), grounded: grounded, at: Date())
             // 证据链不完整/有主张未支持 → 必须让用户看见（C-12：证据链必须控制输出）
             exchange.qualification = grounded.qualification
-            // V4 方案式建议：问"怎么省/降/减"时给出 A/B/C 选项（确定性算出，推荐影响最小）
-            if ["省", "降低", "减少", "砍", "少花"].contains(where: { question.contains($0) }),
-               let view = verifiedLedgerView {
-                var cal = Calendar(identifier: .gregorian)
-                cal.timeZone = timeZone
-                let monthStart = cal.date(from: cal.dateComponents([.year, .month], from: Date())) ?? Date()
-                let period = DateInterval(
-                    start: monthStart,
-                    end: min(Date(), cal.date(byAdding: .day, value: 31, to: monthStart) ?? Date())
-                )
-                let spending = SpendingEngine.byCategory(
-                    transactions: view.transactions, categories: view.categories,
-                    period: period, currency: .cny
-                )
-                let largest = spending.first?.totalMinor ?? 0
-                let target = min(50_000, max(10_000, largest / 10))
-                exchange.reductionOptions = RecommendationEngine.reductionOptions(
-                    categorySpending: spending, targetSavingMinor: target
-                )
-            }
+            // V4 方案式建议：问"怎么省/降/减"时给出 A/B/C 选项（确定性算出，推荐影响最小）。
+            // 接线口径（关键词表/当期区间/目标钳制）已下沉 Product——
+            // AskReductionSupport（可测，App target 没有测试入口）。
+            exchange.reductionOptions = AskReductionSupport.options(
+                question: question, view: verifiedLedgerView, timeZone: timeZone, now: Date()
+            )
             askHistory.append(exchange)
             // 云端解释（最长 12s）期间把这一轮标成"正在算"——否则屏幕上没有任何进度迹象
             if cloudAIEnabled {
@@ -5207,15 +5184,8 @@ final class AppModel: RecordOrchestrationHost {
     }
     private(set) var receiptRows: [ReceiptRowView] = []
 
-    /// 「如果每月少花 500」「每月多存 1000 会怎样」→（月度支出变化, 30 天）
-    static func parseWhatIf(_ question: String) -> (Int64, Int)? {
-        guard question.contains("如果") || question.contains("假如") || question.contains("少花")
-                || question.contains("多存") || question.contains("省下") || question.contains("少存") else { return nil }
-        let parsed = ChineseRuleParser.parse(question)
-        guard let amount = parsed.extraction.amount else { return nil }
-        let isSaving = !(question.contains("多花") || question.contains("多消费"))
-        return (isSaving ? -amount.minorUnits : amount.minorUnits, 30)
-    }
+    // what-if 路由（原 static parseWhatIf）已下沉 Product：AskOrchestrationSupport
+    // 的 AskWhatIf.parse——行为逐字迁移，测试见 AskOrchestrationSupportTests。
 
     @MainActor
     func bufferMinorValue() -> Int64? {
