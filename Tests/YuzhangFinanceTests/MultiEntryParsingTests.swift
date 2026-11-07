@@ -57,10 +57,17 @@ final class MultiEntryParsingTests: XCTestCase {
 
     /// 句级继承：分段里没说的日期以整句为准（"昨天"只在整句里）。
     /// 参照系用**真实时钟的前一天**（pipeline 用 SystemClock），不与固定时间戳混算。
+    ///
+    /// 断言日历必须与 pipeline 同一时区（Asia/Shanghai，见 setUp）：
+    /// 此前用 `Calendar(identifier: .gregorian)`（.current 跟随机器时区），
+    /// 换机时区后「昨天」的绝对时刻（上海 11-06 中午）在美西日历里读成 11-05，
+    /// 期望值（美西昨天 11-06）对不上——生产里 pipeline 与展示日历都是设备
+    /// 本地时区（一致），只有测试把两个参照系拆开了（时钟卫生，同 80a63b9）。
     func testSentenceLevelDateIsInheritedBySegments() async throws {
         let drafts = try await entries("昨天 咖啡 20，蛋糕 18")
         XCTAssertEqual(drafts.count, 2)
-        let calendar = Calendar(identifier: .gregorian)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Asia/Shanghai")!
         let expectedDay = calendar.component(.day, from: Date(timeIntervalSinceNow: -86_400))
         let expectedMonth = calendar.component(.month, from: Date(timeIntervalSinceNow: -86_400))
         for draft in drafts {
