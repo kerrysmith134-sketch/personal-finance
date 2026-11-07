@@ -2553,7 +2553,12 @@ final class AppModel: RecordOrchestrationHost {
                 requiresAction: true, evidenceCount: 3, episodeKey: "debug-force-nudge"
             ))
         }
-        let history = pastInterventions.map { (episodeKey: $0.episodeKey, at: $0.createdAt) }
+        // 注意力历史：**保留 channel**（此前 map 只留 episodeKey/at，把通道丢了，
+        // 下游盲算——silent 留档被当成打扰，吃掉预算、又被去重误杀，task-2 根因）。
+        // 两种口径都从这份 events 派生，见 AttentionHistory 的文件头注释。
+        let events = pastInterventions.map {
+            AttentionEvent(episodeKey: $0.episodeKey, at: $0.createdAt, channel: $0.channel)
+        }
         // 触发原因如实入档：语义触发（记账/目标变更）合并进下一次全量评估（warrantsEvaluation 设计）
         let towerTrigger = pendingTowerTrigger ?? .appLaunch
         pendingTowerTrigger = nil
@@ -2561,19 +2566,28 @@ final class AppModel: RecordOrchestrationHost {
             trigger: towerTrigger, candidates: candidates,
             budget: AttentionBudget(
                 dailyLimit: PolicyRegistry.default.int(.attentionDailyBudget), highPriorityLimit: 2,
-                consumed: Self.consumedToday(history)
+                // 打扰口径：silent 留档不吃预算（「留档不等于打扰」的消费侧落实）。
+                consumed: AttentionHistory.consumedToday(events, now: Date(), calendar: calendar)
             ),
-            notificationHistory: history,
+            // 打扰口径：只把真打扰喂给门槛——silent 记录既不占「今日上限」，
+            // 也不冒充「同一话题已提醒过」（去重误杀的是用户根本没看过的留档）。
+            notificationHistory: AttentionHistory.disturbanceOnly(events),
             notificationPolicy: NotificationPolicy.from(.default),
             now: Date(), calendar: calendar
         )
         controlTower = tower
         for plan in tower.plans {
             let decision = tower.decisions.first { $0.candidateID == plan.candidate.id }
-            let seenRecently = history.contains {
-                $0.episodeKey == plan.candidate.episodeKey
-                    && Date().timeIntervalSince($0.at) < Double(PolicyRegistry.default.int(.notificationCooldownHours)) * 3_600
-            }
+            // 录制去重（口径分家，回归防点）：silent 计划查**全部**记录——
+            // silent 话题每次启动评估都会再浮出，滤掉 silent 记录就会每次都
+            // 「没见过」→ 重复落档刷爆 interventions 表（limit 50）→ 真实推送
+            // 记录被挤出窗口 → 去重失效、重复推送；非 silent 计划只认非 silent
+            // 记录——用户没看过的静默留档不能挡住一次真实推送的落档。
+            let seenRecently = AttentionHistory.recentlyRecorded(
+                episodeKey: plan.candidate.episodeKey, channel: plan.channel.rawValue,
+                events: events, now: Date(),
+                cooldownHours: PolicyRegistry.default.int(.notificationCooldownHours)
+            )
             if let decision, !seenRecently {
                 try? await store.recordPriorityDecision(
                     candidateID: plan.candidate.id, episodeKey: plan.candidate.episodeKey,
@@ -2598,8 +2612,10 @@ final class AppModel: RecordOrchestrationHost {
                 ))
             }
         }
-        // Silent 候选也要留档：干预记录只在过预算/门槛后才写，
-        // 但"该说的话没说"同样是决策透明要展示的事实。
+        // Silent 候选也要落 Episode 留档（"该说的话没说"同样是决策透明要展示
+        // 的事实）。注意：干预记录对所有 plan 都写（含 silent——留档不等于
+        // 打扰，见 recordIntervention 文档），消费侧（预算/推送门槛）由
+        // AttentionHistory 排除 silent；此处只补 Episode 状态机的 evaluating 态。
         for plan in tower.plans where plan.channel == .silent {
             try? await store.upsertEpisode(EpisodeRecord(
                 id: UUID().uuidString, key: plan.candidate.episodeKey,
@@ -3415,12 +3431,6 @@ final class AppModel: RecordOrchestrationHost {
     private(set) var noActionHeadline: String?
     /// Episode → 干预记录 ID（结果回流用）
     private var interventionIDs: [String: String] = [:]
-
-    /// 今日已消耗的注意力（排除 Silent：静默不算打扰）。
-    static func consumedToday(_ history: [(episodeKey: String, at: Date)]) -> Int {
-        let cal = Calendar.current
-        return history.filter { cal.isDate($0.at, inSameDayAs: Date()) }.count
-    }
 
     /// 实现已抽到 `AppPresentation`（Product 层，可测）——
     /// 那里有测试**遍历全部真实来源**，断言每个都有自己独立的图标
