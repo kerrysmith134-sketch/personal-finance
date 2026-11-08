@@ -119,6 +119,10 @@ final class BackupScopeHonestyTests: XCTestCase {
 
         XCTAssertEqual(report.transactionsInserted, 1, "带未知商户的账目也必须能恢复")
         XCTAssertEqual(report.danglingMerchantReferences, 1)
+        // 与分类悬空同款：**必须有一句人话**。否则用户只看到"商户莫名其妙没了"，
+        // 而报告里什么都没有——事实被计算了却没被上报（文档说"计数"，计数就得能看见）。
+        XCTAssertTrue(report.inconsistencies.contains { $0.contains("商户没能带过来") },
+                      "商户悬空要有一句人话解释：\(report.inconsistencies)")
         let restored = try await target.fetchTransactions()
         XCTAssertNil(restored.first?.merchantID, "本机没有的商户要清空，而不是留悬空外键")
     }

@@ -1947,6 +1947,14 @@ extension LedgerStore {
                 "\(report.danglingCategoryReferences) 笔账目的分类没能带过来（旧备份不含分类信息），已按未分类保存"
             )
         }
+        // 商户悬空提示（同分类：旧备份不含商户名，商户列会被清空）。
+        // 此前只计数、不上报——用户只看到"商户莫名其妙没了"，报告里什么都没有。
+        // 分类/商户是同一类事实（外键关联没带过来），上报口径必须一致。
+        if report.danglingMerchantReferences > 0 {
+            report.inconsistencies.append(
+                "\(report.danglingMerchantReferences) 笔账目的商户没能带过来（旧备份不含商户信息），已清空商户列"
+            )
+        }
         // **恢复后终局自检**（C-06）：跨行不一致（幽灵账/悬空关系/形状非法）如果存在，
         // 必须计入报告并让 `isPartial` 为真——否则界面仍会说"恢复完成"。
         if let integrity = try? await checkIntegrity() {

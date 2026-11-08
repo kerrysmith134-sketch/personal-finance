@@ -3682,25 +3682,19 @@ final class AppModel: RecordOrchestrationHost {
                 personalization: backup.personalization
             )
             await refresh()
-            // **部分恢复不能说"恢复完成"**（C-06/C-32）：那会让用户以为账目齐全了。
-            var message = report.isPartial
-                ? "恢复了一部分：新增 \(report.insertedTotal) 条，已存在跳过 \(report.skippedTotal) 条"
-                : "恢复完成：新增 \(report.insertedTotal) 条，已存在跳过 \(report.skippedTotal) 条"
-            if report.transactionsInserted + report.transactionsExisting != backup.transactions.count {
-                message += "；备份中共 \(backup.transactions.count) 笔交易"
-            }
-            if !report.inconsistencies.isEmpty {
-                message += "。有 \(report.inconsistencies.count) 处不一致已跳过：\(report.inconsistencies.first ?? "")"
-            }
-            // 旧留痕被作废要说原因：否则用户看到"上次回答的证据"消失，会以为程序丢数据
-            if report.staleTracesCleared > 0 {
-                message += "；恢复语义是回到备份那一刻，已作废 \(report.staleTracesCleared) 条旧问答留痕"
-            }
-            // 个人化数据的恢复量要**如实报**：用户有权知道"学到的东西回来了多少"
-            if report.personalizationRestored > 0 {
-                message += "；另恢复了 \(report.personalizationRestored) 项个人化数据（标签/学到的词/小票明细）"
-            }
-            return message
+            // 文案下沉 Product（RestoreOutcomeCopy，可测）：多分支 + 诚实口径
+            // （部分恢复不许说"恢复完成"、静默副作用必须报）——原来零测试。
+            return RestoreOutcomeCopy.message(RestoreOutcomeCopy.Input(
+                isPartial: report.isPartial,
+                insertedTotal: report.insertedTotal,
+                skippedTotal: report.skippedTotal,
+                transactionsInserted: report.transactionsInserted,
+                transactionsExisting: report.transactionsExisting,
+                backupTransactionCount: backup.transactions.count,
+                inconsistencies: report.inconsistencies,
+                staleTracesCleared: report.staleTracesCleared,
+                personalizationRestored: report.personalizationRestored
+            ))
         } catch {
             return "恢复失败：\(error)"
         }
@@ -4220,9 +4214,10 @@ final class AppModel: RecordOrchestrationHost {
         guard let text = BillTextDecoder.decode(data) else { return "文件编码无法识别（需 UTF-8 或 GBK）" }
         let (rows, errors, platform) = BillImporter.parse(text: text)
         guard platform != nil, !rows.isEmpty else {
-            let sample = errors.prefix(2).map { "第 \($0.line) 行 \($0.reason)" }.joined(separator: "；")
-            return errors.isEmpty ? "未识别的账单格式"
-                : "没解析出可导入的记录：\(sample)（共 \(errors.count) 行被跳过）"
+            // 文案下沉 Product（ImportOutcomeCopy，可测）：带行号的原因取样 + 跳过总数
+            return ImportOutcomeCopy.parseFailureMessage(
+                skippedLines: errors.map { (line: $0.line, reason: $0.reason) }
+            )
         }
         // **导入批次留痕**（B-35）：先落一行 running，进程被杀时启动流程会诚实收尾。
         // 用户之后能查到"上次导入进了多少、失败多少"，而不必整份重导去猜。
@@ -4242,19 +4237,18 @@ final class AppModel: RecordOrchestrationHost {
                 batch = recorded
             }
             await refresh()
-            // 如实说明：跳过多少、失败多少、以及**新建了几个分类**
-            // （账单文件里的分类名会被建进你的分类表，这件事用户有权知道）
-            var parts = ["已从\(platform ?? "")导入 \(result.imported) 笔"]
-            if result.duplicatesSkipped > 0 { parts.append("跳过重复 \(result.duplicatesSkipped) 笔") }
-            if result.categoriesCreated > 0 { parts.append("新建了 \(result.categoriesCreated) 个分类（来自文件里的分类列，可在「管理分类」里整理）") }
-            if !result.failed.isEmpty { parts.append("失败 \(result.failed.count) 笔") }
-            // 账单解析阶段跳过的行也要报（不计收支/交易关闭/字段异常）——
-            // 静默丢行等于"少了几笔钱，用户还不知道"
-            if !errors.isEmpty {
-                let sample = errors.prefix(2).map { $0.reason }.joined(separator: "；")
-                parts.append("跳过 \(errors.count) 行（\(sample)）")
-            }
-            return parts.joined(separator: "，")
+            // 文案下沉 Product（ImportOutcomeCopy，可测）：如实说明跳过多少、失败多少、
+            // **新建了几个分类/账户**（文件里的分类/账户列会被建进本机，用户有权知道）
+            // 以及解析阶段跳过的行（静默丢行 = 少了几笔钱用户还不知道）。
+            return ImportOutcomeCopy.message(ImportOutcome(
+                platform: platform ?? "",
+                imported: result.imported,
+                duplicatesSkipped: result.duplicatesSkipped,
+                categoriesCreated: result.categoriesCreated,
+                accountsCreated: result.accountsCreated,
+                failedCount: result.failed.count,
+                skippedLineReasons: errors.map(\.reason)
+            ))
         } catch {
             if var failedBatch = batch {
                 failedBatch.finishedAt = Date()
