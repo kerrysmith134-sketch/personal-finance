@@ -34,7 +34,7 @@
 | 交互式锁屏小组件 | 🔒 阻塞 | iOS 17+ WidgetKit + App Intents；需付费账号（快照层已就绪） |
 | **Model Router 正式化** | ✅ **2026-10-13 完成** | **已接线**：`TransactionAgent.extract` 按 `ModelRouter.route` 决策。同时发现并修正"短输入被 `inputLength > 12` 静默挡在云端之外"（阈值属不冻结项） |
 | Agentic 上下文预算 | ✅ **2026-10-13 补充** | 端侧窗口只有 4,096 token（OS 26 / M1-M2）→ `AgentContextBudget` 按窗口裁剪工具输出并显式告知模型 |
-| 10 万笔 CI 长跑基准 | 🟡 | `LongBenchmark` 已存在（`YZ_LONG_BENCHMARK=1` 开启）；接入 CI 定时任务未做 |
+| 10 万笔 CI 长跑基准 | ✅ **2026-11-08 核实已完成** | `.github/workflows/benchmark.yml` 每周一 03:00 UTC 定时（`YZ_LONG_BENCHMARK=1`）+ workflow_dispatch |
 | Evidence 追溯 UI | ✅ 已完成 | `AskEvidenceLink` + 证据链下钻（此前评审已确认） |
 
 > 执行明细与新增门禁见 [reviews/REVIEW-2026-10-13.md](reviews/REVIEW-2026-10-13.md) §7。
@@ -67,9 +67,11 @@
 
 ### 优化项（工程债，不阻塞）
 - GRDB 替换评估（封装接口已隔离，团队扩张后决策）
-- 10 万笔 CI 长跑基准（每周定时任务）
-- Evidence 追溯 UI（数据已结构化）
-- UNUserNotificationCenter 通知运行时接线（ActionKernel 已有端口）
+- ~~10 万笔 CI 长跑基准（每周定时任务）~~ ✅ 2026-11-08：`benchmark.yml` 定时任务已接
+- ~~Evidence 追溯 UI（数据已结构化）~~ ✅ 已完成
+- ~~UNUserNotificationCenter 通知运行时接线（ActionKernel 已有端口）~~ ✅ 已完成：
+  `Screens.swift` 的 `ReminderSchedulingPort` 用 UNUserNotificationCenter 实现（每日洞察/周报调度）
+  + `NotificationTapBridge` 通知点击深链
 
 ## 四、定价再校准（外部证据）
 
