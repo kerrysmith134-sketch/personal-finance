@@ -317,6 +317,8 @@ public enum RecordErrorCopy {
                 return "这个账户已停用，换一个账户再记。"
             case .currencyMismatchWithAccount(let expected, let actual):
                 return "账户是 \(expected.rawValue)，这笔是 \(actual.rawValue)。换成对应币种的账户，或按本币记。"
+            case .idempotencyHitVoidedRecord:
+                return "这条之前被冲销或删除了，不能当作本次成功。改一下内容、或稍后再记一笔新的。"
             case .fxRateRequired:
                 return "这笔外币缺少写入时的汇率快照，不能直接编辑。冲销后按新金额重记即可。"
             case .correctionNotAllowed:

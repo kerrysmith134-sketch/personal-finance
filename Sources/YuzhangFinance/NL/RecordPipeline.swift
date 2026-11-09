@@ -537,7 +537,33 @@ public final class RecordPipeline: Sendable {
             receiptPath: receiptPath,
             source: source
         )
-        let transaction = try await ledger.record(command)
+        // **冲销后重记同一句话**：幂等键由内容决定，冲销不会改变内容 → 重记会撞上
+        // 那条已作废的记录。store 层如实拒绝（不能把作废行当本次成功返回），
+        // 这里用**确定性后缀键**重试一次：第一次重记新建一笔，之后的相同重试命中的
+        // 是那一笔（幂等仍成立），既不让用户看到莫名其妙的失败，也不重复记账。
+        let transaction: Transaction
+        do {
+            transaction = try await ledger.record(command)
+        } catch LedgerError.idempotencyHitVoidedRecord {
+            let replay = LedgerRecordCommand(
+                idempotencyKey: IdempotencyKey(contentKey + "|after-void"),
+                type: command.type,
+                amount: command.amount,
+                effectAmount: command.effectAmount,
+                fxRate: command.fxRate,
+                accountID: command.accountID,
+                destinationAccountID: command.destinationAccountID,
+                occurredAt: command.occurredAt,
+                merchantID: command.merchantID,
+                categoryID: command.categoryID,
+                note: command.note,
+                rawInput: command.rawInput,
+                receiptPath: command.receiptPath,
+                source: command.source,
+                adjustmentDirection: command.adjustmentDirection
+            )
+            transaction = try await ledger.record(replay)
+        }
 
         // 学习闭环（L1）：确认即学习 merchant→category（显式确认是最高价值信号，docs/01 §6）
         // 两类例外（否则会学出错误默认分类）：

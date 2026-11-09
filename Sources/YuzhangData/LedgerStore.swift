@@ -238,6 +238,11 @@ public actor LedgerStore {
             if let existing = try existingTransaction(for: command.idempotencyKey) {
                 // 同键**不同请求**不能被当成重试返回旧结果（会静默吞掉第二笔）。
                 try assertSameRequest(existing, command)
+                // **作废行不能当成功**：冲销/删除后用户拿同样的输入重记（同一幂等键），
+                // 旧实现直接把已 reversed 的行返回 → 用户以为记上了，账本其实没动。
+                guard existing.financialStatus == .active else {
+                    throw LedgerError.idempotencyHitVoidedRecord(existingTransactionID: existing.id)
+                }
                 try db.execute("ROLLBACK")
                 return (existing, false)
             }

@@ -51,6 +51,10 @@ public enum LedgerError: Error, Equatable, Sendable {
     /// 典型场景：余额校准基于旧余额算出差额，若期间已有人记账，再写就会把差额算错。
     case concurrentModification(expectedVersion: Int64, actualVersion: Int64)
 
+    /// 幂等键命中的记录**已被冲销/删除**：它不是"这次的成功"，
+    /// 直接返回会让用户以为记上了（实际账本没动）。
+    case idempotencyHitVoidedRecord(existingTransactionID: TransactionID)
+
     /// 外币交易编辑时缺少可用的汇率快照（原币种变了，或旧数据没存汇率）。
     /// 编辑不能凭空造一个汇率（那是第二个真相）：拒绝并让用户冲销后按新金额重记。
     case fxRateRequired(currency: CurrencyCode)
@@ -234,6 +238,8 @@ extension LedgerError: LocalizedError {
             return "金额超出可表示范围"
         case .concurrentModification:
             return "账本刚被别的操作改动过，请重试"
+        case .idempotencyHitVoidedRecord:
+            return "这条之前被冲销或删除了，不能当作本次成功；改一下内容、或稍后再记一笔新的"
         case .fxRateRequired:
             // 不拼币种代码：项目卫生规则要求"币种呈现只有 MoneyText 一处"
             // （否则会在别处写出「CNY 88」这类与「¥88」打架的串）。
