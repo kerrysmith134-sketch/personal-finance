@@ -103,7 +103,7 @@ final class AppServices: @unchecked Sendable {
             categories = try await store.fetchCategories()
             goals = try await store.fetchGoals()
         } catch {
-            return "暂时读不到你的账本（\(error.localizedDescription)）。打开 App 看一眼更清楚。"
+            return "暂时读不到你的账本（\(ErrorCopy.message(for: error))）。打开 App 看一眼更清楚。"
         }
         let recurring = RecurringEngine.detect(
             transactions: transactions, categories: categories, currency: .cny, reference: Date()
@@ -136,7 +136,7 @@ final class AppServices: @unchecked Sendable {
             }
             view = loaded
         } catch {
-            return "暂时读不到你的账本（\(error.localizedDescription)）。打开 App 看一眼更清楚。"
+            return "暂时读不到你的账本（\(ErrorCopy.message(for: error))）。打开 App 看一眼更清楚。"
         }
         let input = SafeToSpendInputBuilder.build(
             view: view,
@@ -166,7 +166,7 @@ final class AppServices: @unchecked Sendable {
         do {
             try await ensureReady()
         } catch {
-            return "暂时读不到你的账本（\(error.localizedDescription)）。打开 App 看一眼再试。"
+            return "暂时读不到你的账本（\(ErrorCopy.message(for: error))）。打开 App 看一眼再试。"
         }
         let draft = try await pipeline.draft(from: text)
         let tx = try await pipeline.confirm(draft, rawInput: text, source: .siri)

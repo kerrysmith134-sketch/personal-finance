@@ -118,6 +118,13 @@ extension LLMGatewayError: CustomStringConvertible {
     }
 }
 
+/// 让 `localizedDescription` 也给出同一句中文：**未实现 LocalizedError** 的错误
+/// 走 Foundation 桥接串（带模块名/类型名）；实现后所有 `localizedDescription`
+/// 调用点（含 Product 层 ErrorCopy 的透传）都直接拿到人话。
+extension LLMGatewayError {
+    public var errorDescription: String? { description }
+}
+
 
 /// Schema-first：响应必须是强类型结构，禁止裸 String 进业务（docs/04 §1）。
 public protocol LLMGateway: Sendable {

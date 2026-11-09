@@ -49,7 +49,7 @@ enum BackgroundRefresh {
         do {
             try BGTaskScheduler.shared.submit(request)
         } catch {
-            YuzhangLog.info("后台刷新排程失败：\(error.localizedDescription)")
+            YuzhangLog.info("后台刷新排程失败：\(String(reflecting: error))")
         }
     }
 
@@ -148,7 +148,7 @@ enum BackgroundRefresh {
             }
             return true
         } catch {
-            YuzhangLog.info("后台洞察失败：\(error.localizedDescription)")
+            YuzhangLog.info("后台洞察失败：\(String(reflecting: error))")
             return false
         }
     }
@@ -174,7 +174,7 @@ enum BackgroundRefresh {
             identifier: "yuzhang.daily-brief", content: content, trigger: trigger
         )
         do { try await center.add(request) }
-        catch { YuzhangLog.info("后台推送排程失败：\(error.localizedDescription)") }
+        catch { YuzhangLog.info("后台推送排程失败：\(String(reflecting: error))") }
     }
 
     /// 真实 provider；DEBUG 下可用 `yuzhang.debugMockAI` 换成 Mock。

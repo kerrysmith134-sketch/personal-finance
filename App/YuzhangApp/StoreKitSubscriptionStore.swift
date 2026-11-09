@@ -36,7 +36,7 @@ final class StoreKitSubscriptionStore: SubscriptionPort, @unchecked Sendable {
             let loaded = try await Product.products(for: productIDs)
             return .loaded(sorted(loaded))
         } catch {
-            return .failed("没连上 App Store（\(error.localizedDescription)）。检查网络后重试。")
+            return .failed("没连上 App Store（\(ErrorCopy.message(for: error))）。检查网络后重试。")
         }
     }
 

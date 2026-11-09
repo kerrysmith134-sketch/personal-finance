@@ -505,7 +505,7 @@ final class AppModel: RecordOrchestrationHost {
             try await store.setInitialBalance(accountID: cash.id, minor: minor)
             await refresh()
         } catch {
-            notice("期初余额没设上（不影响其它功能）：\(error.localizedDescription)", isError: true)
+            notice("期初余额没设上（不影响其它功能）：\(ErrorCopy.message(for: error))", isError: true)
         }
     }
 
@@ -570,7 +570,7 @@ final class AppModel: RecordOrchestrationHost {
         } catch NotificationPermissionError.denied {
             notice("通知权限被拒了。去 系统设置 → 语账 → 通知 打开后再试。", isError: true)
         } catch {
-            notice("开启每周摘要失败：\(error.localizedDescription)", isError: true)
+            notice("开启每周摘要失败：\(ErrorCopy.message(for: error))", isError: true)
         }
     }
 
@@ -588,7 +588,7 @@ final class AppModel: RecordOrchestrationHost {
         guard let store = readyStore() else { return }
         let report: LedgerStore.CategoryDeletionReport
         do { report = try await store.deleteCategory(category.id) }
-        catch { notice("删除分类失败：\(error.localizedDescription)", isError: true); return }
+        catch { notice("删除分类失败：\(ErrorCopy.message(for: error))", isError: true); return }
         // 连带清理要**说出来**：用户会关心"我那笔预算去哪了"
         var message = "已删除「\(category.name)」"
         if report.transactionsMoved > 0 { message += "，\(report.transactionsMoved) 笔账目归入「其他」" }
@@ -610,7 +610,7 @@ final class AppModel: RecordOrchestrationHost {
         guard let store = readyStore() else { return }
         do { try await LearningSampleLoader.load(observer: store) }
         catch {
-            notice("灌入样本失败：\(error.localizedDescription)", isError: true)
+            notice("灌入样本失败：\(ErrorCopy.message(for: error))", isError: true)
             return
         }
         UserDefaults.standard.set(true, forKey: LearningSampleLoader.markerKey)
@@ -625,7 +625,7 @@ final class AppModel: RecordOrchestrationHost {
         guard let store = readyStore() else { return }
         do { try await store.clearLearningData() }
         catch {
-            notice("清除失败：\(error.localizedDescription)", isError: true)
+            notice("清除失败：\(ErrorCopy.message(for: error))", isError: true)
             return
         }
         UserDefaults.standard.set(false, forKey: LearningSampleLoader.markerKey)
@@ -691,7 +691,7 @@ final class AppModel: RecordOrchestrationHost {
                 target: proposal.target, measuredField: proposal.measuredField
             ))
         } catch {
-            notice("记录这次改动失败：\(error.localizedDescription)", isError: true)
+            notice("记录这次改动失败：\(ErrorCopy.message(for: error))", isError: true)
             return
         }
         appliedInsightIDs.insert(insight.id)
@@ -705,7 +705,7 @@ final class AppModel: RecordOrchestrationHost {
         guard let store = readyStore() else { return }
         do { try await store.markLearningApplicationReverted(insightID: insightID, at: clock.now()) }
         catch {
-            notice("撤回失败：\(error.localizedDescription)", isError: true)
+            notice("撤回失败：\(ErrorCopy.message(for: error))", isError: true)
             return
         }
         appliedInsightIDs.remove(insightID)
@@ -724,7 +724,7 @@ final class AppModel: RecordOrchestrationHost {
         guard let store = readyStore() else { return }
         do { try await store.setBeneficiary(transactionID: transaction.id, tagID: tagID) }
         catch {
-            notice("改归属失败：\(error.localizedDescription)", isError: true)
+            notice("改归属失败：\(ErrorCopy.message(for: error))", isError: true)
             return
         }
         if let tagID, let tag = beneficiaryTags.first(where: { $0.id == tagID }) {
@@ -764,7 +764,7 @@ final class AppModel: RecordOrchestrationHost {
             let removed = try await store.deleteBeneficiaryTag(id: tag.id)
             guard removed else { notice("这个标签已经不在了", isError: true); return }
         } catch {
-            notice("删除标签失败：\(error.localizedDescription)", isError: true)
+            notice("删除标签失败：\(ErrorCopy.message(for: error))", isError: true)
             return
         }
         notice("已删除「\(tag.name)」。原来归给它的账目都还在，只是变成「未归属」。")
@@ -774,7 +774,7 @@ final class AppModel: RecordOrchestrationHost {
     /// 标签类错误翻成人话（空名/重名/找不到都是用户输入触发的，必须说清怎么改）。
     static func beneficiaryTagErrorCopy(_ error: Error) -> String {
         guard let tagError = error as? BeneficiaryTagError else {
-            return "操作失败：\(error.localizedDescription)"
+            return "操作失败：\(ErrorCopy.message(for: error))"
         }
         switch tagError {
         case .emptyName:
@@ -790,7 +790,7 @@ final class AppModel: RecordOrchestrationHost {
     func setDefaultAccount(_ account: Account) async {
         guard let store = readyStore() else { return }
         do { try await store.setDefaultAccount(account.id) }
-        catch { notice("设置默认账户失败：\(error.localizedDescription)", isError: true); return }
+        catch { notice("设置默认账户失败：\(ErrorCopy.message(for: error))", isError: true); return }
         notice("默认账户已改为「\(account.name)」")
         await refresh()
     }
@@ -800,7 +800,7 @@ final class AppModel: RecordOrchestrationHost {
         guard let store = readyStore() else { return }
         guard let trimmed = validatedName(newName, current: category.name) else { return }
         do { try await store.renameCategory(category.id, to: trimmed) }
-        catch { notice("重命名失败：\(error.localizedDescription)", isError: true); return }
+        catch { notice("重命名失败：\(ErrorCopy.message(for: error))", isError: true); return }
         notice("已改名为「\(trimmed)」")
         await refresh()
     }
@@ -810,7 +810,7 @@ final class AppModel: RecordOrchestrationHost {
         guard let store = readyStore() else { return }
         guard let trimmed = validatedName(newName, current: account.name) else { return }
         do { try await store.renameAccount(account.id, to: trimmed) }
-        catch { notice("重命名失败：\(error.localizedDescription)", isError: true); return }
+        catch { notice("重命名失败：\(ErrorCopy.message(for: error))", isError: true); return }
         notice("已改名为「\(trimmed)」")
         await refresh()
     }
@@ -1048,7 +1048,7 @@ final class AppModel: RecordOrchestrationHost {
             case .failed(let reason): notice("购买未完成：\(reason)", isError: true)
             }
         } catch {
-            notice("购买未完成：\(error.localizedDescription)", isError: true)
+            notice("购买未完成：\(ErrorCopy.message(for: error))", isError: true)
         }
     }
 
@@ -1064,7 +1064,7 @@ final class AppModel: RecordOrchestrationHost {
                 notice("没有找到可恢复的订阅", isError: true)
             }
         } catch {
-            notice("恢复失败：\(error.localizedDescription)", isError: true)
+            notice("恢复失败：\(ErrorCopy.message(for: error))", isError: true)
         }
     }
 
@@ -1119,7 +1119,7 @@ final class AppModel: RecordOrchestrationHost {
         do {
             wipeReport = try await store.wipeAllData()
         } catch {
-            notice("清空失败：\(error.localizedDescription)", isError: true)
+            notice("清空失败：\(ErrorCopy.message(for: error))", isError: true)
             return
         }
         // 账本之外的副本一并清掉（小票图片 / 搜索索引 / 小组件快照 / 设置里的金额）。
@@ -1144,7 +1144,7 @@ final class AppModel: RecordOrchestrationHost {
                 _ = try await store.createAccount(name: "现金", type: .cash, currency: .cny, initialBalanceMinor: 0)
             }
         } catch {
-            notice("清空后重建基础数据失败：\(error.localizedDescription)", isError: true)
+            notice("清空后重建基础数据失败：\(ErrorCopy.message(for: error))", isError: true)
         }
         pendingDrafts = []
         detailTransaction = nil
@@ -1343,7 +1343,7 @@ final class AppModel: RecordOrchestrationHost {
         do {
             try await store.updateTransactionMetadata(tx.id, categoryID: categoryID, note: note)
         } catch {
-            session.fail("保存失败：\(error.localizedDescription)")
+            session.fail("保存失败：\(ErrorCopy.message(for: error))")
             return
         }
         detailTransaction = nil
@@ -1409,7 +1409,7 @@ final class AppModel: RecordOrchestrationHost {
             notice("已新增分类「\(record.name)」")
             await refresh()
         } catch {
-            notice("新建分类失败：\(error.localizedDescription)", isError: true)
+            notice("新建分类失败：\(ErrorCopy.message(for: error))", isError: true)
         }
     }
 
@@ -1969,7 +1969,7 @@ final class AppModel: RecordOrchestrationHost {
                 notice("已补记「\(action.label)」")
                 await refresh()
             } catch {
-                notice("补记失败：\(error.localizedDescription)", isError: true)
+                notice("补记失败：\(ErrorCopy.message(for: error))", isError: true)
             }
 
         case .classifyUncategorized(let ids):
@@ -2267,7 +2267,7 @@ final class AppModel: RecordOrchestrationHost {
             analysis = snapshot.analysisVersion
         } catch {
             refreshState = .failed(String(describing: error))
-            notice("读账本失败（\(error.localizedDescription)）。界面上是上一次成功读取的数据，不是最新。", isError: true)
+            notice("读账本失败（\(ErrorCopy.message(for: error))）。界面上是上一次成功读取的数据，不是最新。", isError: true)
             return
         }
 
@@ -3012,7 +3012,7 @@ final class AppModel: RecordOrchestrationHost {
                     recognized.append((source.sourceName, result))
                 }
             } catch {
-                failures.append("\(source.sourceName)：\(error.localizedDescription)")
+                failures.append("\(source.sourceName)：\(ErrorCopy.message(for: error))")
             }
         }
         // 本机识别是底线：连它都没成，就别继续了（云端来源本就不该是唯一依赖）。
@@ -3470,7 +3470,7 @@ final class AppModel: RecordOrchestrationHost {
                 id: goal.id, name: trimmed, targetMinor: targetMinor, deadline: deadline
             )
         } catch {
-            notice("保存目标失败：\(error.localizedDescription)", isError: true)
+            notice("保存目标失败：\(ErrorCopy.message(for: error))", isError: true)
             return
         }
         notice("已更新「\(trimmed)」")
@@ -3484,7 +3484,7 @@ final class AppModel: RecordOrchestrationHost {
         guard let store = readyStore() else { return }
         do { try await store.deleteGoal(id: goal.id) }
         catch {
-            notice("删除目标失败：\(error.localizedDescription)", isError: true)
+            notice("删除目标失败：\(ErrorCopy.message(for: error))", isError: true)
             return
         }
         notice("已删除目标「\(goal.name)」")
@@ -3512,7 +3512,7 @@ final class AppModel: RecordOrchestrationHost {
                 do {
                     try await store?.recordInterventionOutcome(id: id, outcome: outcome.rawValue, at: Date())
                 } catch {
-                    notice("这条反馈没记上：\(error.localizedDescription)", isError: true)
+                    notice("这条反馈没记上：\(ErrorCopy.message(for: error))", isError: true)
                 }
             case .removeFromQueue(let itemID):
                 workQueue.removeAll { $0.id == itemID }
@@ -3636,7 +3636,7 @@ final class AppModel: RecordOrchestrationHost {
         do {
             try await store.setCategoryBudget(categoryID: categoryID, monthlyMinor: monthlyYuan.map { $0 * 100 })
         } catch {
-            notice("保存预算失败：\(error.localizedDescription)", isError: true)
+            notice("保存预算失败：\(ErrorCopy.message(for: error))", isError: true)
             return
         }
         notice(monthlyYuan.map { "已把预算设为 ¥\($0)/月" } ?? "已取消该分类的预算")
@@ -3925,7 +3925,7 @@ final class AppModel: RecordOrchestrationHost {
     func revokeMemory(_ item: MemoryItem) async {
         guard let store = readyStore() else { return }
         do { try await store.revokeMemoryItem(key: item.key) }
-        catch { notice("收回失败：\(error.localizedDescription)", isError: true); return }
+        catch { notice("收回失败：\(ErrorCopy.message(for: error))", isError: true); return }
         notice("已收回「\(item.value)」，以后不会再自动学它")
         await refresh()
     }
@@ -3941,7 +3941,7 @@ final class AppModel: RecordOrchestrationHost {
         do {
             try await store.clearMerchantMapping(named: merchant)
         } catch {
-            notice("撤销失败：\(error.localizedDescription)", isError: true)
+            notice("撤销失败：\(ErrorCopy.message(for: error))", isError: true)
             return
         }
         notice("已撤销「\(merchant)」，下次会重新按内容判断")
@@ -4015,7 +4015,7 @@ final class AppModel: RecordOrchestrationHost {
                     : "已按实际余额校准：核减 \(signed)（账本里是一笔「余额校准」，不算收入）"
             }
         } catch {
-            return "校准没记成：\(error.localizedDescription)"
+            return "校准没记成：\(ErrorCopy.message(for: error))"
         }
     }
 
@@ -4183,7 +4183,7 @@ final class AppModel: RecordOrchestrationHost {
             notice("已添加账户「\(account.name)」" + currencySuffix)
         } catch {
             // 用户手输的写入：失败要说清（此前 try? 静默，出现"点了添加没反应"）
-            notice("添加账户失败：\(error.localizedDescription)", isError: true)
+            notice("添加账户失败：\(ErrorCopy.message(for: error))", isError: true)
             return
         }
         await refresh()
@@ -4207,7 +4207,7 @@ final class AppModel: RecordOrchestrationHost {
         do {
             exportFileURL = try ExportNaming.write(Data(csv.utf8), kind: .transactionsCSV, date: clock.now())
         } catch {
-            notice("导出失败：\(error.localizedDescription)", isError: true)
+            notice("导出失败：\(ErrorCopy.message(for: error))", isError: true)
         }
     }
 
@@ -4337,7 +4337,7 @@ final class AppModel: RecordOrchestrationHost {
                 )
                 exportFileURL = try ExportNaming.write(data, kind: .fullBackup, date: clock.now())
             } catch {
-                notice("备份导出失败：\(error.localizedDescription)", isError: true)
+                notice("备份导出失败：\(ErrorCopy.message(for: error))", isError: true)
             }
         }
     }
@@ -4866,7 +4866,7 @@ final class AppModel: RecordOrchestrationHost {
             )
             try await store.recordRecurringOccurrence(occurrence, planNextDueAt: nextDue, generatedCount: 1)
         } catch {
-            notice("保存重复计划失败：\(error.localizedDescription)", isError: true)
+            notice("保存重复计划失败：\(ErrorCopy.message(for: error))", isError: true)
             return false
         }
         await reloadRecurringPlans()
@@ -4878,7 +4878,7 @@ final class AppModel: RecordOrchestrationHost {
     func setRecurringPlanPaused(_ plan: RecurringPlan, paused: Bool) async {
         guard let store = readyStore() else { return }
         do { try await store.setRecurringPlanPaused(id: plan.id, paused: paused) }
-        catch { notice("操作失败：\(error.localizedDescription)", isError: true); return }
+        catch { notice("操作失败：\(ErrorCopy.message(for: error))", isError: true); return }
         await reloadRecurringPlans()
         notice(paused ? "已暂停「\(plan.name)」" : "已恢复「\(plan.name)」")
     }
@@ -4887,7 +4887,7 @@ final class AppModel: RecordOrchestrationHost {
     func deleteRecurringPlan(_ plan: RecurringPlan) async {
         guard let store = readyStore() else { return }
         do { try await store.deleteRecurringPlan(id: plan.id) }
-        catch { notice("删除失败：\(error.localizedDescription)", isError: true); return }
+        catch { notice("删除失败：\(ErrorCopy.message(for: error))", isError: true); return }
         await reloadRecurringPlans()
         notice("已删除「\(plan.name)」")
     }
@@ -4933,7 +4933,7 @@ final class AppModel: RecordOrchestrationHost {
                 )
             } catch {
                 // 这一期没记上，下次启动会**又生成一次**草稿（用户会以为它反复出现）→ 必须说话
-                notice("重复计划「\(occurrence.planID.rawValue.prefix(8))…」这一期没记上，下次可能再提示一次：\(error.localizedDescription)", isError: true)
+                notice("重复计划「\(occurrence.planID.rawValue.prefix(8))…」这一期没记上，下次可能再提示一次：\(ErrorCopy.message(for: error))", isError: true)
             }
         }
         await reloadRecurringPlans()

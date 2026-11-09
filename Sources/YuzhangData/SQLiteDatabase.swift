@@ -163,6 +163,22 @@ enum DatabaseError: Error, Equatable {
     case executionFailed(sql: String, message: String)
 }
 
+// 用户可见文案：App 里 40+ 处失败提示用 `error.localizedDescription` 直接展示，
+// 不实现 LocalizedError 时 Foundation 给的是桥接占位串
+// 「The operation couldn't be completed. (YuzhangData.DatabaseError error 0.)」
+// ——英文 + 模块名 + 类型名，全部漏给用户（项目明确教训：不许把枚举名漏给用户）。
+// 技术细节（SQL / SQLite 消息）**不进文案**：用户只需要知道"哪一步失败"，细节进日志。
+extension DatabaseError: LocalizedError {
+    var errorDescription: String? {
+        switch self {
+        case .openFailed:
+            return "账本打不开（数据库打开失败）"
+        case .executionFailed:
+            return "账本操作失败（数据库执行出错）"
+        }
+    }
+}
+
 enum SQLiteValue: Equatable {
     case int(Int64)
     case real(Double)
