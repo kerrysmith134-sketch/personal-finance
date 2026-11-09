@@ -2062,16 +2062,21 @@ final class AppModel: RecordOrchestrationHost {
         defer { connectionTestInFlight = false }
 
         await saveCloudSettings()   // 先落盘，否则测的是旧配置
-        guard let url = URL(string: cloudBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)),
-              !cloudAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              !cloudModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        // 输入校验下沉 Product（CloudConnectionInput，可测）：缺哪项点名哪项；
+        // 相对串/非 http(s) 地址判为格式错误（此前 URL(string:) 全接受，
+        // 用户拿着坏地址只会得到看不懂的网络错误）。
+        let config: OpenAICompatibleConfig
+        switch CloudConnectionInput.validate(
+            baseURLText: cloudBaseURL, apiKeyText: cloudAPIKey, modelText: cloudModel
+        ) {
+        case .failure(let failure):
             connectionTestPassed = false
-            connectionTestVerdict = "先把地址、Key、模型名都填上再测。"
+            connectionTestVerdict = failure.message
             return
+        case .success(let validated):
+            config = validated
         }
-        let result = await ConnectionTester.test(config: OpenAICompatibleConfig(
-            baseURL: url, apiKey: cloudAPIKey.trimmingCharacters(in: .whitespacesAndNewlines), model: cloudModel
-        ))
+        let result = await ConnectionTester.test(config: config)
         connectionTestPassed = result.isSuccess
         connectionTestVerdict = result.message
     }
