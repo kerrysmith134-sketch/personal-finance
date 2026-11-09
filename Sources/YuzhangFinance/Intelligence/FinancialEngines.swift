@@ -239,7 +239,7 @@ public enum SpendingEngine {
             deltas[name] = -Int64((Double(amount) * scale).rounded())
         }
         let positive = deltas.filter { $0.value > 0 }
-        let positiveTotal = positive.values.reduce(0, +)
+        let positiveTotal = SafeInt64.sum(positive.values)
         guard positiveTotal > 0 else { return [] }
         return positive
             .map { ContributionSlice(categoryName: $0.key, deltaMinor: $0.value, sharePercent: Double($0.value) / Double(positiveTotal) * 100) }

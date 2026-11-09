@@ -116,7 +116,7 @@ public enum ReceiptSplitsBuilder {
         }
         // 主分类名 = 金额最大那一份**归集时用的分类名**（不依赖 ID 反查，避免多一层映射）
         let primaryName = assigned
-            .reduce(into: [String: Int64]()) { $0[$1.categoryName, default: 0] += $1.amountMinor }
+            .reduce(into: [String: Int64]()) { $0[$1.categoryName] = SafeInt64.adding($0[$1.categoryName] ?? 0, $1.amountMinor) }
             .max { $0.value < $1.value }?.key
         return Outcome(
             splits: splits, primaryCategoryName: primaryName,

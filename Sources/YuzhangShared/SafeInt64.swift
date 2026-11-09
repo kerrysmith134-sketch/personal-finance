@@ -28,6 +28,13 @@ public enum SafeInt64 {
         return diff
     }
 
+    /// 序列求和并饱和（替代 `reduce(0, +)`——后者在金额量级上会 trap）。
+    public static func sum<S: Sequence>(_ values: S) -> Int64 where S.Element == Int64 {
+        var total: Int64 = 0
+        for value in values { total = adding(total, value) }
+        return total
+    }
+
     /// 乘法并饱和（金额 × 笔数这类聚合才用；普通金额运算仍走 MoneyCalculator 的抛错口径）。
     public static func multiplying(_ a: Int64, _ b: Int64) -> Int64 {
         let (product, overflow) = a.multipliedReportingOverflow(by: b)

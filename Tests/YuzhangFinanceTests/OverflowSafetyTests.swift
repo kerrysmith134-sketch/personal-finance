@@ -92,3 +92,49 @@ final class OverflowSafetyTests: XCTestCase {
         XCTAssertEqual(flow.refundMinor, 5_000, "退款原始额单独保留")
     }
 }
+
+/// 轮 15 的补漏：**`reduce(0, +)` 仍是同一类 trap**（轮 15 首版只扫了 `+=`）。
+extension OverflowSafetyTests {
+    /// 多分类各含巨款：`categoryTrends` 的合计用 `reduce(0, +)` → 以前直接 trap。
+    func testCategoryTrendsWithMultipleHugeCategoriesSurvives() {
+        let a = CategoryID(), b = CategoryID()
+        let huge = Int64.max / 2 + 10
+        let txs = [
+            tx(.expense, huge, category: a),
+            tx(.expense, huge, category: b),
+        ]
+        let categories = [CategoryRecord(id: a, name: "餐饮"), CategoryRecord(id: b, name: "购物")]
+        let trends = LedgerAnalytics.categoryTrends(
+            transactions: txs, categories: categories,
+            current: period, previous: period, currency: .cny
+        )
+        XCTAssertEqual(trends.count, 2)
+        // 合计饱和后 sharePercent 必须是有限数（不能 NaN/Inf）
+        for trend in trends {
+            XCTAssertTrue(trend.sharePercent.isFinite, "sharePercent 不应为 NaN/Inf：\(trend.sharePercent)")
+        }
+    }
+
+    /// 归因榜（"为什么花这么多"）的增量合计同理：多分类巨款不得崩。
+    func testContributionAttributionSurvivesOverflow() {
+        let a = CategoryID(), b = CategoryID()
+        let huge = Int64.max / 2 + 10
+        let txs = [
+            tx(.expense, huge, category: a),
+            tx(.expense, huge, category: b),
+        ]
+        let categories = [CategoryRecord(id: a, name: "餐饮"), CategoryRecord(id: b, name: "购物")]
+        let slices = SpendingEngine.contribution(
+            transactions: txs, categories: categories,
+            current: period, baseline: period, currency: .cny
+        )
+        // 基线与当期同区间 → 增量应≈0。注意：基线的"按长度折算"走 Double，
+        // 超过 2^53 的金额换算回来会有几分钱的精度差（9 minor）——**不是溢出**。
+        // 溢出/回绕会得到 Int64.min 量级的数，这里只允许舍入级差异。
+        XCTAssertTrue(
+            slices.allSatisfy { abs($0.deltaMinor) < 10_000 },
+            "同区间对比应≈0（只有 Double 换算精度差）：\(slices)"
+        )
+        XCTAssertTrue(slices.allSatisfy { $0.sharePercent.isFinite })
+    }
+}

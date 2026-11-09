@@ -1,5 +1,6 @@
 import Foundation
 import YuzhangDomain
+import YuzhangShared
 
 // P1 能力 v0（冻结 P1 清单的代码可落地部分）：
 // IncomeModel（收入建模）、LifeEventDetector（人生事件检测）、
@@ -98,7 +99,7 @@ public enum LifeEventDetector {
         let expenses = confirmed.filter { $0.type == .expense }.map { $0.amount.minorUnits }.sorted()
         if expenses.count >= 10 {
             let p95 = expenses[min(expenses.count - 1, Int(Double(expenses.count) * 0.95))]
-            let monthAvg = Double(expenses.reduce(0, +)) / 30.0 * 30.0 / max(1.0, Double(expenses.count)) // 日均×30
+            let monthAvg = Double(SafeInt64.sum(expenses)) / 30.0 * 30.0 / max(1.0, Double(expenses.count)) // 日均×30
             if let biggest = confirmed.filter({ $0.type == .expense }).max(by: { $0.amount.minorUnits < $1.amount.minorUnits }),
                biggest.amount.minorUnits >= p95,
                Double(biggest.amount.minorUnits) >= monthAvg * 0.2 {

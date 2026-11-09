@@ -112,7 +112,7 @@ public enum LedgerAnalytics {
         }
         let now = bucket(current)
         let before = bucket(previous)
-        let total = now.values.reduce(0, +)
+        let total = SafeInt64.sum(now.values)
         return now
             .map { name, amount in
                 CategoryTrend(
