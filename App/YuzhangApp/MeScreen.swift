@@ -107,6 +107,8 @@ struct MeScreen: View {
             .task {
                 // QA/截图：直接推到指定设置子页
                 if let route = MeRoute.debugInitial { path.append(route) }
+                // 导入记录（最近 5 次）：进入我的页时刷新一次
+                await model.loadImportHistory()
             }
             .task {
                 // QA/截图：滚到指定区块（我的页也很长）
@@ -559,6 +561,28 @@ struct MeScreen: View {
 
             if let message = model.importMessage {
                 Text(message).font(YZTypography.meta).foregroundStyle(.secondary)
+            }
+            // 导入记录：`import_batches` 一直在写、承诺过"之后能查到"，但此前无界面读它。
+            // 收起态只给条数（不占版面），展开看每次导入的结果与异常状态。
+            if !model.importHistory.isEmpty {
+                DisclosureGroup {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(model.importHistory) { batch in
+                            Text(ImportHistoryPresentation.summary(
+                                for: batch, timeZone: model.displayTimeZone
+                            ))
+                            .font(YZTypography.meta)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                    .padding(.top, 4)
+                } label: {
+                    Label("导入记录（最近 \(model.importHistory.count) 次）",
+                          systemImage: "clock.arrow.circlepath")
+                        .font(YZTypography.meta)
+                        .foregroundStyle(.secondary)
+                }
             }
         } header: {
             Label("数据与换机", systemImage: "square.and.arrow.up.on.square")

@@ -176,6 +176,9 @@ final class AppModel: RecordOrchestrationHost {
     private(set) var reminders: UserNotificationReminderPort?
     private let clock = SystemClock()
     private let timeZone = TimeZone.current
+    /// 展示用同一时区（单一来源）：子界面（我的页等）不能各自取 `.current`——
+    /// 那会让"同一件事在账本页和我的页显示成不同日期"（同类漂移已修过多次）。
+    var displayTimeZone: TimeZone { timeZone }
 
     // 云端 AI 设置（「不冻结」层：Provider 可换；Key 存 UserDefaults 属骨架级，正式版迁移 Keychain）
     var cloudAIEnabled: Bool = UserDefaults.standard.bool(forKey: "yuzhang.cloudAI.enabled")
@@ -407,6 +410,9 @@ final class AppModel: RecordOrchestrationHost {
     /// 存不成 .csv，也打不开 Numbers/Excel。
     var exportFileURL: URL?
     var importMessage: String?
+    /// 导入记录（最近 5 次）。此前 `import_batches` 只写不读——
+    /// 注释承诺"用户之后能查到上次导入了多少"，但没有任何界面消费它（兑现见我的页）。
+    private(set) var importHistory: [ImportBatch] = []
     private(set) var recentAIRuns: [AIRun] = []
     /// 决策透明页的三份留档（A3）：控制塔"为什么选这条 / 静默了什么 / 我回了什么"。
     /// 此前这些行只写不读——审计链断在存储层，用户无从回看。
@@ -3682,6 +3688,8 @@ final class AppModel: RecordOrchestrationHost {
                 personalization: backup.personalization
             )
             await refresh()
+            // 恢复语义会作废旧留痕（含 import_batches）——记录要跟着变，别显示已失效的历史
+            await loadImportHistory()
             // 文案下沉 Product（RestoreOutcomeCopy，可测）：多分支 + 诚实口径
             // （部分恢复不许说"恢复完成"、静默副作用必须报）——原来零测试。
             return RestoreOutcomeCopy.message(RestoreOutcomeCopy.Input(
@@ -4207,6 +4215,14 @@ final class AppModel: RecordOrchestrationHost {
     @MainActor
     var categoryNamesForExport: [CategoryID: String] { categoryNameByID }
 
+    /// 读导入记录（最近 5 次）。`import_batches` 一直在写，但此前**没有任何界面读**——
+    /// 注释承诺的"用户之后能查到"落空了；我的页「导入记录」与导入完成后的刷新都走这里。
+    @MainActor
+    func loadImportHistory() async {
+        guard let store else { return }
+        importHistory = (try? await store.fetchImportBatches(limit: 5)) ?? []
+    }
+
     /// 账单文件导入（升级 2：支付宝/微信账单自动探测解析）。
     @MainActor
     func importBillFile(_ data: Data) async -> String {
@@ -4237,6 +4253,8 @@ final class AppModel: RecordOrchestrationHost {
                 batch = recorded
             }
             await refresh()
+            // 刚写完一批：立刻刷新"导入记录"（我的页可见），兑现"之后能查到"
+            await loadImportHistory()
             // 文案下沉 Product（ImportOutcomeCopy，可测）：如实说明跳过多少、失败多少、
             // **新建了几个分类/账户**（文件里的分类/账户列会被建进本机，用户有权知道）
             // 以及解析阶段跳过的行（静默丢行 = 少了几笔钱用户还不知道）。
@@ -4256,6 +4274,7 @@ final class AppModel: RecordOrchestrationHost {
                 failedBatch.status = .failed
                 try? await store.finishImportBatch(failedBatch)
             }
+            await loadImportHistory()   // 失败批次也要在记录里可见（含"整批失败"标记）
             return "导入失败：\(error)"
         }
     }
