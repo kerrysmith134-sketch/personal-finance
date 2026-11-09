@@ -79,7 +79,12 @@ public struct AutonomySettings {
               let chosen = AutonomyLevel(rawValue: raw) else {
             return frozenDefaults.level(for: capability)
         }
-        return chosen
+        // **读取也要钳到安全上限**：`set` 会夹，但存储可能是旧版本写的、或被别处
+        // 直接改过（Schema 无关的 UserDefaults 很容易被越界写入）。
+        // 不钳的话，「转账 = 自动」这种非法档位会被执行路径直接采纳——那是让 App
+        // 在无人确认下动钱，违反冻结架构（Recommendation ≠ Authorization ≠ Execution）。
+        // AutonomyLevel 是 Comparable（order 唯一实现），min 即可。
+        return min(chosen, Self.maximumLevel(for: capability))
     }
 
     /// 用户是否显式改过这一项（界面据此显示"已调整"）。

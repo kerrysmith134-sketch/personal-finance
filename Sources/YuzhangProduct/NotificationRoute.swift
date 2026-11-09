@@ -23,7 +23,11 @@ public enum NotificationRoute: String, Sendable, CaseIterable {
     /// 从干预 episodeKey 推导落地页。episodeKey 是各引擎的稳定 id
     /// （前缀即来源），未知前缀一律回周报——宁可多给上下文，不给错地方。
     public static func forEpisodeKey(_ episodeKey: String) -> NotificationRoute {
-        if episodeKey.hasPrefix("budgetRunningOut") || episodeKey.hasPrefix("categorySpike") {
+        // `budget-<uuid>` / `budget-over-<uuid>`：预算引擎（BudgetEngine.candidates）
+        // 实际产出的键。此前路由表只认 budgetRunningOut → 这两类**超支/将超预算**
+        // 的提醒点进去跳周报（"说预算的跳预算"承诺落空；CrossModuleConsistencyTests 扫描发现）。
+        if episodeKey.hasPrefix("budgetRunningOut") || episodeKey.hasPrefix("categorySpike")
+            || episodeKey.hasPrefix("budget-") {
             return .budget
         }
         if episodeKey.hasPrefix("anomalousDay") || episodeKey.hasPrefix("weekendPattern")
