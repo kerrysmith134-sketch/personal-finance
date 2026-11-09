@@ -2340,18 +2340,56 @@ extension LedgerStore {
             // **商户不传就保留原值**：`TransactionAmendment.merchantID` 默认 nil，
             // 于是"只想改金额"的调用方会**静默清掉商户**。
             let resolvedMerchantID = amendment.merchantID ?? original.merchantID
+
+            // 效应金额解析：同币种 → 缺省（效应=原额）；外币 → **沿用写入时的快照汇率**。
+            // 此前这里不传效应，外币交易一编辑就被校验拒绝（expected CNY, actual JPY）——
+            // 多币种记账上线后，"改个分类"直接保存失败；若放行则会把 12000 分当
+            // 12000 元记进人民币账户（差 100 倍）。凭空造汇率同样是错（第二个真相）→ 明确拒绝。
+            let effectMoney: Money?
+            let resolvedFxRate: Decimal?
+            var carriedCorrection: Int64?
+            if amendment.currency == account.currency {
+                effectMoney = nil
+                resolvedFxRate = nil
+            } else {
+                guard original.amount.currency == amendment.currency,
+                      let rate = original.fxRate else {
+                    throw LedgerError.fxRateRequired(currency: amendment.currency)
+                }
+                guard let effectMinor = FXConversion.effectMinor(
+                    amountMinor: amendment.amountMinor, rate: rate,
+                    from: amendment.currency, to: account.currency
+                ) else {
+                    throw LedgerError.fxRateRequired(currency: amendment.currency)
+                }
+                effectMoney = Money(minorUnits: effectMinor, currency: account.currency)
+                resolvedFxRate = rate
+                // U5 校正（银行实际入账）：原币金额与币种都没变时，校正继续生效；
+                // 金额变了则旧校正失效（它对应的是旧金额的银行扣款）。
+                if original.amount.minorUnits == amendment.amountMinor {
+                    carriedCorrection = original.correctedEffectAmountMinor
+                }
+            }
+            // 经济事件（余额重放的唯一来源）用**校正后**的金额；交易行同时留快照与校正列。
+            let eventEffect = carriedCorrection.map { Money(minorUnits: $0, currency: account.currency) }
+                ?? effectMoney
+
             let command = LedgerRecordCommand(
                 id: newID,
                 idempotencyKey: amendKey,
                 type: amendment.type,
                 amount: Money(unchecked: amendment.amountMinor, currency: amendment.currency),
+                effectAmount: eventEffect,
+                fxRate: resolvedFxRate,
                 accountID: amendment.accountID,
                 destinationAccountID: amendment.destinationAccountID,
                 occurredAt: amendment.occurredAt,
                 merchantID: resolvedMerchantID,
                 categoryID: amendment.categoryID,
                 note: amendment.note,
-                source: .manual
+                rawInput: original.rawInput,
+                receiptPath: original.receiptPath,
+                source: original.source
             )
             let event = try EconomicEventFactory.makeEvent(for: command, account: account, destination: destination)
             let replacement = Transaction(
@@ -2359,12 +2397,25 @@ extension LedgerStore {
                 destinationAccountID: amendment.destinationAccountID, type: amendment.type,
                 amount: command.amount, occurredAt: amendment.occurredAt,
                 merchantID: resolvedMerchantID, categoryID: amendment.categoryID,
-                note: amendment.note, source: .manual,
+                note: amendment.note,
+                // **可追溯字段跟着走**：用户改的是金额/分类/备注，不是"这笔账从哪来"。
+                // 此前 rawInput/receiptPath 没传 → 编辑一笔小票账后，详情页的原始输入与
+                // 小票图**静默消失**（项目修过同一类：备份恢复丢这两个字段）。
+                rawInput: original.rawInput,
+                receiptPath: original.receiptPath,
+                // 来源同样保留：小票账编辑后仍应显示"来自小票"，而不是变成"手动"。
+                source: original.source,
                 // **只在仍是支出时继承报销状态**：把一笔"待报销的支出"改成退款/收入后，
                 // 它还挂着 `.pending` 就会出现在「待报销」里——而那是"钱要回来"的记录，
                 // 不是"等着报的垫款"。用户会以为还有钱没报。
                 reimbursement: amendment.type == .expense ? original.reimbursement : .notApplicable,
                 beneficiaryTagID: original.beneficiaryTagID,
+                // 外币：快照（effect 列）+ 用户校正（corrected 列）都要带上，
+                // 否则编辑后统计口径会从"银行实际入账"退回"中间价折算"。
+                fxRate: resolvedFxRate,
+                effectAmountMinor: effectMoney?.minorUnits,
+                effectCurrency: effectMoney?.currency,
+                correctedEffectAmountMinor: carriedCorrection,
                 createdAt: now, updatedAt: now
             )
 

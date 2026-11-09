@@ -720,17 +720,13 @@ public final class RecordPipeline: Sendable {
             // 0 或负汇率不是"汇率"，是坏数据；当成 1 或直接相乘都会写出错账。
             throw RecordPipelineError.fxRateUnavailable(from: amount.currency, to: accountCurrency)
         }
-        var converted = Decimal(amount.minorUnits) * rate
-        // 天价汇率/巨额金额防护：超出 Int64 拒绝而非 trap（TDD 战役三 R5）
-        guard converted <= Decimal(Int64.max), converted >= 0 else {
-            throw RecordPipelineError.fxRateUnavailable(from: amount.currency, to: accountCurrency)
-        }
-        converted = NSDecimalNumber(decimal: converted).rounding(accordingToBehavior:
-            NSDecimalNumberHandler(roundingMode: .plain, scale: 0, raiseOnExactness: false, raiseOnOverflow: false, raiseOnUnderflow: false, raiseOnDivideByZero: false)).decimalValue
-        let minor = NSDecimalNumber(decimal: converted).int64Value
-        // 极小金额折算后四舍五入为 0 → 账户侧不会动，但交易行仍是"花掉了原币"。
-        // 静默写 0 效应会让余额与流水对不上（账本里"这笔没花钱"）。宁可拒绝并让用户按本币记。
-        guard minor > 0 else {
+        // 折算口径走 **Domain 的唯一实现**（编辑路径 `LedgerStore.amend` 也用同一份——
+        // 同一口径两份实现会跑偏是本项目的既有教训）。
+        // 它同时承担"超出 Int64 拒绝而非 trap"与"折算后为 0 拒绝"（0 效应会让余额与流水对不上）。
+        guard let minor = FXConversion.effectMinor(
+            amountMinor: amount.minorUnits, rate: rate,
+            from: amount.currency, to: accountCurrency
+        ) else {
             throw RecordPipelineError.fxRateUnavailable(from: amount.currency, to: accountCurrency)
         }
         return (Money(minorUnits: minor, currency: accountCurrency), rate)

@@ -19,12 +19,12 @@ final class FxCorrectionTests: XCTestCase {
     }
 
     func testCorrectEffectAmountUpdatesBothTablesAndAdvancesVersion() async throws {
-        // 记一笔外币交易（12,000 JPY × 5 = 60,000 CNY）
+        // 记一笔外币交易（12,000 JPY × 0.05 = 600.00 CNY = 60,000 minor）
         let fxPipeline = RecordPipeline(
             ledger: store, merchants: store, categories: store,
             clock: FixedClock(Date(timeIntervalSince1970: 1_800_000_000)),
             timeZone: TimeZone(identifier: "Asia/Shanghai")!,
-            fx: FixedRateFXProvider(["JPY-CNY": 5.0])
+            fx: FixedRateFXProvider(["JPY-CNY": 0.05])
         )
         let draft = try await fxPipeline.draft(from: "在日本买了个包 12000 日元")
         let transaction = try await fxPipeline.confirm(draft, rawInput: "在日本买了个包 12000 日元", source: .text)
@@ -55,7 +55,7 @@ final class FxCorrectionTests: XCTestCase {
             ledger: store, merchants: store, categories: store,
             clock: FixedClock(Date(timeIntervalSince1970: 1_800_000_000)),
             timeZone: TimeZone(identifier: "Asia/Shanghai")!,
-            fx: FixedRateFXProvider(["JPY-CNY": 5.0])
+            fx: FixedRateFXProvider(["JPY-CNY": 0.05])
         )
         let draft = try await fxPipeline.draft(from: "在日本买了个包 12000 日元")
         let transaction = try await fxPipeline.confirm(draft, rawInput: "在日本买了个包 12000 日元", source: .text)

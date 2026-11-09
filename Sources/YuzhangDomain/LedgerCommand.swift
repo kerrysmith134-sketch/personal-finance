@@ -50,6 +50,10 @@ public enum LedgerError: Error, Equatable, Sendable {
     /// 写入方基于的账本版本已经过期（读→算→写期间有别的写入落库）。
     /// 典型场景：余额校准基于旧余额算出差额，若期间已有人记账，再写就会把差额算错。
     case concurrentModification(expectedVersion: Int64, actualVersion: Int64)
+
+    /// 外币交易编辑时缺少可用的汇率快照（原币种变了，或旧数据没存汇率）。
+    /// 编辑不能凭空造一个汇率（那是第二个真相）：拒绝并让用户冲销后按新金额重记。
+    case fxRateRequired(currency: CurrencyCode)
 }
 
 /// 用户编辑分类时的参数错误。
@@ -185,5 +189,65 @@ public struct AuditEvent: Hashable, Codable, Sendable {
         self.targetID = targetID
         self.result = result
         self.createdAt = createdAt
+    }
+}
+
+// MARK: - 用户可见文案（LedgerError 的每一个 case 都必须会说人话）
+
+/// 为什么需要：App 的保存/删除/更正失败提示大量用 `"…失败：\(error)"` 或
+/// `error.localizedDescription`——未实现 LocalizedError 时 Foundation 给的是
+/// 桥接占位串（带模块名/类型名，英文），用户看到的是
+/// 「保存失败：The operation couldn't be completed. (YuzhangDomain.LedgerError error 5.)」。
+/// 项目已有明确教训「不许把枚举名漏给用户」，这里把 14 个 case 逐条翻成人话，
+/// 且**每条都指向下一步该做什么**（重试 / 换账户 / 先冲销）。
+extension LedgerError: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case .accountNotFound:
+            return "找不到这个账户（可能已被删除）"
+        case .unknownTransaction:
+            return "找不到这笔记录（可能已被删除）"
+        case .correctionNotAllowed(let status):
+            return "这笔记录已经是「\(Self.financialStatusText(status))」状态，不能再更正"
+        case .categoryNameTaken(let name):
+            return "已经有「\(name)」这个分类了"
+        case .accountArchived:
+            return "这个账户已归档，不能用于记账"
+        case .invalidAmount:
+            return "金额必须大于 0"
+        case .currencyMismatchWithAccount(let expected, let actual):
+            return "币种和账户不一致（账户是 \(expected.rawValue)，这笔是 \(actual.rawValue)）"
+        case .transferRequiresDestination:
+            return "转账需要选择转入账户"
+        case .transferSourceEqualsDestination:
+            return "转出和转入不能是同一个账户"
+        case .idempotencyConflict:
+            return "这笔已经记过了（重复提交被拒绝）"
+        case .adjustmentNeedsDirectionWithoutDestination:
+            return "对账校准的方向或账户不对，已拒绝写入"
+        case .splitTotalMismatch(let expected, let actual):
+            return "分类明细合计和交易金额对不上（差 \(expected - actual) 分），已拒绝写入"
+        case .invariantViolation(let detail):
+            // detail 由本仓库自己拼，已是中文；保留它用户才看得懂"哪一步不变量没过"。
+            return "账本一致性校验未通过：\(detail)"
+        case .amountOverflow:
+            return "金额超出可表示范围"
+        case .concurrentModification:
+            return "账本刚被别的操作改动过，请重试"
+        case .fxRateRequired:
+            // 不拼币种代码：项目卫生规则要求"币种呈现只有 MoneyText 一处"
+            // （否则会在别处写出「CNY 88」这类与「¥88」打架的串）。
+            return "这笔外币缺少写入时的汇率快照，无法编辑；可以冲销后按新金额重记"
+        }
+    }
+
+    /// 状态机里的终态名 → 人话（`reversed`/`deleted` 不能直接给用户看）。
+    static func financialStatusText(_ raw: String) -> String {
+        switch raw {
+        case FinancialStatus.reversed.rawValue: return "已冲销"
+        case FinancialStatus.deleted.rawValue: return "已删除"
+        case FinancialStatus.active.rawValue: return "有效"
+        default: return raw
+        }
     }
 }

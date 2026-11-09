@@ -103,7 +103,7 @@ final class RecordPipelineTests: XCTestCase {
             categories: store,
             clock: FixedClock(reference),
             timeZone: TimeZone(identifier: "Asia/Shanghai")!,
-            fx: FixedRateFXProvider(["JPY-CNY": 5.0])
+            fx: FixedRateFXProvider(["JPY-CNY": 0.05])
         )
         let draft = try await fxPipeline.draft(from: "在日本买了个包 12000 日元")
         XCTAssertEqual(draft.resolvedAmount?.currency.rawValue, "JPY")
@@ -111,8 +111,10 @@ final class RecordPipelineTests: XCTestCase {
         let transaction = try await fxPipeline.confirm(draft, rawInput: "在日本买了个包 12000 日元", source: .text)
         XCTAssertEqual(transaction.amount.currency.rawValue, "JPY")
 
-        // 效应：12000 JPY × 5 = 60,000 CNY minor（rate 是"1 JPY minor → 5 CNY minor"），
-        // 从默认现金账户扣除
+        // 效应：12000 JPY × 0.05 = 600.00 CNY = 60,000 CNY minor。
+        // 注意费率语义：汇率源给的是**主单位对主单位**（1 JPY = 0.05 CNY），
+        // 而金额存次单位——JPY 0 位、CNY 2 位，口径换算由 `FXConversion` 统一补小数位差。
+        // 此前这里用 5.0 把 100 倍系数烘进了费率（于是测试绿、生产按真实汇率却差 100 倍）。
         let state = try FinancialStateEngine.replay(
             accounts: try await store.fetchAccounts(),
             events: try await store.fetchEvents(),
@@ -122,7 +124,7 @@ final class RecordPipelineTests: XCTestCase {
         XCTAssertEqual(state.balance(of: transaction.accountID)?.minorUnits, 10_000 - 60_000)
 
         // fx 快照三列已落库（迁移 028）：统计层据此折算外币进消费报表
-        XCTAssertEqual(transaction.fxRate, 5.0)
+        XCTAssertEqual(transaction.fxRate, Decimal(string: "0.05"))
         XCTAssertEqual(transaction.effectAmountMinor, 60_000)
         XCTAssertEqual(transaction.effectCurrency?.rawValue, "CNY")
     }
