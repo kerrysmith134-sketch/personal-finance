@@ -2439,6 +2439,24 @@ extension LedgerStore {
             )
             try db.run("UPDATE economic_events SET voided = 1 WHERE transaction_id = ?",
                        [.text(transactionID.rawValue.uuidString)])
+            // 编辑前的分类拆分：只在"金额/币种/主分类都没变"时继承给新记录。
+            // 拆分是**本笔的金额分配**（小票：零食 60 / 日用 40），只改备注/日期/商户
+            // 时它依然成立；旧行为一律 DELETE 不重建 → 编辑后报表静默退回单一分类。
+            // 金额变了则不能继承：拆分合计必须等于交易金额（硬规则），否则就是两套数字。
+            let carriedSplits: [(categoryID: String, amountMinor: Int64, itemNames: String?)] = {
+                guard amendment.amountMinor == original.amount.minorUnits,
+                      amendment.currency == original.amount.currency,
+                      amendment.categoryID == original.categoryID else { return [] }
+                let rows = (try? db.rows(
+                    "SELECT category_id, amount_minor, item_names FROM transaction_category_splits WHERE transaction_id = ?",
+                    [.text(transactionID.rawValue.uuidString)]
+                )) ?? []
+                return rows.compactMap { row in
+                    guard let categoryID = row["category_id"]?.text else { return nil }
+                    return (categoryID, row["amount_minor"]?.int ?? 0, row["item_names"]?.text)
+                }
+            }()
+
             // 原记录的**分类拆分**要清掉：它是按交易 ID 直查的，没有 `countsTowardTotals`
             // 那层保护。留着就会把已作废的金额重复算进分类报表。
             try db.run("DELETE FROM transaction_category_splits WHERE transaction_id = ?",
@@ -2446,6 +2464,23 @@ extension LedgerStore {
 
             // 新记录 + 事件 + 幂等记录 + 关系链
             try Self.insertTransactionRow(db, replacement)
+            // 继承的分类拆分（条件见上）：拆分是用户看得见的明细，不能因编辑而消失
+            for split in carriedSplits {
+                try db.run(
+                    """
+                    INSERT INTO transaction_category_splits
+                      (transaction_id, category_id, amount_minor, item_names, created_at)
+                    VALUES (?,?,?,?,?)
+                    """,
+                    [
+                        .text(newID.rawValue.uuidString),
+                        .text(split.categoryID),
+                        .int(split.amountMinor),
+                        split.itemNames.map { .text($0) } ?? .null,
+                        .text(ISO8601.string(from: now)),
+                    ]
+                )
+            }
             try Self.insertEventRow(db, event, createdAt: now)
             try db.run(
                 "INSERT INTO transaction_operations (id,idempotency_key,operation_type,transaction_id,created_at) VALUES (?,?,?,?,?)",

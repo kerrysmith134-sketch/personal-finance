@@ -1,5 +1,6 @@
 import Foundation
 import YuzhangDomain
+import YuzhangShared
 
 // 债务与贷款引擎（对标 YNAB Loan calculator，但按语账原则实现）：
 //   - 确定性：所有金额由本引擎算出，LLM 只负责从自然语言里抽参数与解释

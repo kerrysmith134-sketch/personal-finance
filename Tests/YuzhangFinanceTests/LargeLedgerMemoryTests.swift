@@ -15,8 +15,14 @@ import YuzhangDomain
 final class LargeLedgerMemoryTests: XCTestCase {
     private let reference = Date(timeIntervalSince1970: 1_760_000_000)
 
-    /// 当前进程的峰值常驻内存（KB）。用 mach 的 task info，不依赖第三方。
-    private func peakResidentBytes() -> UInt64 {
+    /// 当前进程的**当前常驻**内存（字节）。用 mach 的 task info，不依赖第三方。
+    ///
+    /// 为什么不用 `resident_size_max`（历史峰值）：它是**进程生命周期内的最大值**，
+    /// 于是 baseline 与 after 两次读取都可能是同一个历史峰值（同进程里更早的测试
+    /// 已经把峰值抬高过）→ `peak > baseline` 恒假，测试变成**顺序依赖**的偶发红
+    /// （本文件曾在门禁里这样红过一次；与 D52「修掉一个不稳定测试」同类）。
+    /// 当前常驻才是"这笔数据现在占多少"，不受执行顺序影响。
+    private func residentBytes() -> UInt64 {
         var info = mach_task_basic_info()
         var count = mach_msg_type_number_t(
             MemoryLayout<mach_task_basic_info>.size / MemoryLayout<integer_t>.size
@@ -27,12 +33,12 @@ final class LargeLedgerMemoryTests: XCTestCase {
             }
         }
         guard result == KERN_SUCCESS else { return 0 }
-        return info.resident_size_max
+        return info.resident_size
     }
 
     func testHundredThousandRowsStayWithinReasonableMemory() throws {
         let account = Account(name: "现金", type: .cash, currency: .cny, initialBalanceMinor: 1_000_000_000)
-        let baseline = peakResidentBytes()
+        let baseline = residentBytes()
 
         var transactions: [Transaction] = []
         var events: [EconomicEvent] = []
@@ -61,15 +67,17 @@ final class LargeLedgerMemoryTests: XCTestCase {
         )
         XCTAssertEqual(snapshot.ledgerVersion, 1)
 
-        let peak = peakResidentBytes()
-        let deltaMB = Double(peak &- baseline) / (1024 * 1024)
+        let after = residentBytes()
+        let deltaMB = Double(after &- baseline) / (1024 * 1024)
         // 打印出来：这是**实测值**，不是猜的。门禁只做量级守卫。
-        print("[LargeLedgerMemoryTests] 10 万笔（交易+事件同时在内存）峰值增量 ≈ \(String(format: "%.1f", deltaMB)) MB")
+        print("[LargeLedgerMemoryTests] 10 万笔（交易+事件同时在内存）常驻增量 ≈ \(String(format: "%.1f", deltaMB)) MB")
 
-        XCTAssertGreaterThan(peak, baseline, "峰值读数无效")
+        // 当前常驻可能因分配器归还而略降；用有符号差，并接受"没有增长"（数据放得下）
+        let deltaBytes = Double(after) - Double(baseline)
+        XCTAssertGreaterThanOrEqual(deltaBytes, 0, "10 万笔构建后常驻内存不应减少（读数无效）")
         XCTAssertLessThan(
             deltaMB, 600,
-            "10 万笔峰值增量 \(String(format: "%.1f", deltaMB)) MB 超过量级上界——"
+            "10 万笔常驻增量 \(String(format: "%.1f", deltaMB)) MB 超过量级上界——"
             + "可能有重复拷贝或嵌套扫描（老设备上会 OOM）"
         )
     }

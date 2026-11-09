@@ -187,8 +187,8 @@ public enum ProactiveNudgeEngine {
                 ? -transaction.amount.minorUnits
                 : (transaction.type == .expense ? transaction.amount.minorUnits : 0)
             guard signed != 0 else { continue }
-            if currentInterval.contains(transaction.occurredAt) { current[categoryID, default: 0] += signed }
-            if baselineInterval.contains(transaction.occurredAt) { baseline[categoryID, default: 0] += signed }
+            if currentInterval.contains(transaction.occurredAt) { current[categoryID] = SafeInt64.adding(current[categoryID] ?? 0, signed) }
+            if baselineInterval.contains(transaction.occurredAt) { baseline[categoryID] = SafeInt64.adding(baseline[categoryID] ?? 0, signed) }
         }
 
         var nudges: [ProactiveNudge] = []
@@ -360,8 +360,8 @@ public enum ProactiveNudgeEngine {
             guard t.type == .expense,
                   t.occurredAt >= cycleStart, t.occurredAt < now,
                   let settled = settledMinor(for: t, base: currency) else { continue }
-            inCycle += settled
-            if t.occurredAt < windowEnd { inWindow += settled }
+            inCycle = SafeInt64.adding(inCycle, settled)
+            if t.occurredAt < windowEnd { inWindow = SafeInt64.adding(inWindow, settled) }
         }
         guard inCycle > 0 else { return [] }
         let share = Double(inWindow) / Double(inCycle) * 100

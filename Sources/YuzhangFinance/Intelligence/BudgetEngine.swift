@@ -64,7 +64,7 @@ public enum BudgetEngine {
                   let categoryID = transaction.categoryID else { continue }
             switch transaction.type {
             case .expense: spentByCategory[categoryID, default: 0] += transaction.amount.minorUnits
-            case .refund: spentByCategory[categoryID, default: 0] -= transaction.amount.minorUnits
+            case .refund: spentByCategory[categoryID] = SafeInt64.subtracting(spentByCategory[categoryID] ?? 0, transaction.amount.minorUnits)
             case .income, .transfer, .adjustment: break
             }
         }

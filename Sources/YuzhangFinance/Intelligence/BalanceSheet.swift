@@ -1,5 +1,6 @@
 import Foundation
 import YuzhangDomain
+import YuzhangShared
 
 // L2 财务状态补全（docs/13 §1.03 缺口）：
 // 规格要求的状态量 Balance / Cashflow / Spending / Savings / Net Worth / Liquidity / Debt
@@ -237,9 +238,9 @@ public enum SavingsEngine {
             guard containsHalfOpen(t.occurredAt, period),
                   let settled = settledMinor(for: t, base: currency) else { continue }
             switch t.type {
-            case .income: income += settled
-            case .expense: expense += settled
-            case .refund: expense -= settled   // 退款冲减支出（与 CashflowEngine 同口径）
+            case .income: income = SafeInt64.adding(income, settled)
+            case .expense: expense = SafeInt64.adding(expense, settled)
+            case .refund: expense = SafeInt64.subtracting(expense, settled)   // 退款冲减支出（与 CashflowEngine 同口径）
             case .transfer: break                          // 转账中性（INV）
             case .adjustment: break                        // 余额校准改余额，不改收支（INV-02：校准不是消费）
             }

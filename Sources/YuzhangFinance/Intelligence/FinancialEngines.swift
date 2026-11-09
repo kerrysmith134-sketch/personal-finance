@@ -1,6 +1,7 @@
 import Foundation
 import CryptoKit
 import YuzhangDomain
+import YuzhangShared
 
 // L2/L4 财务智能引擎（冻结原则：Deterministic Core —— 所有数字由引擎算出，
 // LLM 只做解释；「一切正常」是合法答案；禁止假精确）。
@@ -95,18 +96,18 @@ public enum CashflowEngine {
             guard containsHalfOpen(t.occurredAt, period), t.type != .transfer else { continue }
             guard let settled = settledMinor(for: t, base: currency) else { continue }
             switch t.type {
-            case .income: income += settled
-            case .expense: expense += settled
+            case .income: income = SafeInt64.adding(income, settled)
+            case .expense: expense = SafeInt64.adding(expense, settled)
             case .refund:
                 // **退款单独计数**（A-07/B-21）：此前只做 `expense -= refund` 再 `max(0, …)`，
                 // 于是"当月退得比花得多"时，净额信息被截断，展示层再也还原不出退了多少。
-                refund += settled
+                refund = SafeInt64.adding(refund, settled)
             case .transfer: break
             case .adjustment: break // 余额校准改余额，不改现金流（对账不是收支）
             }
         }
         // 支出净额 = 原始支出 − 退款（下限 0）；退款原始金额单独保留，供展示层还原。
-        let netExpense = max(0, expense - refund)
+        let netExpense = max(0, SafeInt64.subtracting(expense, refund))
         return CashflowSummary(
             incomeMinor: max(0, income), expenseMinor: netExpense,
             currency: currency, refundMinor: refund
@@ -143,7 +144,7 @@ public enum SpendingEngine {
             let signed = t.type == .refund ? -settled : settled
             let name = t.categoryID.flatMap { names[$0.rawValue] } ?? CategoryFallback.name
             let entry = buckets[name] ?? (0, 0)
-            buckets[name] = (entry.total + signed, entry.count + 1)
+            buckets[name] = (SafeInt64.adding(entry.total, signed), entry.count + 1)
         }
         return buckets
             .filter { $0.value.total > 0 }
@@ -177,8 +178,8 @@ public enum SpendingEngine {
         for t in transactions where t.countsTowardTotals {
             guard t.type == .expense else { continue }
             guard let settled = settledMinor(for: t, base: currency) else { continue }
-            if containsHalfOpen(t.occurredAt, current) { currentTotal += settled }
-            if containsHalfOpen(t.occurredAt, baseline) { baselineTotal += settled }
+            if containsHalfOpen(t.occurredAt, current) { currentTotal = SafeInt64.adding(currentTotal, settled) }
+            if containsHalfOpen(t.occurredAt, baseline) { baselineTotal = SafeInt64.adding(baselineTotal, settled) }
         }
         guard baselineTotal > 0 else { return nil } // 数据不足 → 不下结论（D 级数据充分性）
         let scale = Double(baselineDays) / Double(currentDays)
@@ -218,8 +219,8 @@ public enum SpendingEngine {
             guard t.type == .expense else { continue }
             guard let settled = settledMinor(for: t, base: currency) else { continue }
             let name = t.categoryID.flatMap { names[$0.rawValue] } ?? CategoryFallback.name
-            if containsHalfOpen(t.occurredAt, current) { currentByCategory[name, default: 0] += settled }
-            if containsHalfOpen(t.occurredAt, baseline) { baselineByCategory[name, default: 0] += settled }
+            if containsHalfOpen(t.occurredAt, current) { currentByCategory[name] = SafeInt64.adding(currentByCategory[name] ?? 0, settled) }
+            if containsHalfOpen(t.occurredAt, baseline) { baselineByCategory[name] = SafeInt64.adding(baselineByCategory[name] ?? 0, settled) }
         }
 
         // **基线要按同长度折算后再比**。
@@ -779,7 +780,7 @@ public enum SafeToSpendInputBuilder {
             // 它已经到期了，放进来等于把同一笔钱重复计成"未来支出"；
             // 逾期本身应该另行提示，而不是混进预算扣减。
             guard days >= 0, days <= 30 else { continue }
-            obligations += series.medianAmountMinor
+            obligations = SafeInt64.adding(obligations, series.medianAmountMinor)
             obligationCount += 1
             if days + Double(series.intervalDays) <= 30 { obligations += series.medianAmountMinor }
         }

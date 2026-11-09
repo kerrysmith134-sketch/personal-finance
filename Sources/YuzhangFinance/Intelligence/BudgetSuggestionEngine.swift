@@ -107,7 +107,7 @@ public enum BudgetSuggestionEngine {
             var months = totalsByCategory[categoryID] ?? Array(repeating: 0, count: windows.count)
             // 与 CashflowEngine 同口径：支出加、退款减，收入/转账不计入分类支出。
             switch transaction.type {
-            case .expense: months[windowIndex] += transaction.amount.minorUnits
+            case .expense: months[windowIndex] = SafeInt64.adding(months[windowIndex] ?? 0, transaction.amount.minorUnits)
             case .refund: months[windowIndex] -= transaction.amount.minorUnits
             case .income, .transfer, .adjustment: break
             }
