@@ -81,6 +81,44 @@ public enum LLMGatewayError: Error, Sendable {
     }
 }
 
+// MARK: - 给人看的描述（不许把英文枚举名漏给用户）
+
+/// 为什么要自定义描述：AgentKernel 的降级原因是 `"作答失败：\(error)"` /
+/// `"规划失败：\(error)"`，直接拼 `String(describing:)`——没有自定义描述时，
+/// 用户会在「云端 AI 这次没有给出回答（…）」里看到 `providerUnavailable`、
+/// `httpFailure(status: 401)` 这类机器标识（项目明确教训：不许漏枚举名）。
+///
+/// 描述**刻意不带技术载荷**（`schemaViolation` 的 decode 细节、`malformedResponse`
+/// 的原始文本）：用户看不懂，也不该看到。诊断细节进日志用 `String(reflecting:)`。
+///
+/// HTTP 状态要能指导下一步：401 → 换 Key、404 → 改地址、429 → 等一会。
+extension LLMGatewayError: CustomStringConvertible {
+    public var description: String {
+        switch self {
+        case .schemaViolation:
+            return "模型返回的结构不符合约定"
+        case .malformedResponse:
+            return "模型返回的内容为空或被截断"
+        case .providerUnavailable:
+            return "连不上模型服务"
+        case .httpFailure(let status):
+            switch status {
+            case 401, 403:
+                return "API Key 无效或已过期（HTTP \(status)）"
+            case 404:
+                return "模型地址不正确（HTTP \(status)）"
+            case 429:
+                return "调用太频繁，被服务端限流（HTTP \(status)）"
+            default:
+                return "模型服务返回错误（HTTP \(status)）"
+            }
+        case .refusal:
+            return "模型拒绝回答"
+        }
+    }
+}
+
+
 /// Schema-first：响应必须是强类型结构，禁止裸 String 进业务（docs/04 §1）。
 public protocol LLMGateway: Sendable {
     func generate<T: Decodable & Sendable>(request: StructuredLLMRequest<T>) async throws -> T

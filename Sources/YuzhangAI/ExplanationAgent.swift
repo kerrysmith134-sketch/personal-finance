@@ -59,7 +59,9 @@ public final class ExplanationAgent: Sendable {
             }
             return rendered.headline
         } catch {
-            YuzhangLog.info("解释层退回确定性文案：\(String(describing: error))")
+            // 日志用 `String(reflecting:)`：保留技术载荷（decode 细节/原始文本）供排查，
+            // 而面向用户的措辞走 `description` 的中文短句（不漏英文枚举名）。
+            YuzhangLog.info("解释层退回确定性文案：\(String(reflecting: error))")
             return answer.headline
         }
     }

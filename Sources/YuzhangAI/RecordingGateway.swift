@@ -74,6 +74,8 @@ public final class RecordingLLMGateway: LLMGateway, @unchecked Sendable {
                 id: run.id, agent: run.agent, model: run.model, modelVersion: run.modelVersion,
                 promptVersion: run.promptVersion, schemaVersion: run.schemaVersion,
                 inputHash: inputHash,
+                // 审计字段给人看：走 `description`（中文短句），不漏英文枚举名；
+                // 技术载荷（decode 细节/原始文本）只进日志（`String(reflecting:)`）。
                 status: .failed, error: String(describing: error),
                 startedAt: startedAt, completedAt: Date(),
                 agentRunID: agentRunIDProvider()
