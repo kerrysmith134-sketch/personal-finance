@@ -65,10 +65,14 @@ final class WidgetViewRenderTests: XCTestCase {
     }
 
     /// 粗粒度"画面是否有内容"：统计不重复颜色数。
+    ///
+    /// **按全分辨率采样**（不再缩到 40×20）：降级页只有「—」和一两行说明，
+    /// 缩到 40×20 时细字会被平均成纯背景色 → 断言误报"画面是空白"。
+    /// 小图按原尺寸、大图限制到 320×150（仍是全字号的直接采样，不做平均）。
     private func pixelVariety(_ image: UIImage) throws -> Int {
         let cg = try XCTUnwrap(image.cgImage)
-        let width = min(cg.width, 40)
-        let height = min(cg.height, 20)
+        let width = min(cg.width, 320)
+        let height = min(cg.height, 150)
         var colors = Set<UInt32>()
         guard let context = CGContext(
             data: nil, width: width, height: height,

@@ -31,7 +31,17 @@ final class StoreKitPurchaseE2ETests: XCTestCase {
         try super.setUpWithError()
         // 配置随**测试 bundle** 分发（project.yml 把 App/Products.storekit 拷进来），
         // 与 App 用的是同一个文件，不会漂移。
-        session = try SKTestSession(configurationFileNamed: "Products")
+        //
+        // **显式用 contentsOf（测试 bundle 定位）**：`configurationFileNamed:` 只在
+        // 主 bundle（App）里找，而配置刻意不随 App 分发（project.yml 的 excludes）。
+        // 资源缺失时必须**在这里明确失败**，否则症状是 `Product.products()` 返回空
+        // ——看起来像"商品配错了"，实际是配置没加载（docs/29 §7 记过这个误导）。
+        let testBundle = Bundle(for: Self.self)
+        guard let configurationURL = testBundle.url(forResource: "Products", withExtension: "storekit") else {
+            XCTFail("测试 bundle（\(testBundle.bundleURL.lastPathComponent)）里没有 Products.storekit")
+            throw NSError(domain: "StoreKitE2E", code: 1)
+        }
+        session = try SKTestSession(contentsOf: configurationURL)
         session.resetToDefaultState()
         session.disableDialogs = true
         session.clearTransactions()

@@ -35,7 +35,7 @@ final class SafeToSpendFootnoteTests: XCTestCase {
         XCTAssertNil(state.deductionFootnote, "拒绝给数字时不该显示扣减明细")
         XCTAssertEqual(
             state.unavailableGuidance,
-            "先记满一周、或在「我的」里设一个现金底线，就能给出估算。",
+            "继续记账约 30 天（或出现房租、订阅这类固定支出）后，这里就能给出估算。",
             "应该给用户一条可行动的引导，而不是沉默"
         )
     }

@@ -170,7 +170,18 @@ xcodebuild -downloadPlatform iOS          # 数 GB
 | 权益判定语义（撤销/过期/宽限期/买断/未知商品） | 纯逻辑 `EntitlementResolver` + 6 条单元测试 | ✅ |
 | 真实 `Product.products` / `purchase()` / `restore()` | 需要 App 宿主（模拟器或真机） | ⛔ 未验 |
 
-**结论**：`.storekit` 与 scheme 已配好，缺的只是"一台能跑 App 的机器"。
+**结论（2026-11-10 更新：真正的坑找到了）**
+
+`SKTestSession(configurationFileNamed: "Products")` **只在主 bundle 里找**配置文件；
+而 `Products.storekit` 刻意**不随 App 分发**（project.yml 的 excludes），只拷进测试 bundle
+（`yuzhangTests.xctest/Products.storekit`）。于是 session 用了一份"空配置"创建成功
+（不报错！），`Product.products()` 返回 `[]` —— 症状和"商品配错了"一模一样。
+**修法**：测试里显式用测试 bundle 定位并 `SKTestSession(contentsOf:)`；
+资源缺失时在 setUp 里明确失败（而不是靠断言去猜）。
+2026-11-10 用此法在 iPhone 18 Pro 模拟器上 **5/5 E2E 通过**，并进 `YZ_E2E=1` 门禁
+（当前宿主测试共 25 条全绿）。
+
+**历史结论（2026-10-21）**：`.storekit` 与 scheme 已配好，缺的只是"一台能跑 App 的机器"。
 在这之前，购买链路的**逻辑**已经被测试钉住，但**接口**没有——上架前必须人工点一遍。
 
 **实测记录（2026-10-21）**：

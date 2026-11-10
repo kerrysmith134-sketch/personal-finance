@@ -43,6 +43,23 @@ public struct BalanceSheet: Hashable, Sendable {
     /// 金额累计发生溢出（数据异常）→ 报表数字不可当作准确值。
     public let arithmeticOverflowed: Bool
 
+    // MARK: 多币种净值（V10，opt-in）
+
+    /// 外币资产折成本位币（仅正余额，已按传入汇率折算）。
+    public let foreignConvertedAssetsMinor: Int64
+    /// 外币负债折成本位币（仅负余额的绝对值）。
+    public let foreignConvertedLiabilitiesMinor: Int64
+    /// **含外币折算**的净值 = netWorth（本币）+ 外币资产 − 外币负债。
+    /// 注意：`netWorthMinor` 仍是**纯本币**口径（既有调用方不受影响）。
+    public let netWorthIncludingForeignMinor: Int64
+    /// 没有汇率、因此**未计入折算**的币种（Fail Closed：不猜汇率，只如实列名）。
+    public let foreignUnconvertedCurrencies: [CurrencyCode]
+    /// 本次折算实际使用的汇率（审计：数字怎么来的要能复核）。
+    public let foreignRatesUsed: [CurrencyCode: Decimal]
+
+    /// 外币折算是否完整（无外币 / 每个外币币种都有汇率）。
+    public var foreignConversionComplete: Bool { foreignUnconvertedCurrencies.isEmpty }
+
     public var isComplete: Bool { !hasMissingBalances && !arithmeticOverflowed }
 }
 
@@ -62,11 +79,17 @@ public struct FinancialHealth: Hashable, Sendable {
 
 public enum BalanceSheetEngine {
     /// 从重放后的余额构建资产负债表。`balances` 来自 FinancialStateEngine（唯一事实源）。
+    /// - Parameter foreignRates: 可选的外币折算表（币种 → 1 主单位原币 = ? 主单位本币）。
+    ///   空表 = 保持既有行为（外币只分组展示、不并入净值）。
+    ///   汇率必须由调用方**预先取得**（引擎是同步纯函数，不自己发网络请求）；
+    ///   拿不到汇率的外币**不折算**、只在 `foreignUnconvertedCurrencies` 里列名——
+    ///   编一个汇率是第二个真相（INV-02）。
     public static func sheet(
         accounts: [Account],
         balances: [AccountID: SignedAmount],
         monthlyAverageExpenseMinor: Int64?,
-        bufferMinor: Int64?
+        bufferMinor: Int64?,
+        foreignRates: [CurrencyCode: Decimal] = [:]
     ) -> BalanceSheet {
         var assets: [BalanceSheet.Line] = []
         var liabilities: [BalanceSheet.Line] = []
@@ -76,6 +99,10 @@ public enum BalanceSheetEngine {
         var liquid: Int64 = 0
         var hasMissingBalances = false
         var arithmeticOverflowed = false
+        var foreignAssets: Int64 = 0
+        var foreignLiabilities: Int64 = 0
+        var unconverted: [CurrencyCode] = []
+        var ratesUsed: [CurrencyCode: Decimal] = [:]
         // 溢出不再静默回绕（B-22）：饱和到边界并**标记**，让上层能说"数字不可信"。
         func add(_ total: inout Int64, _ value: Int64) {
             let (next, overflow) = total.addingReportingOverflow(value)
@@ -98,6 +125,29 @@ public enum BalanceSheetEngine {
                     accountID: account.id, name: account.name, type: account.type, balanceMinor: balance
                 )
                 foreignLines[account.currency, default: []].append(line)
+                // 折算：有小数位的币种差异（JPY 0 位 → CNY 2 位）由 FXConversion 统一补。
+                // **空汇率表 = 功能关闭**：保持旧行为（纯本币净值 + 外币分组展示），
+                // 此时任何币种都不算"未折算"，否则旧调用方会被误标成不完整。
+                if foreignRates.isEmpty { continue }
+                if let rate = foreignRates[account.currency],
+                   let converted = FXConversion.effectMinorForSigned(
+                       amountMinor: balance, rate: rate,
+                       from: account.currency, to: .cny
+                   ) {
+                    ratesUsed[account.currency] = rate
+                    if converted >= 0 {
+                        add(&foreignAssets, converted)
+                    } else {
+                        add(&foreignLiabilities, -converted)
+                    }
+                } else if !foreignRates.keys.contains(account.currency) {
+                    if !unconverted.contains(account.currency) { unconverted.append(account.currency) }
+                } else if !ratesUsed.keys.contains(account.currency),
+                          !unconverted.contains(account.currency) {
+                    // 有汇率但换算失败（溢出）→ 视为未折算，并标记溢出
+                    arithmeticOverflowed = true
+                    unconverted.append(account.currency)
+                }
                 continue
             }
             if replayed == nil { hasMissingBalances = true }
@@ -131,6 +181,10 @@ public enum BalanceSheetEngine {
 
         let (netWorth, netOverflow) = totalAssets.subtractingReportingOverflow(totalLiabilities)
         if netOverflow { arithmeticOverflowed = true }
+        // 含外币折算的净值：外币资产 − 外币负债，再与本币净值相加（饱和，绝不 trap）
+        var netWorthIncludingForeign = netWorth
+        netWorthIncludingForeign = SafeInt64.adding(netWorthIncludingForeign, foreignAssets)
+        netWorthIncludingForeign = SafeInt64.subtracting(netWorthIncludingForeign, foreignLiabilities)
         let liquidityDays: Int? = {
             guard let pace = monthlyAverageExpenseMinor, pace > 0 else { return nil }
             return Int(Double(liquid) / (Double(pace) / 30.0))
@@ -160,7 +214,12 @@ public enum BalanceSheetEngine {
             debtRatioPercent: debtRatio,
             health: health,
             hasMissingBalances: hasMissingBalances,
-            arithmeticOverflowed: arithmeticOverflowed
+            arithmeticOverflowed: arithmeticOverflowed,
+            foreignConvertedAssetsMinor: foreignAssets,
+            foreignConvertedLiabilitiesMinor: foreignLiabilities,
+            netWorthIncludingForeignMinor: netWorthIncludingForeign,
+            foreignUnconvertedCurrencies: unconverted,
+            foreignRatesUsed: ratesUsed
         )
     }
 

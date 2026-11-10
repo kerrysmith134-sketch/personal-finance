@@ -862,6 +862,15 @@ final class AppModel: RecordOrchestrationHost {
     /// 并携带完整性"。此前各引擎各自用"期初余额 + 本月净流"重算现金类余额——
     /// 跨月会漏掉上月结转、校准 adjustment 也不进这个口径（越校准越偏）。
     private(set) var financialSnapshot: FinancialSnapshot?
+
+    /// 多币种净值（V10）的外币折算表：币种 → 1 主单位原币 = ? 主单位人民币。
+    /// 由 `refreshForeignRatesForNetWorth()` 从 FX provider 拉取（拿不到就缺席 →
+    /// 报表里该币种**不折算**，只列名；编一个汇率是第二个真相）。
+    private(set) var foreignRatesForNetWorth: [CurrencyCode: Decimal] = [:]
+    /// 汇率刷新在飞标记：避免每次 refresh 都打一次网络。
+    private var foreignRateRefreshInFlight = false
+    /// FX provider（bootstrap 时注入；nil = 还没有可用的汇率通道）。
+    private var fxProvider: FXProvider?
     /// 当前账本世代（擦除时 +1）。快照只有在"版本 + 世代"都对上时才可信（C-05）。
     private(set) var ledgerGeneration: Int64 = 0
 
@@ -1504,6 +1513,7 @@ final class AppModel: RecordOrchestrationHost {
             let clock = self.clock
             let timeZone = self.timeZone
             let fx = CachedFXProvider()
+            self.fxProvider = fx
             fx.setFetcher { from, to in
                 // frankfurter.app（欧洲央行免费汇率，无 Key）：/latest?from=JPY&to=CNY
                 guard var comps = URLComponents(string: "https://api.frankfurter.app/latest") else { return nil }
@@ -2317,6 +2327,8 @@ final class AppModel: RecordOrchestrationHost {
         // 于是即使小组件存在也只会显示"无数据"）。失败不影响主链路。
         writeWidgetSnapshot()
         if eventsLoaded { sheet = balanceSheet() }   // 已加载过事件表时同步刷新资产负债表
+        // 外币折算汇率异步补（不阻塞刷新；到位后重算 sheet）
+        Task { await refreshForeignRatesForNetWorth() }
         await maybeNotifyPrimaryInsight()
     }
 
@@ -3828,7 +3840,15 @@ final class AppModel: RecordOrchestrationHost {
             safeToSpendText: safeText,
             monthSpentText: YZMoney.format(minor: state.monthSpentMinor),
             monthProgressPercent: progress,
-            healthText: sheet == nil ? "数据不足" : "净值 " + YZMoney.format(minor: sheet!.netWorthMinor),
+            healthText: sheet.map { sheet in
+                // 与财务状态卡同口径：有外币折算就显示"含外币折算"的合计，
+                // 否则卡片和小组件会显示两个不同的净值（用户会以为其中一个错了）。
+                let includesForeign = sheet.foreignConvertedAssetsMinor > 0
+                    || sheet.foreignConvertedLiabilitiesMinor > 0
+                return "净值 " + YZMoney.format(
+                    minor: includesForeign ? sheet.netWorthIncludingForeignMinor : sheet.netWorthMinor
+                )
+            } ?? "数据不足",
             updatedAt: clock.now(),
             budgetAlert: alert,
             dataCompleteness: widgetTrustSnapshot?.completeness.rawValue,
@@ -3906,6 +3926,7 @@ final class AppModel: RecordOrchestrationHost {
             await refresh()
         }
         sheet = balanceSheet()
+        Task { await refreshForeignRatesForNetWorth() }
         netWorthHistory = NetWorthHistoryEngine.history(
             accounts: accounts, events: cachedEvents, weeks: 12,
             reference: Date(), currency: .cny
@@ -4024,6 +4045,40 @@ final class AppModel: RecordOrchestrationHost {
         }
     }
 
+    /// V10：拉取外币账户的折算汇率（1 单位原币 = ? 单位人民币），供资产负债表折算。
+    ///
+    /// 只发**货币对**、不含任何账目（与外币记账时的隐私口径一致）。
+    /// 拿不到汇率的币种就不折算——`BalanceSheet` 会把它列进 `foreignUnconvertedCurrencies`，
+    /// 编一个汇率等于制造第二个真相（INV-02）。
+    @MainActor
+    func refreshForeignRatesForNetWorth() async {
+        guard let fxProvider, !foreignRateRefreshInFlight else { return }
+        let currencies = Set(
+            accounts.filter { $0.status == .active && $0.currency != .cny }.map(\.currency)
+        )
+        guard !currencies.isEmpty else {
+            if !foreignRatesForNetWorth.isEmpty {
+                foreignRatesForNetWorth = [:]
+                sheet = balanceSheet()
+            }
+            return
+        }
+        foreignRateRefreshInFlight = true
+        defer { foreignRateRefreshInFlight = false }
+        var table: [CurrencyCode: Decimal] = [:]
+        for currency in currencies {
+            if let rate = await fxProvider.rate(from: currency, to: .cny), rate > 0 {
+                table[currency] = rate
+            }
+        }
+        guard table != foreignRatesForNetWorth else { return }
+        foreignRatesForNetWorth = table
+        // 汇率到位后**重算报表**：否则卡片会一直显示"不含外币"的净值直到下次刷新。
+        sheet = balanceSheet()
+        // 小组件快照也要跟着重写：否则卡片（含外币）与小组件（不含）会显示两个净值。
+        writeWidgetSnapshot()
+    }
+
     /// 资产负债表（净值 / 流动性 / 负债 / 健康度）。Ledger 重放派生，纯只读。
     @MainActor
     func balanceSheet() -> BalanceSheet? {
@@ -4052,7 +4107,9 @@ final class AppModel: RecordOrchestrationHost {
         return BalanceSheetEngine.sheet(
             accounts: accounts, balances: balances,
             monthlyAverageExpenseMinor: profile?.monthlyAverageExpenseMinor,
-            bufferMinor: bufferMinor
+            bufferMinor: bufferMinor,
+            // 空表 = 还没有汇率（或没有外币账户）→ 保持纯本币口径
+            foreignRates: foreignRatesForNetWorth
         )
     }
 
@@ -7417,11 +7474,25 @@ struct RootView: View {
                         .background(healthTint(sheet.health.level).opacity(0.16), in: Capsule())
                         .foregroundStyle(healthTint(sheet.health.level))
                 }
+                // 多币种净值（V10）：有外币折算时展示"含外币折算"的合计——
+                // 否则海外有资产/欠款的人看到的净值是残缺的；口径写在标签里，不让用户猜。
+                let includesForeign = sheet.foreignConvertedAssetsMinor > 0
+                    || sheet.foreignConvertedLiabilitiesMinor > 0
+                let shownNetWorth = includesForeign
+                    ? sheet.netWorthIncludingForeignMinor : sheet.netWorthMinor
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(YZMoney.format(minor: sheet.netWorthMinor))
+                    Text(YZMoney.format(minor: shownNetWorth))
                         .font(.title2.weight(.semibold)).monospacedDigit()
-                        .foregroundStyle(sheet.netWorthMinor < 0 ? .red : .primary)
-                    Text("净值").font(YZTypography.meta).foregroundStyle(.secondary)
+                        .foregroundStyle(shownNetWorth < 0 ? .red : .primary)
+                    Text(includesForeign ? "净值（含外币折算）" : "净值")
+                        .font(YZTypography.meta).foregroundStyle(.secondary)
+                }
+                if !sheet.foreignConversionComplete {
+                    // Fail Closed：缺汇率的币种不折算也不猜，但必须让人看见"没算进去"。
+                    let names = sheet.foreignUnconvertedCurrencies
+                        .map(\.rawValue).sorted().joined(separator: "、")
+                    Text("外币未折算：\(names)（暂缺汇率，未计入上方净值）")
+                        .font(YZTypography.meta).foregroundStyle(.orange)
                 }
                 HStack(spacing: 0) {
                     stateMetric("流动性", sheet.liquidityDays.map { "\($0) 天" })
@@ -7436,7 +7507,7 @@ struct RootView: View {
                 }
                 if !sheet.foreignLines.isEmpty {
                     Divider()
-                    foreignAccountSection(sheet.foreignLines)
+                    foreignAccountSection(sheet.foreignLines, rates: sheet.foreignRatesUsed)
                 }
                 cashFlowChart
                 if model.netWorthHistory.count > 1 {
@@ -7504,7 +7575,10 @@ struct RootView: View {
     /// 外币账户分组展示：按币种分列、**不跨币种相加**（INV-01/02）。
     /// 折算是统计层的事，这里的余额是原币真值——把日元当人民币加进净值会凭空造钱。
     @ViewBuilder
-    private func foreignAccountSection(_ lines: [CurrencyCode: [BalanceSheet.Line]]) -> some View {
+    private func foreignAccountSection(
+        _ lines: [CurrencyCode: [BalanceSheet.Line]],
+        rates: [CurrencyCode: Decimal]
+    ) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Label("外币账户", systemImage: "globe.americas")
                 .font(YZTypography.sectionHeader)
@@ -7520,12 +7594,25 @@ struct RootView: View {
                                     .font(YZTypography.primary).monospacedDigit()
                                     .foregroundStyle(.primary)
                             }
+                            // 折算值（审计可复核）：原币 × 汇率 = 人民币。
+                            // 缺汇率时明确写"未折算"而不是留空（留空会被读成 0）。
+                            if let rate = rates[code],
+                               let converted = FXConversion.effectMinorForSigned(
+                                   amountMinor: line.balanceMinor, rate: rate,
+                                   from: code, to: .cny
+                               ) {
+                                Text("≈ \(YZMoney.format(minor: converted))（汇率 \(NSDecimalNumber(decimal: rate).stringValue)）")
+                                    .font(YZTypography.micro).foregroundStyle(.secondary)
+                            } else {
+                                Text("未折算（暂缺汇率）")
+                                    .font(YZTypography.micro).foregroundStyle(.orange)
+                            }
                         }
                     }
                     .padding(.vertical, 2)
                 }
             }
-            Text("外币按原币显示，未并入上方净值（需按快照汇率折算后才计入）")
+            Text("外币按原币显示；有汇率的已折算进上方净值（见每行折算值）")
                 .font(YZTypography.meta).foregroundStyle(.secondary)
         }
     }

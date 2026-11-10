@@ -43,6 +43,27 @@ public enum FXConversion {
         return minor
     }
 
+    /// **带符号**的折算（余额可以是负数：信用卡欠款/透支）。
+    ///
+    /// 与 `effectMinor` 的区别：允许 0 与负值，且不把"折算后为 0"当成错误
+    /// （余额为 0 是正常状态）；溢出仍返回 nil（调用方标记异常而不是 trap）。
+    public static func effectMinorForSigned(
+        amountMinor: Int64, rate: Decimal,
+        from: CurrencyCode, to: CurrencyCode
+    ) -> Int64? {
+        guard rate > 0 else { return nil }
+        let scaleDelta = to.minorUnitScale - from.minorUnitScale
+        var converted = Decimal(amountMinor) * rate
+        if scaleDelta >= 0 {
+            converted *= Decimal(sign: .plus, exponent: scaleDelta, significand: 1)
+        } else {
+            converted /= Decimal(sign: .plus, exponent: -scaleDelta, significand: 1)
+        }
+        guard converted <= Decimal(Int64.max), converted >= Decimal(Int64.min) else { return nil }
+        converted = NSDecimalNumber(decimal: converted).rounding(accordingToBehavior: handler).decimalValue
+        return NSDecimalNumber(decimal: converted).int64Value
+    }
+
     private static let handler = NSDecimalNumberHandler(
         roundingMode: .plain, scale: 0,
         raiseOnExactness: false, raiseOnOverflow: false,
