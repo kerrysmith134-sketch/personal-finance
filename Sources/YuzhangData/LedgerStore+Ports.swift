@@ -336,6 +336,24 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory, Benefic
                        [.text(fallback.id.rawValue.uuidString), .text(id.rawValue.uuidString)])
             try db.run("UPDATE merchants SET default_category_id = ? WHERE default_category_id = ?",
                        [.text(fallback.id.rawValue.uuidString), .text(id.rawValue.uuidString)])
+            // **拆分也要重指到「其他」**（第三季 R13）：`transaction_category_splits.category_id`
+            // 是 NOT NULL 外键，不处理的话删分类直接 FOREIGN KEY 失败——用户根本删不掉
+            // （带小票拆分的分类是最常见的情形）。重指口径与交易本身一致：那份并入「其他」；
+            // 若该交易已有「其他」的一份，金额合并（PK 冲突用 UPSERT 消解），合计不变。
+            try db.run("""
+                INSERT INTO transaction_category_splits (transaction_id, category_id, amount_minor, item_names, created_at)
+                SELECT transaction_id, ?, amount_minor, item_names, created_at
+                FROM transaction_category_splits WHERE category_id = ?
+                ON CONFLICT(transaction_id, category_id) DO UPDATE SET
+                    amount_minor = amount_minor + excluded.amount_minor
+                """, [.text(fallback.id.rawValue.uuidString), .text(id.rawValue.uuidString)])
+            try db.run("DELETE FROM transaction_category_splits WHERE category_id = ?",
+                       [.text(id.rawValue.uuidString)])
+            // **学到的关键词删掉而不是迁到「其他」**：那条词是用户对"这个分类"的纠正，
+            // 分类都删了，把它映射到「其他」会让以后所有含这个词的交易都被归进其他——
+            // 静默的错误归类比"没学到"更糟。删掉，让系统重新学。
+            try db.run("DELETE FROM learned_category_keywords WHERE category_id = ?",
+                       [.text(id.rawValue.uuidString)])
             try db.run("DELETE FROM category_budgets WHERE category_id = ?",
                        [.text(id.rawValue.uuidString)])
             try db.run("DELETE FROM categories WHERE id = ?",
@@ -1000,6 +1018,11 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory, Benefic
             try db.run("UPDATE transactions SET beneficiary_tag_id = NULL WHERE beneficiary_tag_id = ?",
                        [.text(id.rawValue.uuidString)])
             try db.run("DELETE FROM beneficiary_tags WHERE id = ?", [.text(id.rawValue.uuidString)])
+            // 归属口径变了（这些交易的"给谁花的"从标签变成未归属）→ 版本必须推进，
+            // 否则以版本为键的快照/派生视图继续把支出算进一个已不存在的标签
+            // （与分类删除同一条纪律，第三季 R14 发现这里漏了）。
+            _ = try advanceLedgerVersionLocked()
+            _ = try advanceAnalysisVersionLocked()
             try db.execute("COMMIT")
         } catch {
             try? db.execute("ROLLBACK")
