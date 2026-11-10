@@ -2157,6 +2157,14 @@ extension LedgerStore {
                 ]
             )
 
+            // **作废退款 → 垫款回到"待报销"**（第三季 R9/R10 发现）：
+            // 退款是"钱回来了"的唯一支撑事实。它被冲销/删除后，原支出若还挂着
+            // `.received`，用户会以为钱已经回来了（而账本里那笔退款已作废）。
+            // 只在该垫款**再无任何有效冲抵**时才回退；部分冲抵/多笔退款的情况按实际剩余判定。
+            if transaction.type == .refund {
+                try revertReimbursedTargetsLocked(ofVoidedRefund: transactionID, now: now)
+            }
+
             // 冲销关系链**写在事务内**：此前它在 COMMIT 之后插入，
             // 插入失败就会留下"已冲销、但没有关系链"的半成品——而且不会回滚。
             var relation: TransactionRelation?
@@ -2188,6 +2196,63 @@ extension LedgerStore {
         } catch {
             try? db.execute("ROLLBACK")
             throw error
+        }
+    }
+
+    /// 作废一笔退款后，回退它所冲抵的垫款状态（仅在再无有效冲抵时）。
+    ///
+    /// 关系表里存的 from = 退款、to = 垫款（`reimbursementLink`）。
+    /// 有效冲抵 = 关系存在且**退款记录仍是 active**（已冲销/删除的不算）。
+    func revertReimbursedTargetsLocked(ofVoidedRefund refundID: TransactionID, now: Date) throws {
+        let rows = try db.rows(
+            "SELECT to_transaction_id AS v FROM transaction_relations WHERE from_transaction_id = ? AND relation_type = ?",
+            [.text(refundID.rawValue.uuidString), .text(TransactionRelationType.reimbursementLink.rawValue)]
+        )
+        for row in rows {
+            guard let targetText = row["v"]?.text, let targetUUID = UUID(uuidString: targetText),
+                  let target = try fetchTransactionLocked(TransactionID(targetUUID)) else { continue }
+            // 目标已不是"已收到"就没什么可回退的
+            guard target.reimbursement == .received else { continue }
+            // 数"还剩多少有效冲抵"：关系行的来源退款仍是 active（当前这笔已作废，会被排除）
+            let activeRows = try db.rows(
+                "SELECT r.from_transaction_id AS id FROM transaction_relations r WHERE r.to_transaction_id = ? AND r.relation_type = ?",
+                [.text(targetText), .text(TransactionRelationType.reimbursementLink.rawValue)]
+            )
+            var remainingActive = 0
+            for activeRow in activeRows {
+                guard let sourceText = activeRow["id"]?.text,
+                      let sourceUUID = UUID(uuidString: sourceText),
+                      sourceText != refundID.rawValue.uuidString,
+                      let source = try fetchTransactionLocked(TransactionID(sourceUUID)) else { continue }
+                if source.financialStatus == .active { remainingActive += 1 }
+            }
+            guard remainingActive == 0 else { continue }
+            try db.run(
+                "UPDATE transactions SET reimbursement = ?, updated_at = ? WHERE id = ?",
+                [.text(ReimbursementStatus.pending.rawValue), .text(ISO8601.string(from: now)), .text(targetText)]
+            )
+        }
+    }
+
+    /// 编辑退款：把冲抵关系继承到替换记录上（旧关系留作审计历史）。
+    func carryReimbursementLinksLocked(
+        fromVoided refundID: TransactionID, toReplacement replacementID: TransactionID,
+        amountMinor: Int64, now: Date
+    ) throws {
+        let rows = try db.rows(
+            "SELECT to_transaction_id AS v FROM transaction_relations WHERE from_transaction_id = ? AND relation_type = ?",
+            [.text(refundID.rawValue.uuidString), .text(TransactionRelationType.reimbursementLink.rawValue)]
+        )
+        for row in rows {
+            guard let targetText = row["v"]?.text else { continue }
+            try db.run(
+                "INSERT INTO transaction_relations (id,from_transaction_id,to_transaction_id,relation_type,reason,created_at) VALUES (?,?,?,?,?,?)",
+                [
+                    .text(UUID().uuidString), .text(replacementID.rawValue.uuidString),
+                    .text(targetText), .text(TransactionRelationType.reimbursementLink.rawValue),
+                    .text("本次冲抵 \(amountMinor)"), .text(ISO8601.string(from: now)),
+                ]
+            )
         }
     }
 
@@ -2497,6 +2562,15 @@ extension LedgerStore {
                     .text(reason ?? "编辑更正"), .text(ISO8601.string(from: now)),
                 ]
             )
+            // **编辑退款要把冲抵关系带到新记录**（第三季 R11）：旧记录已作废，
+            // 关系链若还只挂在旧行上，账本里"钱回来了"这一事实就没有有效支撑了。
+            // 旧关系保留（审计历史），新关系指向替换记录（金额随编辑后的退款金额更新）。
+            if replacement.type == .refund {
+                try carryReimbursementLinksLocked(
+                    fromVoided: transactionID, toReplacement: newID,
+                    amountMinor: amendment.amountMinor, now: now
+                )
+            }
             let version = try advanceLedgerVersionLocked()
             try Self.insertAuditRow(db, AuditEvent(
                 actorType: .user, actorID: nil, actionType: .amendTransaction,
