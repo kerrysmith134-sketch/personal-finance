@@ -84,24 +84,80 @@ public struct DailyInsightAgent: Sendable {
         let system = """
         你是用户的私人财务助理。给你一份已经算好的事实清单（每行以 S1、S2… 编号）。
         任务：选出**一件**最值得现在告诉用户的事，用两句话说明。
-        规则：
+        铁律（违反即整条作废）：
         1) 只许挑一件事，不要罗列所有事实；
-        2) 提到任何数字都必须**逐字**来自清单，不许自己算、不许估算、不许编；
-        3) 优先选对用户行动有帮助的（超支、目标落后、订阅负担、异常），其次才是陈述；
+        2) **禁止写出任何数字**——需要引用某条事实的地方写槽位 {{S1}}（会被原样替换成该行文字）；
+        3) 槽位只能用你放进 evidenceIDs 的编号；headline 里可以不带槽位（纯措辞）；
         4) 若清单里没有值得打扰用户的事，返回 topic="none"；
-        5) 只输出 JSON：{"topic":"spending|forecast|goal|subscription|anomaly|none","headline":"一句话标题","detail":"一到两句解释","evidenceIDs":["S1"]}
+        5) 只输出 JSON：{"topic":"spending|forecast|goal|subscription|anomaly|none","headline":"一句话标题","detail":"一到两句解释，数字用槽位","evidenceIDs":["S1"]}
         """
         let user = "事实清单：\n\(facts.rendered())"
 
         let response: DailyInsight = try await gateway.generate(request: StructuredLLMRequest(
-            promptVersion: "daily-insight-1",
-            schemaVersion: "daily-insight-1",
+            promptVersion: "daily-insight-2",
+            schemaVersion: "daily-insight-2",
             systemPrompt: system,
             userContent: user,
             model: ModelDescriptor(provider: "gateway", model: "router", version: nil),
             maxTokens: 400
         ))
         if response.isNothing { return nil }
-        return try InsightFirewall.validate(response, facts: facts)
+        // **占位符管线**：数字不过模型的手（与 ExplanationAgent v2 同一根治）。
+        let rendered = try Self.renderTemplates(response, facts: facts)
+        return try InsightFirewall.validate(rendered, facts: facts)
+    }
+
+    // MARK: - 模板渲染
+
+    enum TemplateError: Error, Equatable {
+        /// 槽位之外出现裸数字（数字还在模型手里 = 归属错的可能回来了）。
+        case rawDigitInTemplate
+        /// 用了没引用的事实、或引用了不存在的事实。
+        case unknownSlot(String)
+    }
+
+    /// 把模板里的 `{{S1}}` 替换成**被引用事实行**的原文。
+    ///
+    /// 规则：
+    ///   · 槽位之外出现任何数字 → 拒绝（数字必须在槽位里）；
+    ///   · 槽位必须同时满足「在 evidenceIDs 里」与「在事实包里存在」——
+    ///     前者是模型声明的"我看了什么"，后者是事实包的真实编号，两者都要对得上。
+    public static func renderTemplates(_ insight: DailyInsight, facts: InsightFacts) throws -> DailyInsight {
+        for text in [insight.headline, insight.detail] {
+            if hasDigitOutsideSlots(text) { throw TemplateError.rawDigitInTemplate }
+        }
+        let cited = Set(insight.evidenceIDs)
+        let known = Set(facts.facts.map(\.id))
+        func substitute(_ text: String) throws -> String {
+            var result = ""
+            var rest = Substring(text)
+            while let start = rest.range(of: "{{") {
+                result += rest[..<start.lowerBound]
+                let afterStart = rest[start.upperBound...]
+                guard let end = afterStart.range(of: "}}") else {
+                    throw TemplateError.unknownSlot(String(text.suffix(8)))
+                }
+                let token = String(afterStart[..<end.lowerBound])
+                rest = afterStart[end.upperBound...]
+                guard cited.contains(token), known.contains(token),
+                      let fact = facts.fact(id: token) else {
+                    throw TemplateError.unknownSlot(token)
+                }
+                result += fact.text
+            }
+            result += rest
+            return result
+        }
+        let headline = try substitute(insight.headline)
+        let detail = try substitute(insight.detail)
+        return DailyInsight(
+            topic: insight.topic, headline: headline, detail: detail,
+            evidenceIDs: insight.evidenceIDs
+        )
+    }
+
+    /// `{{...}}` 之外是否还有数字（`PlaceholderScanner` 全项目唯一实现）。
+    static func hasDigitOutsideSlots(_ text: String) -> Bool {
+        PlaceholderScanner.hasDigitOutsideSlots(text)
     }
 }

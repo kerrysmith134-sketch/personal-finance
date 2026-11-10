@@ -152,8 +152,8 @@ final class AgentPlaceholderAnswerTests: XCTestCase {
         let slots = [String: AgentAnswerSlot]()
         // 未闭合且无裸数字的 `{{`：裸数字扫描放行，由替换阶段兜住。
         // （截断产生的 `{{n5` 带数字 → 更早的裸数字扫描就拦下，两种都整条拒绝。）
-        // 前缀刻意用「见」：Character.isNumber 对「参/一/十」这类带数值的汉字也返回
-        // true（Unicode Numeric_Type），用「参考」当模板前缀会被裸数字扫描先拦下。
+        // 前缀用「见」即可：数值汉字（一/十/百）不算数字（2026-11-10 三渲染器统一口径），
+        // 所以「参考」这类纯汉字前缀能走到替换阶段，由未闭合/未知槽位逻辑兜住。
         XCTAssertThrowsError(
             try AnswerSlotRenderer.render(ExplanationResponse(headline: "见 {{abc", detail: ""), slots: slots)
         ) { error in

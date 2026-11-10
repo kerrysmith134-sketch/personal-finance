@@ -30,21 +30,31 @@ enum PlaceholderScanner {
     /// `ExplanationAgent.render` 改为调用本函数）：
     /// 未闭合的 `{{` 按裸文本处理（里面的数字算裸数字）。
     ///
-    /// 已知口径（刻意不改，改动会分裂成两套扫描器）：判定用 `Character.isNumber`，
-    /// 它对「参 / 一 / 十」这类**带数值的汉字**也返回 true（Unicode Numeric_Type）。
-    /// 于是模板里槽位外出现这些字会被当裸数字整条拒绝——explain-v2 上线起就是这个
-    /// 行为（Fail Closed，退回确定性文案，安全方向一致）。要改必须两个渲染器一起改
-    /// 并同步更新两边的契约测试，不属于本单元范围。
+    /// 口径（2026-11-10 三渲染器统一修正）：**数值汉字不算数字**。
+    ///
+    /// 原实现直接用 `Character.isNumber`——它对「一 / 十 / 百」这类带数值的汉字
+    /// （Unicode Numeric_Type）也返回 true，于是「第一」「一周」「后一笔」整条被拒。
+    /// 对 explain 的 detail 尚可忍受，但对洞察/提议卡（detail 是主内容）意味着
+    /// 模型几乎必然踩雷 → 频繁退回确定性文案，用户体感"AI 时灵时不灵"。
+    ///
+    /// 为什么放开是安全的：数字走私的最后一道闸是 `NumericFirewall`，它的
+    /// `\\d+` 正则**从来只认 ASCII 数字**——汉字数值本来就不在拦截范围，
+    /// 把它们当"数字"只是让模板写作变得不可能，没有增加任何安全边际。
+    /// 真正要拦的：ASCII 数字与全角数字（`０-９`），用显式集合判定。
     static func hasDigitOutsideSlots(_ text: String) -> Bool {
+        let digitCharacters: Set<Character> = [
+            "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
+            "０", "１", "２", "３", "４", "５", "６", "７", "８", "９",
+        ]
         var remaining = Substring(text)
         while let start = remaining.range(of: "{{") {
             guard let end = remaining.range(of: "}}", range: start.upperBound..<remaining.endIndex) else {
                 // 未闭合的槽位按裸文本处理（里面的数字算裸数字）。
-                return remaining[start.lowerBound...].contains(where: \.isNumber)
+                return remaining[start.lowerBound...].contains(where: digitCharacters.contains)
             }
             remaining = remaining[..<start.lowerBound] + "\u{0}" + remaining[end.upperBound...]
         }
-        return remaining.contains(where: { $0.isNumber })
+        return remaining.contains(where: digitCharacters.contains)
     }
 }
 

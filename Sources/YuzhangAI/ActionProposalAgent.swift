@@ -31,6 +31,8 @@ public enum ActionProposalError: Error, Equatable {
     case unknownProposal(String)
     case fabricatedNumber(String)
     case emptyOutput
+    /// 模板槽位不认识或越界。
+    case unknownSlot(String)
     /// 归类提议的目标分类不在本机名单里（幻觉类目）。
     case unknownCategory(String)
 }
@@ -53,31 +55,76 @@ public struct ActionProposalAgent: Sendable {
         guard let primary = candidates.first else { return nil }
 
         let system = """
-        你是用户的私人财务助理。给你几条**已经由本机检测器命中**的待处理项（每条有 id、类型与事实）。
+        你是用户的私人财务助理。给你几条**已经由本机检测器命中**的待处理项（每条有 id、类型与事实行）。
         任务：挑一条最值得现在确认的，用两句话说明，并给出建议。
-        规则：
+        铁律（违反即整条作废）：
         1) proposalID 必须逐字取自候选的 id；
-        2) 提到任何数字都必须逐字来自该候选的事实；
+        2) **禁止写出任何数字**——需要引用事实的地方写槽位 {{E0}}、{{E1}}（按顺序对应该候选的事实行，原样替换）；
         3) 语气是"请确认"，不是"我替你改了"——最终由用户点按钮决定；
         4) 若类型是 classifyUncategorized，必须额外给出 "categoryName"，且必须从下面的分类名单里**逐字**选；
-        5) 只输出 JSON：{"proposalID":"…","headline":"一句话","detail":"一两句理由","categoryName":"分类名或省略"}
+        5) 只输出 JSON：{"proposalID":"…","headline":"一句话","detail":"一到两句理由，数字用槽位","categoryName":"分类名或省略"}
         分类名单（仅归类类需要，逐字选，不许自创）：\(categories.isEmpty ? "（无可选分类）" : categories.joined(separator: "、"))
         """
-        let rendered = candidates.map { candidate in
+        let renderedCandidates = candidates.map { candidate in
             "id: \(candidate.id)\n类型: \(candidate.kind.rawValue)\n"
                 + candidate.evidence.map { "- \($0)" }.joined(separator: "\n")
         }.joined(separator: "\n\n")
 
         let response: ActionProposalMessage = try await gateway.generate(request: StructuredLLMRequest(
-            promptVersion: "action-proposal-2",
-            schemaVersion: "action-proposal-2",
+            promptVersion: "action-proposal-3",
+            schemaVersion: "action-proposal-3",
             systemPrompt: system,
-            userContent: "候选：\n\(rendered)",
+            userContent: "候选：\n\(renderedCandidates)",
             model: ModelDescriptor(provider: "gateway", model: "router", version: nil),
             maxTokens: 300
         ))
+        guard let action = candidates.first(where: { $0.id == response.proposalID }) else {
+            throw ActionProposalError.unknownProposal(response.proposalID)
+        }
+        // **占位符管线**：数字不过模型的手（与 ExplanationAgent v2 同一根治）。
+        let rendered = try Self.renderTemplates(response, candidate: action)
         return try Self.validate(
-            response, candidates: candidates, categories: categories, fallback: primary
+            rendered, candidates: candidates, categories: categories, fallback: primary
+        )
+    }
+
+    // MARK: - 模板渲染
+
+    /// 把模板里的 `{{E0}}…` 替换成该候选事实行原文。
+    /// 槽位索引必须落在候选的事实行范围内；槽位之外出现任何数字 → 拒绝。
+    public static func renderTemplates(
+        _ message: ActionProposalMessage, candidate: ProposedAction
+    ) throws -> ActionProposalMessage {
+        for text in [message.headline, message.detail] {
+            if PlaceholderScanner.hasDigitOutsideSlots(text) {
+                throw ActionProposalError.fabricatedNumber(text)
+            }
+        }
+        func substitute(_ text: String) throws -> String {
+            var result = ""
+            var rest = Substring(text)
+            while let start = rest.range(of: "{{") {
+                result += rest[..<start.lowerBound]
+                let afterStart = rest[start.upperBound...]
+                guard let end = afterStart.range(of: "}}") else {
+                    throw ActionProposalError.unknownSlot(String(text.suffix(8)))
+                }
+                let token = String(afterStart[..<end.lowerBound])
+                rest = afterStart[end.upperBound...]
+                guard token.hasPrefix("E"), let index = Int(token.dropFirst()),
+                      candidate.evidence.indices.contains(index) else {
+                    throw ActionProposalError.unknownSlot(token)
+                }
+                result += candidate.evidence[index]
+            }
+            result += rest
+            return result
+        }
+        let headline = try substitute(message.headline)
+        let detail = try substitute(message.detail)
+        return ActionProposalMessage(
+            proposalID: message.proposalID, headline: headline, detail: detail,
+            categoryName: message.categoryName
         )
     }
 
