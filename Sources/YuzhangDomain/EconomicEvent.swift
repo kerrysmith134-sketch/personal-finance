@@ -177,6 +177,14 @@ public struct TransactionDraft: Hashable, Codable, Sendable {
     /// nil = 没有待确认的新建议。
     /// **仅用于确认卡展示与采纳，不参与账本真值、不参与余额/事件重放（INV-07）**。
     public var pendingAIRecommendation: CategoryID?
+    /// **展示给用户的分类预测**（确认卡上写的那个名字）。
+    ///
+    /// 为什么单独存而不复用 `extraction.category`：extraction 是刻意 let 的
+    /// "AI 原始抽取"（审计不变量，updatePendingDraft 注释）；但 auto-adopt /
+    /// 建议采纳会把**展示值**换成 AI 分类——学习事件的 before 必须取展示值，
+    /// 否则"AI 改判后用户同意"被记成一次纠正（修改率虚高 + 归咎对象错成规则值）。
+    /// nil = 从未切换过（等于 extraction.category）。
+    public var presentedCategoryName: String?
 
     public init(
         extraction: TransactionExtraction = TransactionExtraction(),
@@ -193,7 +201,8 @@ public struct TransactionDraft: Hashable, Codable, Sendable {
         pendingMerchantName: String? = nil,
         pendingCategoryName: String? = nil,
         pendingDestinationAccountName: String? = nil,
-        pendingAIRecommendation: CategoryID? = nil
+        pendingAIRecommendation: CategoryID? = nil,
+        presentedCategoryName: String? = nil
     ) {
         self.extraction = extraction
         self.resolvedAmount = resolvedAmount
@@ -210,5 +219,6 @@ public struct TransactionDraft: Hashable, Codable, Sendable {
         self.pendingCategoryName = pendingCategoryName
         self.pendingDestinationAccountName = pendingDestinationAccountName
         self.pendingAIRecommendation = pendingAIRecommendation
+        self.presentedCategoryName = presentedCategoryName
     }
 }

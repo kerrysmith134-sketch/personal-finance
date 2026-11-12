@@ -4496,37 +4496,13 @@ final class AppModel: RecordOrchestrationHost {
     /// 批次键：RecordOrchestration 入队后按顺序对齐 pendingDrafts 尾部。
     var refinedGuesses: [Int: ([CategoryGuess], String?)]?
 
-    /// 把一次云端分类结果落到草稿上（**唯一实现**，单条与批量共用）。
-    ///
-    /// 判定规则在 `SmartCategorizer.adoption`（纯函数、可测）：
-    ///   · 高把握且与规则不同 → 直接归类（AI 进入记账闭环）；
-    ///   · 中等把握 → 只给「AI 建议改为 X」一行，等人点头；
-    ///   · 与规则一致或把握不足 → 不动。
+    /// 把一次云端分类结果落到草稿上——逻辑在 `SmartCategorizer.apply`（可测的唯一实现）。
+    /// 关键不变量：auto-adopt 同步 `presentedCategoryName`（学习 before 的来源）。
     @MainActor
     private func applyCloudCategorization(
         _ result: SmartCategorization, to draft: TransactionDraft
     ) -> TransactionDraft {
-        var draft = draft
-        guard let top = result.top, let resolved = categories.first(where: { $0.name == top.name })
-        else { return draft }
-        switch SmartCategorizer.adoption(
-            confidence: top.confidence, topName: top.name, ruleCategory: draft.extraction.category
-        ) {
-        case .auto:
-            // 仍然可撤销——确认卡上分类可改，改了会记住（学习闭环）。
-            draft.resolvedCategoryID = resolved.id
-            draft.pendingAIRecommendation = nil
-            draft.notes.append(
-                "AI 归为「\(top.name)」（把握 \(Int((top.confidence * 100).rounded()))%"
-                    + (result.reason.map { "，\($0)" } ?? "") + "）"
-            )
-        case .suggest:
-            draft.pendingAIRecommendation = resolved.id
-            draft.notes.append("AI 建议改成「\(top.name)」（\(result.reason ?? "比本机规则更有把握")）。")
-        case .none:
-            break
-        }
-        return draft
+        (try? SmartCategorizer.apply(result, to: draft, categories: categories)) ?? draft
     }
 
     func categoryReason(forDraftAt index: Int, total: Int) -> String? {
@@ -4637,6 +4613,23 @@ final class AppModel: RecordOrchestrationHost {
         // 说得出"昨天"时解析器已经会落到昨天；说不出来时就要靠这里改。
         if let date { draft.resolvedDate = date }
         pendingDrafts[index].draft = draft
+    }
+
+    /// 采纳 AI 建议分类（建议行 / 备选行共用）：走 `SmartCategorizer.adoptSuggested`
+    /// 唯一实现——同步展示预测（学习 before 来源）+ 清空建议。
+    @MainActor
+    func adoptSuggestedCategory(_ id: UUID, suggested: CategoryID, name: String) {
+        guard let index = pendingDraftIndex(id) else { return }
+        pendingDrafts[index].draft = SmartCategorizer.adoptSuggested(
+            pendingDrafts[index].draft, categoryName: name
+        )
+        // adoptSuggested 用 pendingAIRecommendation 作为落库分类；备选行没有挂建议时
+        // （"也可能是 Y"来自云端第二猜测）需要显式设置。
+        if pendingDrafts[index].draft.resolvedCategoryID != suggested {
+            var draft = pendingDrafts[index].draft
+            draft.resolvedCategoryID = suggested
+            pendingDrafts[index].draft = draft
+        }
     }
 
     /// 丢弃队列里某一笔。
@@ -6593,7 +6586,8 @@ struct RootView: View {
                         .foregroundStyle(.secondary)
                     Spacer()
                     Button {
-                        model.updatePendingDraft(entry.id, amountMinor: nil, categoryID: pending, accountID: nil)
+                        // 采纳 = 展示预测切换为 AI 分类（学习 before 来源），走唯一实现。
+                        model.adoptSuggestedCategory(entry.id, suggested: pending, name: target.name)
                     } label: {
                         Text("采纳").font(YZTypography.meta.weight(.semibold))
                             // 触控目标 ≥44pt（Apple HIG 下限）：controlSize(.small) 的 intrinsic 高度偏小。
@@ -6613,7 +6607,7 @@ struct RootView: View {
                let target = model.categories.first(where: { $0.name == second.name }),
                current != target.name {
                 Button {
-                    model.updatePendingDraft(entry.id, amountMinor: nil, categoryID: target.id, accountID: nil)
+                    model.adoptSuggestedCategory(entry.id, suggested: target.id, name: target.name)
                 } label: {
                     Label("也可能是 \(target.name)", systemImage: "arrow.triangle.2.circlepath")
                         .font(YZTypography.meta)

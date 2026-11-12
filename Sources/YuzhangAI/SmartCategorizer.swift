@@ -1,4 +1,5 @@
 import Foundation
+import YuzhangDomain
 
 // 云端智能分类（2026-10-19 用户拍板：AI 功能默认由云端 LLM 承载，用户自配 LLM；
 // 本地规则降为离线回落）。
@@ -194,5 +195,63 @@ public struct SmartCategorizer: Sendable {
         if confidence >= autoAdoptThreshold { return .auto }
         if confidence >= adoptThreshold { return .suggest }
         return .none
+    }
+}
+
+// MARK: - 预测落草稿（auto-adopt / suggest 采纳的唯一实现）
+
+public extension SmartCategorizer {
+    enum ApplyError: Error, Equatable {
+        /// 模型给的分类名不在本机名单里（幻觉类目，外键进不了账本）。
+        case unknownCategory(String)
+    }
+
+    /// 把一次云端分类结果落到草稿上。
+    ///
+    /// **关键不变量**：凡是"展示给用户的预测值"变了的地方，必须同步
+    /// `extraction.category`——学习事件的 before 唯一来源就是它。
+    /// 漏掉会导致：AI 改判后用户**同意**，事件却记成一次纠正
+    /// （修改率虚高 + 归咎对象错成规则值），两条学习通道全被污染。
+    ///
+    /// - `.auto`：直接换分类 + 同步预测 + note 说明（可见性红线）
+    /// - `.suggest`：挂 pendingAIRecommendation 等人点头；预测值**不**同步
+    ///   （此刻展示的仍是规则分类），点头时走 `adoptSuggested`
+    /// - `.none`：不动
+    static func apply(
+        _ result: SmartCategorization, to draft: TransactionDraft,
+        categories: [CategoryRecord]
+    ) throws -> TransactionDraft {
+        var draft = draft
+        guard let top = result.top,
+              let resolved = categories.first(where: { $0.name == top.name })
+        else { return draft }
+        switch adoption(confidence: top.confidence, topName: top.name, ruleCategory: draft.extraction.category) {
+        case .auto:
+            draft.resolvedCategoryID = resolved.id
+            // 展示给用户的预测换成 AI 分类（学习 before 的来源，见字段注释）。
+            draft.presentedCategoryName = top.name
+            draft.pendingAIRecommendation = nil
+            let percent = Int((top.confidence * 100).rounded())
+            draft.notes.append(
+                "AI 归为「\(top.name)」（把握 \(percent)%"
+                    + (result.reason.map { "，\($0)" } ?? "") + "）"
+            )
+        case .suggest:
+            draft.pendingAIRecommendation = resolved.id
+            draft.notes.append("AI 建议改成「\(top.name)」（\(result.reason ?? "比本机规则更有把握")）。")
+        case .none:
+            break
+        }
+        return draft
+    }
+
+    /// 用户点了「采纳」AI 建议后的草稿更新（预测值同步 + 建议清空）。
+    /// 名单里找不到该分类名时原样返回（调用方界面上自会显示找不到，不静默换分类）。
+    static func adoptSuggested(_ draft: TransactionDraft, categoryName: String) -> TransactionDraft {
+        var draft = draft
+        draft.resolvedCategoryID = draft.pendingAIRecommendation
+        draft.presentedCategoryName = categoryName
+        draft.pendingAIRecommendation = nil
+        return draft
     }
 }

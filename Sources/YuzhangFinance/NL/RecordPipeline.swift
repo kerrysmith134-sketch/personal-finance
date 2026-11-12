@@ -656,7 +656,10 @@ public final class RecordPipeline: Sendable {
                 aiProposedMerchant: draft.extraction.merchant != nil,
                 aiProposedType: draft.extraction.type != nil,
                 // 这条分类是不是"学到的词"判的——决定它被推翻时该收窄哪条学习
-                learnedKeyword: draft.matchedLearnedKeyword
+                learnedKeyword: draft.matchedLearnedKeyword,
+                // 确认卡上展示给用户的预测（auto-adopt / 采纳后会换成 AI 分类）——
+                // 学习 before 必须取它，否则"AI 改判后用户同意"被记成一次纠正。
+                displayedCategoryName: draft.presentedCategoryName
             ),
             occurredAt: clock.now(),
             modality: CorrectionSensor.modality(for: source),

@@ -46,9 +46,13 @@ public enum CorrectionSensor {
         // "内置词典判错"与"我学到的词错了"，而这两者该收到完全不同的处置
         // （前者改进解析，后者收窄/撤销那条学习）。
         if confirmed.aiProposedCategory {
+            // before 取**展示给用户的预测**（presentedCategoryName）：
+            // auto-adopt / 建议采纳会把展示值换成 AI 分类——取原始抽取值的话，
+            // "AI 改判后用户同意"会被记成一次纠正（修改率虚高 + 归咎对象错成规则值）。
+            let displayedBefore = confirmed.displayedCategoryName ?? predicted.category
             changes.append(FieldChange(
                 field: InsightEngine.fieldName("category", learnedKeyword: confirmed.learnedKeyword),
-                before: predicted.category,
+                before: displayedBefore,
                 after: confirmed.categoryName,
                 origin: .aiPrediction,
                 // 预测时的数值置信度：标定（第 9 项）要"按置信度分桶的修改率"，
@@ -102,6 +106,9 @@ public enum CorrectionSensor {
         public let aiProposedType: Bool
         /// 这条分类建议是否来自**用户学到的词**（是的话记下是哪个词）。
         public let learnedKeyword: String?
+        /// 确认卡上**展示给用户的**分类预测（auto-adopt / 建议采纳后的名字）。
+        /// nil = 未切换过，before 退回原始抽取值。
+        public let displayedCategoryName: String?
 
         public init(
             amountMinor: Int64?,
@@ -112,7 +119,8 @@ public enum CorrectionSensor {
             aiProposedCategory: Bool,
             aiProposedMerchant: Bool,
             aiProposedType: Bool,
-            learnedKeyword: String? = nil
+            learnedKeyword: String?,
+            displayedCategoryName: String? = nil
         ) {
             self.amountMinor = amountMinor
             self.categoryName = categoryName
@@ -123,6 +131,7 @@ public enum CorrectionSensor {
             self.aiProposedMerchant = aiProposedMerchant
             self.aiProposedType = aiProposedType
             self.learnedKeyword = learnedKeyword
+            self.displayedCategoryName = displayedCategoryName
         }
     }
 
