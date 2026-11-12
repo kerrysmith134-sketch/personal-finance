@@ -1379,16 +1379,46 @@ struct AIRunsScreen: View {
                     description: Text("本地规则引擎不联网，所以不会产生这里记录。开启云端 AI 后每次调用都会留档。")
                 )
             } else {
+                // 近 7 天模板契约回落率：v2/v3 上线后的关键观测面——
+                // 模型写不好模板会静默退回本地，没有这行就只能猜"AI 为什么时灵时不灵"。
+                let stats = AIRunDiagnostics.templateContractStats(
+                    in: model.recentAIRuns, now: Date(), windowDays: 7
+                )
+                if let summary = stats.summary {
+                    HStack(spacing: 8) {
+                        Image(systemName: stats.failed > 0 ? "exclamationmark.triangle" : "checkmark.seal")
+                            .foregroundStyle(stats.failed > 0 ? Color.orange : Color.green)
+                        Text(summary).font(YZTypography.meta).foregroundStyle(.secondary)
+                        Spacer()
+                    }
+                    .padding(YZSpacing.medium)
+                    .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
+                }
                 ForEach(model.recentAIRuns, id: \.id) { run in
                     VStack(alignment: .leading, spacing: 2) {
                         HStack {
                             Text(run.model).font(YZTypography.meta)
+                            // 契约徽章：区分 v2/v3 模板契约与旧契约（排查回落率用）。
+                            let badge = AIRunDiagnostics.contractBadge(promptVersion: run.promptVersion)
+                            if !badge.isEmpty {
+                                Text(badge).font(YZTypography.meta.weight(.semibold))
+                                    .foregroundStyle(.teal)
+                                    .padding(.horizontal, 6).padding(.vertical, 1)
+                                    .background(Color.teal.opacity(0.12), in: Capsule())
+                            }
                             Spacer()
-                            Text(run.status.rawValue).font(YZTypography.meta)
-                                .foregroundStyle(run.status == .completed ? .green : .orange)
+                            let status = AIRunDiagnostics.statusLabel(run)
+                            Text(status.text).font(YZTypography.meta)
+                                .foregroundStyle(status.isError ? Color.orange : Color.green)
                         }
                         Text(DateFormatter.short.string(from: run.startedAt))
                             .font(YZTypography.meta).foregroundStyle(.secondary)
+                        // 失败要能回答"为什么"：此前只显示状态，用户/开发者都靠猜。
+                        if run.status == .failed {
+                            Text(AIRunDiagnostics.failureReason(run))
+                                .font(YZTypography.meta).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                     .frame(minHeight: 44)
                 }

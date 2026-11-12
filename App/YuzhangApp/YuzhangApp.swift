@@ -818,7 +818,8 @@ final class AppModel: RecordOrchestrationHost {
     @MainActor
     func loadAIRuns() async {
         guard let store else { return }
-        recentAIRuns = (try? await store.fetchRecentAIRuns(limit: 10)) ?? []
+        // 100 条：AI 运行记录页的近 7 天模板回落率摘要需要足够样本（10 条不够算一周）。
+        recentAIRuns = (try? await store.fetchRecentAIRuns(limit: 100)) ?? []
     }
 
     /// 分类名查表（refresh 时重建一次）。
