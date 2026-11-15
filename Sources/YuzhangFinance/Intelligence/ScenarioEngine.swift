@@ -1,5 +1,6 @@
 import Foundation
 import YuzhangDomain
+import YuzhangShared
 
 // ScenarioEngine（What-if，P0 #8 的模拟面）+ PlanningEngine（P0 #9）。
 // INV-06：模拟只读，永不写 Ledger；Minimum Cash Path 必算（Sprint 94：中途断裂比终点更重要）。
@@ -78,11 +79,9 @@ public enum ScenarioEngine {
         let deltaDaily = (Double(question.monthlyExpenseDeltaMinor) - Double(question.monthlyIncomeDeltaMinor)) / 30.0
 
         // `Int64(Double)` 越界会 **trap**（不是抛错）：先用 clamping 兜住（C-23）。
+        // 统一走 SafeInt64（约束：`Double(Int64.max)` 实际是 2^63，拿它当边界会放过 2^63 → trap）
         func toMinor(_ value: Double) -> Int64 {
-            guard value.isFinite else { return value.sign == .minus ? Int64.min : Int64.max }
-            if value >= Double(Int64.max) { return Int64.max }
-            if value <= Double(Int64.min) { return Int64.min }
-            return Int64(value.rounded())
+            SafeInt64.convertingSaturating(value.rounded())
         }
         let baseEnd = toMinor(Double(available) + netDailyBase * horizon)
         let scenarioEnd = toMinor(Double(available) + (netDailyBase - deltaDaily) * horizon)
@@ -204,7 +203,7 @@ public enum PlanningEngine {
         }
         var driftDays: Int?
         if let projected {
-            driftDays = Int((projected.timeIntervalSince(deadline) / 86_400).rounded())
+            driftDays = Int(clamping: SafeInt64.convertingSaturating((projected.timeIntervalSince(deadline) / 86_400).rounded()))
         }
         let level: DriftLevel
         let deadlinePassed = deadline < reference

@@ -11,7 +11,7 @@ final class CloudScrubberTests: XCTestCase {
         卡号 6222020200112233445，证件号 11010119900307865X。
         订单号 12345678901234567890。
         """
-        let output = CloudScrubber.scrub(input)
+        let output = try! XCTUnwrap(CloudScrubber.scrub(input))
         XCTAssertTrue(output.contains("3500"), "金额不能被误伤：\(output)")
         XCTAssertFalse(output.contains("13812345678"), "手机号必须被擦掉：\(output)")
         XCTAssertTrue(output.contains("〔手机号〕"), output)
@@ -30,7 +30,7 @@ final class CloudScrubberTests: XCTestCase {
 
     /// 十七位证件号（纯数字结尾）也要被擦。
     func testSeventeenDigitIDIsScrubbed() {
-        let output = CloudScrubber.scrub("证件 110101199003078651")
+        let output = try! XCTUnwrap(CloudScrubber.scrub("证件 110101199003078651"))
         XCTAssertFalse(output.contains("110101199003078651"))
         XCTAssertTrue(output.contains("〔证件号〕") || output.contains("〔卡号〕"), output)
     }

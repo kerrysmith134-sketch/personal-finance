@@ -22,7 +22,9 @@ let package = Package(
     ],
     targets: [
         .target(name: "YuzhangShared"),
-        .target(name: "YuzhangDomain"),
+        // Domain → Shared：复用唯一的**安全算术**实现（SafeInt64），
+        // 避免"金额聚合口径"在两层各写一份（历史上这种重复必然漂移）。
+        .target(name: "YuzhangDomain", dependencies: ["YuzhangShared"]),
         .target(
             name: "YuzhangFinance",
             dependencies: ["YuzhangDomain", "YuzhangTrust", "YuzhangShared"]

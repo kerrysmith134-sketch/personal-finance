@@ -104,7 +104,7 @@ public enum CashFlowTimelineEngine {
         for offset in 1...days {
             // 溢出保护（C-23）：Double→Int64 与累加都可能越界；饱和并留日志，
             // 绝不回绕成一个"看起来正常"的负数。
-            let daily = Int64(clamping: Int64(netDaily.rounded()))
+            let daily = SafeInt64.convertingSaturating(netDaily.rounded())
             let (nextBalance, overflowed) = balance.addingReportingOverflow(daily)
             if overflowed {
                 YuzhangLog.warning("现金流轨迹累加溢出，已饱和到边界")

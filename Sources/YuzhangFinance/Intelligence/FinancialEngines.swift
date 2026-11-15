@@ -183,7 +183,7 @@ public enum SpendingEngine {
         }
         guard baselineTotal > 0 else { return nil } // 数据不足 → 不下结论（D 级数据充分性）
         let scale = Double(baselineDays) / Double(currentDays)
-        let normalized = Int64((Double(currentTotal) * scale).rounded())
+        let normalized = SafeInt64.convertingSaturating((Double(currentTotal) * scale).rounded())
         let delta = normalized - baselineTotal
         let percent = Double(delta) / Double(baselineTotal) * 100
         return BaselineComparison(
@@ -231,12 +231,12 @@ public enum SpendingEngine {
         let scale = baseline.duration > 0 ? current.duration / baseline.duration : 1
         var deltas: [String: Int64] = [:]
         for (name, amount) in currentByCategory {
-            let baselineScaled = Int64((Double(baselineByCategory[name] ?? 0) * scale).rounded())
+            let baselineScaled = SafeInt64.convertingSaturating((Double(baselineByCategory[name] ?? 0) * scale).rounded())
             deltas[name] = amount - baselineScaled
         }
         // 只在基线里出现、本月没有再花的分类，也要算进"减少"（不进贡献榜，但保证口径完整）
         for (name, amount) in baselineByCategory where currentByCategory[name] == nil {
-            deltas[name] = -Int64((Double(amount) * scale).rounded())
+            deltas[name] = -SafeInt64.convertingSaturating((Double(amount) * scale).rounded())
         }
         let positive = deltas.filter { $0.value > 0 }
         let positiveTotal = SafeInt64.sum(positive.values)
@@ -547,8 +547,8 @@ public enum ForecastEngine {
         }
         totals.sort()
         func percentile(_ p: Double) -> Int64 {
-            let idx = Int((p / 100.0 * Double(simulations - 1)).rounded())
-            return Int64(totals[idx].rounded())
+            let idx = min(max(Int((p / 100.0 * Double(simulations - 1)).rounded()), 0), max(0, totals.count - 1))
+            return SafeInt64.convertingSaturating(totals[idx].rounded())
         }
 
         return ExpenseForecast(
@@ -673,7 +673,7 @@ public enum GoalEngine {
         // 观察不足 7 天就不给"月化"结论：把 1 天的净流乘 30 会得到荒唐的月节奏
         // （与"日均消费"那次同源：窗口不足就别外推）。
         if elapsedDays >= 7 {
-            projected = Int64(netPace.rounded())
+            projected = SafeInt64.converting(netPace.rounded())
         } else {
             projected = nil
         }
@@ -682,7 +682,7 @@ public enum GoalEngine {
         let deadlinePassed = goal.deadline.map { $0 < reference } ?? false
         if let deadline = goal.deadline, !deadlinePassed {
             let monthsLeft = max(1.0 / 3.0, deadline.timeIntervalSince(reference) / (30.0 * 86_400))
-            requiredMonthly = Int64((Double(remaining) / monthsLeft).rounded())
+            requiredMonthly = SafeInt64.convertingSaturating((Double(remaining) / monthsLeft).rounded())
         }
 
         if saved >= goal.targetMinor {

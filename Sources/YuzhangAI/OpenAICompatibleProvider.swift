@@ -71,12 +71,16 @@ public final class OpenAICompatibleProvider: LLMGateway, @unchecked Sendable {
         urlRequest.setValue("Bearer \(config.apiKey)", forHTTPHeaderField: "Authorization")
         urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
 
+        // 出网前的最后一道工序：号码类个人信息不出设备。
+        // 脱敏组件不可用时**拒绝出网**（fail closed）——宁可这次不回答，也不发原文。
+        guard let scrubbed = CloudScrubber.scrub(request.userContent) else {
+            throw LLMGatewayError.sanitizationUnavailable
+        }
         let body = ChatRequest(
             model: config.model,
             messages: [
                 .init(role: "system", content: request.systemPrompt),
-                // 出网前的最后一道工序：号码类个人信息不出设备（CloudScrubber 顶部的边界说明）
-                .init(role: "user", content: CloudScrubber.scrub(request.userContent)),
+                .init(role: "user", content: scrubbed),
             ],
             temperature: 0, // 结构化抽取需要确定性，温度 0
             response_format: .init(type: "json_object"),

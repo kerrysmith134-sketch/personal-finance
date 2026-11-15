@@ -67,6 +67,8 @@ public enum LLMGatewayError: Error, Sendable {
     case httpFailure(status: Int)
     /// 模型明确拒绝回答（重试无用）。
     case refusal
+    /// 本机脱敏组件不可用 → 这次请求**没有发出**（隐私保护优先；重试无用，需修复组件）。
+    case sanitizationUnavailable
 
     /// 是否值得重试：限流与 5xx 可重试，鉴权/地址错误重试没有意义。
     public var isRetryable: Bool {
@@ -75,7 +77,7 @@ public enum LLMGatewayError: Error, Sendable {
             return status == 429 || (500..<600).contains(status)
         case .providerUnavailable, .malformedResponse:
             return true
-        case .schemaViolation, .refusal:
+        case .schemaViolation, .refusal, .sanitizationUnavailable:
             return false
         }
     }
@@ -114,6 +116,8 @@ extension LLMGatewayError: CustomStringConvertible {
             }
         case .refusal:
             return "模型拒绝回答"
+        case .sanitizationUnavailable:
+            return "本机脱敏组件不可用，这次没有把内容发送到云端（隐私保护优先）"
         }
     }
 }

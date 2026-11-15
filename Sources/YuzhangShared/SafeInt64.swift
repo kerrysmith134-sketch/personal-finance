@@ -35,6 +35,39 @@ public enum SafeInt64 {
         return total
     }
 
+    /// **Double → Int64 的安全转换**（NaN/∞/越界 → nil，绝不 trap）。
+    ///
+    /// 为什么不能写 `Int64(x.rounded())`：`Int64(Double)` 在 NaN、∞ 或超出
+    /// `[-2^63, 2^63)` 时是 **trap 而不是抛错**——这是项目里已经崩过的同一类问题
+    /// （模型输出/小票文本/CSV 都可控）。
+    /// ⚠️ 上界必须用严格的 `2^63`：`Double(Int64.max)` 实际等于 2^63（向上舍入），
+    /// 拿它当边界仍会放过恰好 2^63 的值。
+    public static func converting(_ value: Double) -> Int64? {
+        guard value.isFinite else { return nil }
+        let twoTo63 = 9_223_372_036_854_775_808.0
+        guard value >= -twoTo63, value < twoTo63 else { return nil }
+        return Int64(value)
+    }
+
+    /// 同上但**饱和**：越界钳到边界（用于"宁可给夹紧的派生数也不能崩"的展示口径）。
+    public static func convertingSaturating(_ value: Double) -> Int64 {
+        guard !value.isNaN else { return 0 }
+        if value == .infinity { return .max }
+        if value == -.infinity { return .min }
+        let twoTo63 = 9_223_372_036_854_775_808.0
+        if value >= twoTo63 { return .max }
+        if value <= -twoTo63 { return .min }
+        return Int64(value)
+    }
+
+    /// 两个 Int64 之差的绝对值（差溢出也安全）。
+    /// 不能写 `abs(a - b)`：减法本身可溢出，`abs(Int64.min)` 还会再 trap。
+    public static func differenceMagnitude(_ a: Int64, _ b: Int64) -> UInt64 {
+        let (diff, overflow) = a.subtractingReportingOverflow(b)
+        if overflow { return UInt64(Int64.max) + 1 }   // 2^63
+        return diff.magnitude
+    }
+
     /// 乘法并饱和（金额 × 笔数这类聚合才用；普通金额运算仍走 MoneyCalculator 的抛错口径）。
     public static func multiplying(_ a: Int64, _ b: Int64) -> Int64 {
         let (product, overflow) = a.multipliedReportingOverflow(by: b)

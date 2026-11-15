@@ -383,7 +383,7 @@ public enum DecisionEngine {
         var breachDate: Date?
         var recoveryDate: Date?
         for day in 1...max(1, days) {
-            balance -= Int64(dailyPace.rounded())
+            balance = SafeInt64.subtracting(balance, SafeInt64.convertingSaturating(dailyPace.rounded()))
             let date = calendar.date(byAdding: .day, value: day, to: reference) ?? reference
             if balance < minimum {
                 minimum = balance

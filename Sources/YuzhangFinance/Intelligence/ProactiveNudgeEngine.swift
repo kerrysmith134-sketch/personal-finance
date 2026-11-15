@@ -171,6 +171,9 @@ public enum ProactiveNudgeEngine {
             calendar.date(byAdding: .day, value: dayOfMonth, to: lastMonthStart) ?? lastMonthEnd,
             lastMonthEnd
         )
+        // `DateInterval(start:end:)` 在 end < start 时**trap**（不是抛错）：
+        // 时钟回拨/注入时钟时可达 → 构造前先守卫。
+        guard sameLengthEnd >= lastMonthStart, now >= thisMonthStart else { return [] }
         let currentInterval = DateInterval(start: thisMonthStart, end: now)
         let baselineInterval = DateInterval(start: lastMonthStart, end: sameLengthEnd)
         guard currentInterval.duration > 0, baselineInterval.duration > 0 else { return [] }
@@ -222,11 +225,11 @@ public enum ProactiveNudgeEngine {
             nudges.append(ProactiveNudge(
                 id: "categorySpike:\(categoryID.rawValue.uuidString):\(monthKey(now, calendar))",
                 kind: .categorySpike,
-                headline: "「\(name)」比上月同期高 \(Int(percent.rounded()))%",
+                headline: "「\(name)」比上月同期高 \(Int(clamping: SafeInt64.convertingSaturating(percent.rounded())))%",
                 detail: "本月至今 \(MoneyText.format(minor: currentMinor))，上月同期 \(MoneyText.format(minor: baselineMinor))"
                     + "（多 \(MoneyText.format(minor: deltaMinor))）。",
                 actionHint: "想控的话，在「我的 · 预算」里给它一个额度，语账会在花得偏快时提醒。",
-                severity: min(100, 40 + Int(percent)),
+                severity: min(100, 40 + Int(clamping: SafeInt64.convertingSaturating(percent))),
                 evidence: Array(evidence)
             ))
         }

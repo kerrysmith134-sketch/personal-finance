@@ -3200,8 +3200,11 @@ final class AppModel: RecordOrchestrationHost {
                     totalMinor: amount,
                     isRetail: kind == .retail,
                     categories: categoryOptions,
+                    // **不能**用 `Dictionary(uniqueKeysWithValues:)`：categories.name 在 schema
+                    // 里没有 UNIQUE 约束（只有应用层去重），一旦库里出现同名分类就是
+                    // "Fatal error: Duplicate values for key" 直接崩。保留第一个即可。
                     categoryIDsByName: Dictionary(
-                        uniqueKeysWithValues: categories.map { ($0.name, $0.id) }
+                        categories.map { ($0.name, $0.id) }, uniquingKeysWith: { first, _ in first }
                     ),
                     fallbackCategoryName: CategoryFallback.name,
                     gateway: buildAgentGateway(),
@@ -3940,7 +3943,7 @@ final class AppModel: RecordOrchestrationHost {
         recurring.filter { $0.kind == .subscription }.map { series in
             let monthly = Double(series.medianAmountMinor) * 30.0 / Double(max(1, series.intervalDays))
             return (name: merchantNames[series.merchantID] ?? "订阅",
-                    monthlyMinor: Int64(monthly.rounded()),
+                    monthlyMinor: SafeInt64.convertingSaturating(monthly.rounded()),
                     nextCharge: series.nextExpectedAt)
         }
         .sorted { $0.nextCharge < $1.nextCharge }

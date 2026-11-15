@@ -139,7 +139,7 @@ public enum InsightFactBuilder {
                 sum + Double(series.medianAmountMinor) * 30.0 / Double(max(1, series.intervalDays))
             }
             let next = subscriptions.min { $0.nextExpectedAt < $1.nextExpectedAt }
-            var text = "订阅 \(subscriptions.count) 项，合计每月约 \(money(Int64(monthly.rounded())))"
+            var text = "订阅 \(subscriptions.count) 项，合计每月约 \(money(SafeInt64.convertingSaturating(monthly.rounded())))"
             if let next {
                 text += "；最近一项 \(money(next.medianAmountMinor)) 在 "
                     + DateText.monthDay(next.nextExpectedAt, timeZone: timeZone) + " 扣款"

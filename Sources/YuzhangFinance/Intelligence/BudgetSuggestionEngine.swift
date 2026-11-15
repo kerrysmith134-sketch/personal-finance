@@ -144,11 +144,11 @@ public enum BudgetSuggestionEngine {
         // 收入未知时**不做上限**（不编一个收入出来）。
         let goalCommitment = goals.compactMap {
             GoalEngine.progress(goal: $0, transactions: transactions, reference: now).requiredMonthlyMinor
-        }.reduce(Int64(0), +)
+        }.reduce(Int64(0)) { SafeInt64.adding($0, $1) }
         let monthlyIncome: Int64? = {
             guard let incomeModel, incomeModel.currency == currency, incomeModel.medianAmountMinor > 0 else { return nil }
             let days = max(14, incomeModel.medianIntervalDays)
-            return Int64((Double(incomeModel.medianAmountMinor) * 30.0 / Double(days)).rounded())
+            return SafeInt64.convertingSaturating((Double(incomeModel.medianAmountMinor) * 30.0 / Double(days)).rounded())
         }()
         let available: Int64? = monthlyIncome.map { max(0, $0 - goalCommitment) }
 
@@ -156,12 +156,12 @@ public enum BudgetSuggestionEngine {
         var scaled = false
         var finalSuggestions = suggestions
         if let available, available > 0 {
-            let total = suggestions.reduce(Int64(0)) { $0 + $1.suggestedMinor }
+            let total = SafeInt64.sum(suggestions.map(\.suggestedMinor))
             if total > available {
                 scaled = true
                 finalSuggestions = suggestions.map { suggestion in
                     let share = Double(suggestion.suggestedMinor) / Double(total)
-                    let scaledMinor = humanRounding(forMinor: Int64((Double(available) * share).rounded()))
+                    let scaledMinor = humanRounding(forMinor: SafeInt64.convertingSaturating((Double(available) * share).rounded()))
                     return BudgetSuggestion(
                         categoryID: suggestion.categoryID, categoryName: suggestion.categoryName,
                         suggestedMinor: max(0, scaledMinor),

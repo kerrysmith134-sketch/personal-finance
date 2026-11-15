@@ -42,7 +42,7 @@ final class Round40to43Tests: XCTestCase {
 
     // 第 43 轮：模式表必须全部编译成功——少一条 = 某类号码静默不擦。
     func testAllPatternsCompile() {
-        XCTAssertTrue(CloudScrubber.compileVerified,
+        XCTAssertTrue(CloudScrubber.isAvailable,
                       "有模式没编译成功：号码类 PII 会从缝里漏出去")
     }
 }

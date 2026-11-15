@@ -31,11 +31,17 @@ public enum CloudScrubber {
     }()
 
     /// 编译成功的条数必须与模式表一致——少一条 = 某类号码**静默不擦**。
-    /// 这是隐私承诺的裂缝，必须启动即炸，不能静默降级（与 SafeRegex 同一纪律）。
-    static var compileVerified: Bool { compiled.count == patternTexts.count }
+    ///
+    /// 处置策略（2026-11-15 调整）：**fail closed，而不是启动即崩**。
+    /// 原实现用 `precondition`——正则编译失败会让整个 App 在**每次云端调用时崩掉**，
+    /// 代价与收益不成比例：隐私要的是"不发出去"，不是"炸掉 App"。
+    /// 现在 `scrub` 在不可用时返回 nil，唯一出网点直接拒绝这次云端请求
+    /// （用户侧看到"脱敏组件不可用"的降级，而不是闪退）。
+    public static var isAvailable: Bool { compiled.count == patternTexts.count }
 
-    public static func scrub(_ text: String) -> String {
-        precondition(compileVerified, "CloudScrubber 有模式编译失败——号码类 PII 将静默漏擦")
+    /// 脱敏；**组件不可用时返回 nil**（调用方必须放弃这次云端请求，不能发原文）。
+    public static func scrub(_ text: String) -> String? {
+        guard isAvailable else { return nil }
         var result = text
         for (regex, replacement) in compiled {
             result = regex.stringByReplacingMatches(

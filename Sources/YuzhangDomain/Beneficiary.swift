@@ -1,4 +1,5 @@
 import Foundation
+import YuzhangShared
 
 // 身份标签：*"这笔钱是给我儿子花的"*。
 //
@@ -86,7 +87,7 @@ public struct BeneficiarySummary: Hashable, Sendable {
     public let currency: CurrencyCode
 
     /// 打了标签的合计。
-    public var attributedMinor: Int64 { perTag.reduce(0) { $0 + $1.amountMinor } }
+    public var attributedMinor: Int64 { SafeInt64.sum(perTag.map(\.amountMinor)) }
 
     public init(
         perTag: [(tag: BeneficiaryTag, amountMinor: Int64, count: Int)],
@@ -151,12 +152,15 @@ public enum BeneficiaryEngine {
             guard transaction.amount.currency == currency else { continue }
             if let period, !containsHalfOpen(transaction.occurredAt, period) { continue }
             guard let tagID = transaction.beneficiaryTagID else {
-                unattributed += transaction.amount.minorUnits
+                // 巨款会溢出：聚合必须饱和（崩溃报告同类问题）
+                unattributed = SafeInt64.adding(unattributed, transaction.amount.minorUnits)
                 unattributedCount += 1
                 continue
             }
             let existing = totals[tagID] ?? (0, 0)
-            totals[tagID] = (existing.amount + transaction.amount.minorUnits, existing.count + 1)
+            totals[tagID] = (
+                SafeInt64.adding(existing.amount, transaction.amount.minorUnits), existing.count + 1
+            )
         }
         let perTag = tags.compactMap { tag -> (BeneficiaryTag, Int64, Int)? in
             guard let entry = totals[tag.id] else { return nil }

@@ -70,13 +70,13 @@ public enum DebtEngine {
             balance = balance + interest - payment
         }
         guard totalInterest.isFinite else { return nil }
-        let paymentMinor = Int64(payment.rounded())
-        let interestMinor = Int64(totalInterest.rounded())
+        let paymentMinor = SafeInt64.convertingSaturating(payment.rounded())
+        let interestMinor = SafeInt64.convertingSaturating(totalInterest.rounded())
         return AmortizationPlan(
             monthlyPaymentMinor: paymentMinor,
             months: months,
             totalInterestMinor: interestMinor,
-            totalPaidMinor: principalMinor + interestMinor,
+            totalPaidMinor: SafeInt64.adding(principalMinor, interestMinor),
             annualRatePercent: annualRatePercent,
             principalMinor: principalMinor
         )
@@ -106,14 +106,15 @@ public enum DebtEngine {
         balance -= Double(prepayMinor)
         guard balance > 0 else {
             // 一次性还清
+            let paidInterest = SafeInt64.convertingSaturating(interestPaid.rounded())
             let plan = AmortizationPlan(
                 monthlyPaymentMinor: baseline.monthlyPaymentMinor, months: atMonth,
-                totalInterestMinor: Int64(interestPaid.rounded()),
-                totalPaidMinor: principalMinor + Int64(interestPaid.rounded()),
+                totalInterestMinor: paidInterest,
+                totalPaidMinor: SafeInt64.adding(principalMinor, paidInterest),
                 annualRatePercent: annualRatePercent, principalMinor: principalMinor
             )
             return PrepaymentOutcome(
-                interestSavedMinor: baseline.totalInterestMinor - plan.totalInterestMinor,
+                interestSavedMinor: SafeInt64.subtracting(baseline.totalInterestMinor, plan.totalInterestMinor),
                 monthsSaved: months - atMonth, baseline: baseline, afterPrepayment: plan
             )
         }
@@ -127,16 +128,17 @@ public enum DebtEngine {
             balance = balance + interest - payment
             remainingMonths += 1
         }
+        let planInterest = SafeInt64.convertingSaturating(totalInterest.rounded())
         let plan = AmortizationPlan(
             monthlyPaymentMinor: baseline.monthlyPaymentMinor,
             months: atMonth + remainingMonths,
-            totalInterestMinor: Int64(totalInterest.rounded()),
-            totalPaidMinor: Int64((Double(principalMinor) + totalInterest).rounded()),
+            totalInterestMinor: planInterest,
+            totalPaidMinor: SafeInt64.convertingSaturating((Double(principalMinor) + totalInterest).rounded()),
             annualRatePercent: annualRatePercent,
             principalMinor: principalMinor
         )
         return PrepaymentOutcome(
-            interestSavedMinor: baseline.totalInterestMinor - plan.totalInterestMinor,
+            interestSavedMinor: SafeInt64.subtracting(baseline.totalInterestMinor, plan.totalInterestMinor),
             monthsSaved: months - plan.months,
             baseline: baseline, afterPrepayment: plan
         )

@@ -305,7 +305,7 @@ public extension RecurringEngine {
             result.append(VerifiedSaving(
                 merchantID: item.merchantID,
                 kind: item.kind,
-                annualMinor: Int64(annual.rounded()),
+                annualMinor: SafeInt64.convertingSaturating(annual.rounded()),
                 lastSeenAt: item.lastOccurredAt
             ))
         }

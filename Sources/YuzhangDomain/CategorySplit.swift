@@ -1,4 +1,5 @@
 import Foundation
+import YuzhangShared
 
 // 分类拆分（阶段 3）：**一笔支付 × 多个分类**。
 //
@@ -47,8 +48,9 @@ public enum CategorySplitRule {
     public static func isConsistent(splits: [CategorySplit], transactionTotalMinor: Int64) -> Bool {
         guard !splits.isEmpty else { return false }
         guard splits.allSatisfy({ $0.amountMinor > 0 }) else { return false }
-        let sum = splits.reduce(0) { $0 + $1.amountMinor }
-        return abs(sum - transactionTotalMinor) <= toleranceMinor
+        let sum = SafeInt64.sum(splits.map(\.amountMinor))
+        // abs(sum - total) 本身可溢出、abs(Int64.min) 还会 trap → 用安全差幅
+        return SafeInt64.differenceMagnitude(sum, transactionTotalMinor) <= UInt64(toleranceMinor)
     }
 
     /// 把舍入尾差吸收掉，使合计**精确**等于交易金额。
@@ -60,11 +62,12 @@ public enum CategorySplitRule {
     ) -> [CategorySplit] {
         guard let largestIndex = splits.indices.max(by: { splits[$0].amountMinor < splits[$1].amountMinor })
         else { return splits }
-        let sum = splits.reduce(0) { $0 + $1.amountMinor }
-        let residual = transactionTotalMinor - sum
-        guard residual != 0, abs(residual) <= toleranceMinor else { return splits }
+        let sum = SafeInt64.sum(splits.map(\.amountMinor))
+        let residual = SafeInt64.subtracting(transactionTotalMinor, sum)
+        guard residual != 0,
+              SafeInt64.differenceMagnitude(residual, 0) <= UInt64(toleranceMinor) else { return splits }
         var adjusted = splits
-        let corrected = adjusted[largestIndex].amountMinor + residual
+        let corrected = SafeInt64.adding(adjusted[largestIndex].amountMinor, residual)
         // 不许把最大的一份调成 0 或负数（那说明输入本身已经不合理）
         guard corrected > 0 else { return splits }
         adjusted[largestIndex] = CategorySplit(
@@ -108,13 +111,13 @@ public enum CategorySplitRule {
         }
         // 条目合计与交易金额的差额（优惠券/未识别条目/脚注）→ 归到最大的一份，
         // 保证"合计 == 交易金额"这条硬规则成立；差额过大则整笔不拆（返回空）。
-        let sum = splits.reduce(0) { $0 + $1.amountMinor }
-        let gap = transactionTotalMinor - sum
+        let sum = SafeInt64.sum(splits.map(\.amountMinor))
+        let gap = SafeInt64.subtracting(transactionTotalMinor, sum)
         if gap != 0 {
             guard let largestIndex = splits.indices.max(by: { splits[$0].amountMinor < splits[$1].amountMinor }),
-                  splits[largestIndex].amountMinor + gap > 0,
-                  // 差额超过总额的一半说明条目根本没读对，别硬凑
-                  abs(gap) <= max(transactionTotalMinor / 2, 100)
+                  SafeInt64.adding(splits[largestIndex].amountMinor, gap) > 0,
+                  // 差额超过总额的一半说明条目根本没读对，别硬凑（差幅用安全实现）
+                  SafeInt64.differenceMagnitude(gap, 0) <= UInt64(max(SafeInt64.subtracting(transactionTotalMinor, transactionTotalMinor / 2), 100))
             else { return [] }
             splits[largestIndex] = CategorySplit(
                 categoryID: splits[largestIndex].categoryID,

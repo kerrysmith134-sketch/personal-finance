@@ -68,13 +68,14 @@ final class LargeLedgerMemoryTests: XCTestCase {
         XCTAssertEqual(snapshot.ledgerVersion, 1)
 
         let after = residentBytes()
-        let deltaMB = Double(after &- baseline) / (1024 * 1024)
+        // 用**有符号**差：分配器可能归还页面使 after < baseline，
+        // 此时 `after &- baseline` 会回绕成天文数字（实测出现 17 PB，导致误报）。
+        let deltaBytes = Double(after) - Double(baseline)
+        let deltaMB = max(0, deltaBytes) / (1024 * 1024)
         // 打印出来：这是**实测值**，不是猜的。门禁只做量级守卫。
         print("[LargeLedgerMemoryTests] 10 万笔（交易+事件同时在内存）常驻增量 ≈ \(String(format: "%.1f", deltaMB)) MB")
-
-        // 当前常驻可能因分配器归还而略降；用有符号差，并接受"没有增长"（数据放得下）
-        let deltaBytes = Double(after) - Double(baseline)
-        XCTAssertGreaterThanOrEqual(deltaBytes, 0, "10 万笔构建后常驻内存不应减少（读数无效）")
+        // 只守量级上界：常驻内存受系统压力/分配器归还影响，两次读数之差**不是**内存占用的精确值。
+        // 早期版本还断言"必须增长"，那会在机器空闲时误报（读数无效≠内存有问题）。
         XCTAssertLessThan(
             deltaMB, 600,
             "10 万笔常驻增量 \(String(format: "%.1f", deltaMB)) MB 超过量级上界——"
