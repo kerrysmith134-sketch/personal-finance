@@ -4,7 +4,7 @@ import Foundation
 // 001 基线对应 Migrations/001_initial.sql；两处必须同步维护（测试校验一致性）。
 
 enum Migrations {
-    static let latestVersion: Int64 = 29
+    static let latestVersion: Int64 = 30
 
     static let migration001 = """
     -- 语账 Ledger 基线（Truth 表族 + 版本表）
@@ -286,6 +286,14 @@ enum Migrations {
             ])
         }
 
+        if current < 30 {
+            // 030：执行信封（PRD v3 / docs/37 S1）。
+            // 代理动作此前散落在 AppModel 里，没有统一的授权/验证/撤销语义；
+            // 信封把"一次代理动作"变成可校验的值 + 状态机 + 审计行（INV-21/22）。
+            // 表数约束（docs/03 封顶 35–45）：本迁移只加 2 张表，替代零散的动作记录。
+            try applyStep(db, migration030ActionEnvelopes, toVersion: 30)
+        }
+
         // **每次打开都对账与校验**（不只升级时）：
         //  · 表重建类迁移会连带丢掉旧索引，而已经升到最新版的库不会重跑迁移——
         //    只靠迁移修不回来（版本号早就是 19 了）。
@@ -294,6 +302,39 @@ enum Migrations {
         try reconcileIndexes(db)
         try verifySchema(db)
     }
+
+    static let migration030ActionEnvelopes = """
+    CREATE TABLE IF NOT EXISTS action_envelopes (
+        id TEXT PRIMARY KEY,
+        capability TEXT NOT NULL,
+        intent TEXT NOT NULL,
+        evidence_json TEXT NOT NULL,
+        impact_json TEXT NOT NULL,
+        preview_text TEXT NOT NULL,
+        autonomy_level TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        undo_json TEXT,
+        state TEXT NOT NULL,
+        idempotency_key TEXT NOT NULL UNIQUE,
+        failure_reason TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        authorized_at TEXT,
+        verified_at TEXT,
+        revoked_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_action_envelopes_state ON action_envelopes(state, created_at);
+
+    CREATE TABLE IF NOT EXISTS action_audit (
+        id TEXT PRIMARY KEY,
+        envelope_id TEXT NOT NULL REFERENCES action_envelopes(id),
+        event TEXT NOT NULL,
+        actor TEXT NOT NULL,
+        detail TEXT,
+        created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_action_audit_envelope ON action_audit(envelope_id, created_at);
+    """
 
     /// 期望存在的次级索引。用 `IF NOT EXISTS` 保证幂等（每次打开跑一遍是安全的）。
     static let expectedIndexes: [String] = [
@@ -326,6 +367,7 @@ enum Migrations {
             "beneficiary_tags", "transaction_category_splits",
             "import_batches", "calibration_operations",
             "agent_runs", "agent_tool_results",
+            "action_envelopes", "action_audit",
         ]
         for table in tables {
             let rows = try db.rows(
