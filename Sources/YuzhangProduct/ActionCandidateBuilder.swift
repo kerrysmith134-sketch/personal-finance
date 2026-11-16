@@ -136,6 +136,58 @@ public enum ActionCandidateBuilder {
         )
     }
 
+    // MARK: - 批量改分类：从"学会的映射"里找（G2 的 UI 入口）
+
+    /// 扫描未分类支出，用**学习到的商户→分类映射**确定目标分类；
+    /// 同一目标分类下攒够 ≥2 笔才提议（单笔不值得一张决策卡）。
+    ///
+    /// 为什么用学习映射而不是"随便猜一个"：证据必须是可解释的
+    /// （"你之前把「瑞幸」归到咖啡饮品，这 2 笔也这么归"），否则用户不敢批准。
+    public static func batchCategorizeFromLearnedMappings(
+        transactions: [Transaction],
+        merchantNames: [MerchantID: String],
+        learnedMappings: [(merchant: String, category: String)],
+        categories: [CategoryRecord]
+    ) -> ActionCandidate? {
+        let categoryIDByName = Dictionary(
+            categories.map { ($0.name, $0.id) }, uniquingKeysWith: { first, _ in first }
+        )
+        // 归一化后的商户名 → 分类名（学习表里存的是归一化商户名）
+        var categoryNameByNormalizedMerchant: [String: String] = [:]
+        for mapping in learnedMappings {
+            categoryNameByNormalizedMerchant[MerchantNormalizer.normalize(mapping.merchant)] = mapping.category
+        }
+        var groups: [CategoryID: [(id: TransactionID, previous: String?)]] = [:]
+        for transaction in transactions {
+            guard transaction.countsTowardTotals,
+                  transaction.type == .expense,
+                  transaction.categoryID == nil,
+                  let merchantID = transaction.merchantID,
+                  let merchantName = merchantNames[merchantID] else { continue }
+            let normalized = MerchantNormalizer.normalize(merchantName)
+            guard let categoryName = categoryNameByNormalizedMerchant[normalized],
+                  let categoryID = categoryIDByName[categoryName] else { continue }
+            groups[categoryID, default: []].append((id: transaction.id, previous: nil))
+        }
+        // 挑"能归集的最多那一组"（同分时按 id 稳定排序，避免每次刷新换一张卡）
+        let best = groups
+            .map { (categoryID: $0.key, entries: $0.value) }
+            .sorted { lhs, rhs in
+                if lhs.entries.count != rhs.entries.count { return lhs.entries.count > rhs.entries.count }
+                return lhs.categoryID.rawValue.uuidString < rhs.categoryID.rawValue.uuidString
+            }
+            .first
+        guard let best, let target = categories.first(where: { $0.id == best.categoryID }) else { return nil }
+        return batchCategorize(
+            target: target,
+            transactionIDs: best.entries.map(\.id),
+            previousCategories: Dictionary(
+                uniqueKeysWithValues: best.entries.map { ($0.id, $0.previous) }
+            ),
+            learnedFrom: "学会的商户映射"
+        )
+    }
+
     // MARK: - 建目标（G3）
 
     /// 从"结余能力"生成一个目标候选。
@@ -172,6 +224,50 @@ public enum ActionCandidateBuilder {
             autonomyLevel: "confirm",
             payloadJSON: payload,
             idempotencyKey: "goal-create:\(name):\(targetMinor)"
+        )
+    }
+}
+
+// MARK: - 用户明确指令的候选（语音/文字"存 3 万旅行基金"）
+
+extension ActionCandidateBuilder {
+    /// 用户**明确说**要建目标时使用：不要求"有结余才建议"（那是主动建议的闸门，
+    /// 不该拦住用户的直接指令），但仍要求金额/名字合法。
+    ///
+    /// 幂等键按 120 秒桶派生：两分钟内重复说 = 同一个目标（防双击）；
+    /// 两分钟后再说 = 用户真想再建一个。
+    public static func goalCreateExplicit(
+        name: String, targetMinor: Int64, currency: CurrencyCode,
+        requestText: String, at now: Date
+    ) -> ActionCandidate? {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, targetMinor > 0 else { return nil }
+        struct GoalPayload: Codable {
+            let name: String
+            let targetMinor: Int64
+            let currency: String
+        }
+        let payload = (try? JSONEncoder().encode(GoalPayload(
+            name: trimmed, targetMinor: targetMinor, currency: currency.rawValue
+        ))).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+        let bucket = Int(now.timeIntervalSince1970 / 120)
+        return ActionCandidate(
+            capability: .goalCreate,
+            intent: "建一个「\(trimmed)」目标：\(YZMoney.format(minor: targetMinor))",
+            evidence: [
+                EvidenceRef(
+                    kind: .fact, id: "user-request",
+                    label: "你的原话：「\(requestText)」"
+                ),
+            ],
+            impact: ActionImpact(
+                affectedCount: 1, amountMinorDelta: targetMinor,
+                summary: "新增目标「\(trimmed)」（\(YZMoney.format(minor: targetMinor))）"
+            ),
+            previewText: "建一个「\(trimmed)」目标（\(YZMoney.format(minor: targetMinor))）",
+            autonomyLevel: "confirm",
+            payloadJSON: payload,
+            idempotencyKey: "goal-voice:\(trimmed):\(targetMinor):\(bucket)"
         )
     }
 }

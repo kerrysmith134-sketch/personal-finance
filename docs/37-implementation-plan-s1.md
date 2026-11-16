@@ -184,3 +184,15 @@ public enum ActionOutcome: Sendable, Equatable { case verified(detail: String), 
   在类型层保证；G2/G3 目前经自动用例验收，UI 候选源先接预算建议（下一步接学习映射→批量分类候选）。
 - 未做（明确记录）：订阅"标已取消"（依赖周期验证，S2）；外部执行（P3，需合规/协议）；
   真机 UI 走查（模拟器构建通过，交互需人工过一遍）。
+
+
+---
+
+# S2 进度（滚动更新）
+
+| 项 | 状态 | 证据 |
+| --- | --- | --- |
+| 批量分类候选接入 UI（学习映射，确定性证据） | ✅ | `ActionCandidateBuilder.batchCategorizeFromLearnedMappings`；AppModel 候选优先级：预算 → 批量分类；ActionCandidateBuilderTests 覆盖单笔/未知商户/已分类/收入拒绝 |
+| 语音建目标统一走执行信封（INV-21：消灭 ActionKernel 旁路） | ✅ | `goalCreateExplicit`（不要求"有结余"，幂等键按 120 秒桶）；AppModel.createGoal 改为 propose→authorize（用户指令即授权）→execute→verify；可在 Me 撤销 |
+| 事件驱动触发（写入即评估） | ⏳ | 下一批：LedgerCommand 提交后同步跑候选评估 + ControlTower 唯一入口 |
+| 订阅"标已取消"（等待下周期扣款消失验证） | ⏳ | S2 后段：需要"取消意图 + 验证消失"的持久化语义 |

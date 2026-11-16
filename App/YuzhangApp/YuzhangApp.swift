@@ -3250,20 +3250,27 @@ final class AppModel: RecordOrchestrationHost {
         // 目标名用**意图专用**提取（去掉触发词/金额/日期的残余），商户抽取会把钱的事情说成店铺
         let name = Knowledge.goalName(from: text) ?? "储蓄目标"
         guard let store else { return "存储未就绪" }
-        let kernel = ActionKernel(goals: store, reminders: reminders, clock: clock)
-        // **幂等键绑内容**（B-02 同口径）：`ActionKernel.perform` 的去重靠 `GoalID(actionID)`，
-        // 而 `actionID` 默认值是每次新 UUID——按默认值构造，双击「存 3 万旅行基金」
-        // 会建出两个目标，幂等形同虚设。这里用内容派生（名字+金额+120 秒桶）：
-        // 两分钟内重复提交 = 同一个目标；两分钟后再说一次 = 用户真想再建一个。
-        let action = CreateGoalAction.contentDerived(
+        // **统一走执行信封**（INV-21）：用户的明确指令也算一次"代理动作"，
+        // 必须有证据、有审计、可撤销——不再直接调 ActionKernel 绕过台账。
+        guard let actionRunner else { return "动作执行器还没准备好，请稍后再试" }
+        guard let candidate = ActionCandidateBuilder.goalCreateExplicit(
             name: name, targetMinor: amount.minorUnits,
-            currency: amount.currency ?? .cny, deadline: nil, reference: clock.now()
-        )
-        let outcome = await kernel.perform(action, proof: .approved(actionID: action.actionID))
-        await refresh()
-        switch outcome.status {
-        case .completed: return "已创建目标「\(name)」"
-        default: return "创建失败：\(outcome.reason)"
+            currency: amount.currency ?? .cny, requestText: text, at: clock.now()
+        ) else { return "没识别到有效的目标金额" }
+        do {
+            let proposed = try await actionRunner.propose(try candidate.envelope(at: clock.now()), actor: "user")
+            // 用户这句话就是授权（明确指令），不需要再弹一次确认。
+            _ = try await actionRunner.authorize(id: proposed.envelope.id, at: clock.now(), actor: "user")
+            let step = try await actionRunner.executeAuthorized(
+                id: proposed.envelope.id, at: clock.now(), actor: "runtime"
+            )
+            await refresh()
+            if step.envelope.state == .verified {
+                return "已创建目标「\(name)」（可在「我的 → 它做过什么」里撤销）"
+            }
+            return "创建失败：\(step.envelope.failureReason ?? "原因未知")"
+        } catch {
+            return "创建失败：\(ErrorCopy.message(for: error))"
         }
     }
 
@@ -4126,7 +4133,7 @@ final class AppModel: RecordOrchestrationHost {
             actionAuditByEnvelope = audits
             guard actionInbox.isEmpty else { return }
             let usedKeys = Set(all.map(\.idempotencyKey))
-            guard let candidate = await buildBudgetCandidate(excludingKeys: usedKeys) else { return }
+            guard let candidate = await buildNextActionCandidate(excludingKeys: usedKeys) else { return }
             _ = try await actionRunner.propose(try candidate.envelope(at: clock.now()))
             let refreshed = try await store.fetchActionEnvelopes(limit: 100)
             actionHistory = refreshed
@@ -4135,6 +4142,28 @@ final class AppModel: RecordOrchestrationHost {
             // 决策卡是增强功能：失败不打扰用户（但留日志，便于诊断为什么没出现）
             YuzhangLog.warning("决策卡刷新失败：\(error)")
         }
+    }
+
+    /// 确定性候选（按优先级尝试；每次最多产出 1 条——注意力预算）：
+    /// 1) 预算建议（近几个月有稳定支出、预算缺失或明显不符）；
+    /// 2) 批量改分类（未分类交易 + 学到的商户映射攒够 2 笔）。
+    @MainActor
+    private func buildNextActionCandidate(excludingKeys: Set<String>) async -> ActionCandidate? {
+        if let budget = await buildBudgetCandidate(excludingKeys: excludingKeys) { return budget }
+        return buildCategorizeCandidate(excludingKeys: excludingKeys)
+    }
+
+    /// 批量改分类候选：用学习映射确定性归集（证据可解释）。
+    @MainActor
+    private func buildCategorizeCandidate(excludingKeys: Set<String>) -> ActionCandidate? {
+        guard let candidate = ActionCandidateBuilder.batchCategorizeFromLearnedMappings(
+            transactions: transactions,
+            merchantNames: merchantNames,
+            learnedMappings: learnedMappings,
+            categories: categories
+        ) else { return nil }
+        guard !excludingKeys.contains(candidate.idempotencyKey) else { return nil }
+        return candidate
     }
 
     /// 确定性候选：预算建议（只挑"与现状明显不同"的一条）。
