@@ -5,6 +5,9 @@ import YuzhangShared
 // LedgerStore 对 Domain 端口协议的实现（依赖倒置，docs/01 §2）：
 // Finance 层只看 LedgerPort / MerchantDirectory / CategoryDirectory，不知道 SQLite。
 
+/// 代理动作（PRD v3 S1）的下游端口：方法本已存在，补上协议声明即可复用。
+extension LedgerStore: TransactionMetadataUpdating, GoalDeleting {}
+
 extension LedgerStore: GoalsPort {
     @discardableResult
     public func createGoal(_ goal: GoalDefinition) async throws -> GoalDefinition {

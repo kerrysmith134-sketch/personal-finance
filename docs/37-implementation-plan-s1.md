@@ -10,7 +10,8 @@
 | --- | --- | --- |
 | 改分类（批量） | `categorize.batch` | 把 N 笔未分类/错分类改为目标分类（已有 AI 分类候选做证据） |
 | 改预算 | `budget.adjust` | 给某分类设/改月度预算（已有 BudgetSuggestionEngine） |
-| 标订阅已取消 | `subscription.markCancelled` | 不改外部世界，只把 recurring 序列标记为"用户已取消，待验证消失" |
+| 建目标 | `goal.create` | 代理提议新目标（金额/期限来自画像与结余）；撤销 = 删除目标 |
+| ~~标订阅已取消~~ | `subscription.markCancelled` | **移到 S2**：取消的"已验证"语义依赖"下个周期扣款真的消失"，需要与运营结算/Waiting 状态一起做；S1 不做半套 |
 | （同批接入框架，可选）建提醒 / 建目标 / 冲销重复 / 补记漏记 | 复用现有执行器 | 只做接线，不新造业务 |
 
 **明确不做**：转账、支付、外部订阅取消 API、自动投资/借贷（P3 或永久不做）。
@@ -161,3 +162,17 @@ public enum ActionOutcome: Sendable, Equatable { case verified(detail: String), 
 | LLM 影响真值 | LLM 只产意图/措辞；payload 由确定性构建器生成；证据必须引用真实 id |
 | 新增表超上限 | 复用/替换现有动作表；迁移前先盘点表数（docs/03 封顶 35–45） |
 | 用户不信任自动动作 | 默认 L2（需确认）；自动仅限"低风险且可撤销"；撤销入口常驻 |
+
+
+---
+
+# S1 进度（滚动更新）
+
+| 步 | 状态 | 证据 |
+| --- | --- | --- |
+| 1. Domain 信封 + 状态机 | ✅ | `ActionEnvelope.swift`；ActionEnvelopeTests 9 条（非法迁移矩阵/终态/过期/失败原因/能力闸门） |
+| 2. 迁移 030 + EnvelopeStore/审计 | ✅ | `action_envelopes` + `action_audit`；ActionEnvelopeStoreTests 6 条（幂等/每步审计/非法迁移不留痕/过期清扫）；隐私 wipe 已覆盖 |
+| 3. 执行器 + verify + undo | ✅ | 三个执行器（改预算 / 批量改分类 / 建目标）；ActionExecutorsTests 10 条（含"改一半回滚""部分不存在即整体失败""撤销恢复旧值/无值"） |
+| 4. Runner（授权→执行→验证→撤销编排） | ✅ | `ActionEnvelopeRunner`；ActionEnvelopeRunnerTests 7 条（未授权不可执行/校验失败→failed/执行抛错→failed/撤销未确认保持 verified/缺执行器报错） |
+| 5. Home 决策卡 + Me 审计 UI | ⏳ | 下一步 |
+| 6. Golden Cases G1–G3 + E2E | ⏳ | 下一步 |

@@ -135,6 +135,19 @@ public extension LedgerPort {
     ) async throws -> TransactionID? { nil }
 }
 
+/// 交易元数据改写端口（PRD v3 S1「批量改分类」动作的下游）。
+///
+/// 为什么单独一个端口而不是塞进 `LedgerPort`：改分类/备注**不改金额、不产生经济事件**，
+/// 与记账写入是两类语义。混在一个协议里会让"记账写入"的 mock 被迫实现元数据改写。
+public protocol TransactionMetadataUpdating: Sendable {
+    func updateTransactionMetadata(_ id: TransactionID, categoryID: CategoryID?, note: String?) async throws
+}
+
+/// 目标删除端口（S1「建目标」动作的撤销需要它，INV-22）。
+public protocol GoalDeleting: Sendable {
+    func deleteGoal(id: GoalID) async throws
+}
+
 /// 目标端口（ActionKernel 的执行下游）。
 public protocol GoalsPort: Sendable {
     func createGoal(_ goal: GoalDefinition) async throws -> GoalDefinition

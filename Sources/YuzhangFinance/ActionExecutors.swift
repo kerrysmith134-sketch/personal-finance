@@ -1,0 +1,363 @@
+import Foundation
+import YuzhangDomain
+import YuzhangShared
+
+// S1 执行器（PRD v3 / docs/37 §四）：把"代理动作"变成**确定性、可验证、可撤销**的代码。
+//
+// 四段分离（推荐配 docs/36 §2.1 阅读）：
+//   propose（上层建信封）→ authorize（授权门）→ **execute**（本文件的执行器）
+//   → **verify**（读回校验）→ verified/failed；verified 可 **undo**。
+//
+// 纪律：
+// - LLM 不参与这里（INV-02/03）：payload 是确定性构建器产出的结构；
+// - 执行必须幂等（同一信封重复执行结果相同），且失败不留半成品；
+// - undo 用**执行前快照**恢复，并再 verify 一次（INV-22）。
+// - S1 三个动作都不动真钱（ActionCapability.movesMoney == false）。
+
+/// 执行阶段的结论。`executed` 只代表"动作已发生"，**不代表已完成**（Execution ≠ Completion）；
+/// 只有 `verify` 才能给出 `verified`。
+public enum ActionExecutionStatus: String, Sendable, Equatable {
+    case executed
+    case verified
+    case failed
+}
+
+public struct ActionExecutionOutcome: Sendable, Equatable {
+    public let status: ActionExecutionStatus
+    public let detail: String
+    /// 撤销所需的反向数据（execute 成功时给出；由上层写入信封）。
+    public let undoJSON: String?
+    public let failureReason: String?
+
+    public init(status: ActionExecutionStatus, detail: String, undoJSON: String?, failureReason: String?) {
+        self.status = status
+        self.detail = detail
+        self.undoJSON = undoJSON
+        self.failureReason = failureReason
+    }
+
+    public static func executed(detail: String, undoJSON: String) -> ActionExecutionOutcome {
+        ActionExecutionOutcome(status: .executed, detail: detail, undoJSON: undoJSON, failureReason: nil)
+    }
+
+    public static func verified(detail: String) -> ActionExecutionOutcome {
+        ActionExecutionOutcome(status: .verified, detail: detail, undoJSON: nil, failureReason: nil)
+    }
+
+    public static func failed(reason: String) -> ActionExecutionOutcome {
+        ActionExecutionOutcome(status: .failed, detail: "", undoJSON: nil, failureReason: reason)
+    }
+}
+
+public enum ActionExecutionError: Error, Equatable, Sendable {
+    /// 载荷不是约定的结构（缺字段/非法 id/非法 JSON）。
+    case invalidPayload(String)
+    /// 执行前置条件不满足（目标对象不存在/币种不符等）——**执行前**失败，不能留半成品。
+    case preconditionFailed(String)
+    /// undo 时缺少恢复数据（信封里没存）→ 不能假装撤销成功。
+    case missingUndoData(String)
+}
+
+public protocol ActionExecuting: Sendable {
+    var capability: ActionCapability { get }
+    /// 执行（幂等）。成功返回 `executed` + undoJSON；失败抛错或返回 failed。
+    func execute(payloadJSON: String, envelopeID: ActionEnvelopeID) async throws -> ActionExecutionOutcome
+    /// 读回校验：执行是否真的生效（不是"函数返回了"）。
+    func verify(payloadJSON: String, envelopeID: ActionEnvelopeID) async throws -> ActionExecutionOutcome
+    /// 撤销：用 undoJSON 恢复执行前状态，并读回确认。
+    func undo(undoJSON: String, envelopeID: ActionEnvelopeID) async throws -> ActionExecutionOutcome
+}
+
+/// 能力 → 执行器。缺执行器时必须**明确失败**（未知能力不能静默当成功）。
+public struct ActionExecutorRegistry: Sendable {
+    private let byCapability: [ActionCapability: any ActionExecuting]
+
+    public init(executors: [any ActionExecuting]) {
+        var map: [ActionCapability: any ActionExecuting] = [:]
+        for executor in executors { map[executor.capability] = executor }
+        byCapability = map
+    }
+
+    public func executor(for capability: ActionCapability) -> (any ActionExecuting)? {
+        byCapability[capability]
+    }
+}
+
+// MARK: - 工具
+
+private func decodePayload<T: Decodable>(_ type: T.Type, from json: String) throws -> T {
+    guard let data = json.data(using: .utf8) else {
+        throw ActionExecutionError.invalidPayload("载荷不是 UTF-8")
+    }
+    do {
+        return try JSONDecoder().decode(T.self, from: data)
+    } catch {
+        // 诊断信息进错误串：排查时知道缺哪个字段，而不是只有"不符合约定"。
+        throw ActionExecutionError.invalidPayload("载荷结构不符合约定（\(error)）")
+    }
+}
+
+private func encodeJSON<T: Encodable>(_ value: T) throws -> String {
+    let data = try JSONEncoder().encode(value)
+    guard let text = String(data: data, encoding: .utf8) else {
+        throw ActionExecutionError.invalidPayload("撤销数据编码失败")
+    }
+    return text
+}
+
+private func parseUUID(_ text: String) throws -> UUID {
+    guard let uuid = UUID(uuidString: text) else {
+        throw ActionExecutionError.invalidPayload("id 不是合法 UUID")
+    }
+    return uuid
+}
+
+// MARK: - 1. 改预算（budgetAdjust）
+
+public struct BudgetAdjustExecutor: ActionExecuting {
+    public let capability: ActionCapability = .budgetAdjust
+    private let budgets: any BudgetDirectory
+    private let categories: any CategoryDirectory
+
+    public init(budgets: any BudgetDirectory, categories: any CategoryDirectory) {
+        self.budgets = budgets
+        self.categories = categories
+    }
+
+    private struct Payload: Decodable {
+        let categoryID: String
+        let monthlyMinor: Int64
+    }
+
+    private struct UndoData: Codable {
+        let categoryID: String
+        let previousMonthlyMinor: Int64?
+    }
+
+    public func execute(payloadJSON: String, envelopeID: ActionEnvelopeID) async throws -> ActionExecutionOutcome {
+        let payload = try decodePayload(Payload.self, from: payloadJSON)
+        let categoryID = CategoryID(try parseUUID(payload.categoryID))
+        // 执行前校验目标分类存在（不存在 = 提议层数据错误；写一条看不见的预算等于制造幽灵数据）
+        let allCategories = try await categories.fetchCategories()
+        guard allCategories.contains(where: { $0.id == categoryID }) else {
+            throw ActionExecutionError.preconditionFailed("目标分类不存在")
+        }
+        let existing = try await budgets.fetchCategoryBudgets()
+        return try await applyAndRecord(categoryID: categoryID, monthlyMinor: payload.monthlyMinor, existing: existing)
+    }
+
+    private func applyAndRecord(
+        categoryID: CategoryID, monthlyMinor: Int64, existing: [CategoryBudget]
+    ) async throws -> ActionExecutionOutcome {
+        let previous = existing.first { $0.categoryID == categoryID }?.monthlyMinor
+        try await budgets.setCategoryBudget(categoryID: categoryID, monthlyMinor: monthlyMinor)
+        let undo = try encodeJSON(UndoData(
+            categoryID: categoryID.rawValue.uuidString, previousMonthlyMinor: previous
+        ))
+        return .executed(detail: "预算已写入：目标 \(monthlyMinor) 分", undoJSON: undo)
+    }
+
+    public func verify(payloadJSON: String, envelopeID: ActionEnvelopeID) async throws -> ActionExecutionOutcome {
+        let payload = try decodePayload(Payload.self, from: payloadJSON)
+        let categoryID = CategoryID(try parseUUID(payload.categoryID))
+        let budgets = try await budgets.fetchCategoryBudgets()
+        guard let current = budgets.first(where: { $0.categoryID == categoryID })?.monthlyMinor,
+              current == payload.monthlyMinor else {
+            return .failed(reason: "读回校验不一致：预算不是目标值")
+        }
+        return .verified(detail: "预算读回一致（\(current) 分）")
+    }
+
+    public func undo(undoJSON: String, envelopeID: ActionEnvelopeID) async throws -> ActionExecutionOutcome {
+        let undo = try decodePayload(UndoData.self, from: undoJSON)
+        let categoryID = CategoryID(try parseUUID(undo.categoryID))
+        try await budgets.setCategoryBudget(categoryID: categoryID, monthlyMinor: undo.previousMonthlyMinor)
+        let budgets = try await budgets.fetchCategoryBudgets()
+        let current = budgets.first { $0.categoryID == categoryID }?.monthlyMinor
+        guard current == undo.previousMonthlyMinor else {
+            return .failed(reason: "撤销后读回不一致：预算没有恢复到执行前的值")
+        }
+        return .verified(detail: "预算已恢复到执行前")
+    }
+}
+
+// MARK: - 2. 批量改分类（categorizeBatch）
+
+public struct BatchCategorizeExecutor: ActionExecuting {
+    public let capability: ActionCapability = .categorizeBatch
+    private let ledger: any LedgerPort
+    private let metadata: any TransactionMetadataUpdating
+
+    public init(ledger: any LedgerPort, metadata: any TransactionMetadataUpdating) {
+        self.ledger = ledger
+        self.metadata = metadata
+    }
+
+    private struct Payload: Decodable {
+        let transactionIDs: [String]
+        let categoryID: String
+    }
+
+    private struct UndoEntry: Codable {
+        let transactionID: String
+        let previousCategoryID: String?
+    }
+
+    private struct UndoData: Codable {
+        let entries: [UndoEntry]
+    }
+
+    public func execute(payloadJSON: String, envelopeID: ActionEnvelopeID) async throws -> ActionExecutionOutcome {
+        let payload = try decodePayload(Payload.self, from: payloadJSON)
+        guard !payload.transactionIDs.isEmpty else {
+            throw ActionExecutionError.invalidPayload("批量改分类必须至少包含一笔")
+        }
+        let targetCategory = CategoryID(try parseUUID(payload.categoryID))
+        // 先把所有交易读出来：任何一笔不存在 → **一笔都不改**（不能改一半）
+        var resolved: [(Transaction, CategoryID?)] = []
+        for idText in payload.transactionIDs {
+            let id = TransactionID(try parseUUID(idText))
+            guard let transaction = try await ledger.fetchTransaction(id) else {
+                throw ActionExecutionError.preconditionFailed("有交易不存在：\(idText)")
+            }
+            guard transaction.financialStatus == .active else {
+                throw ActionExecutionError.preconditionFailed("有交易已作废/删除，不能改分类")
+            }
+            resolved.append((transaction, transaction.categoryID))
+        }
+        var entries: [UndoEntry] = []
+        do {
+            for (transaction, previous) in resolved {
+                try await metadata.updateTransactionMetadata(
+                    transaction.id, categoryID: targetCategory, note: transaction.note
+                )
+                entries.append(UndoEntry(
+                    transactionID: transaction.id.rawValue.uuidString,
+                    previousCategoryID: previous?.rawValue.uuidString
+                ))
+            }
+        } catch {
+            // 半失败：把已改的恢复回去再抛（执行失败不能留下部分生效）
+            for entry in entries {
+                let id = TransactionID(try parseUUID(entry.transactionID))
+                try? await metadata.updateTransactionMetadata(
+                    id, categoryID: entry.previousCategoryID.flatMap { UUID(uuidString: $0) }.map(CategoryID.init),
+                    note: nil
+                )
+            }
+            throw error
+        }
+        let undo = try encodeJSON(UndoData(entries: entries))
+        return .executed(detail: "已改 \(entries.count) 笔的分类", undoJSON: undo)
+    }
+
+    public func verify(payloadJSON: String, envelopeID: ActionEnvelopeID) async throws -> ActionExecutionOutcome {
+        let payload = try decodePayload(Payload.self, from: payloadJSON)
+        let targetCategory = CategoryID(try parseUUID(payload.categoryID))
+        var mismatched = 0
+        for idText in payload.transactionIDs {
+            let id = TransactionID(try parseUUID(idText))
+            let current = try await ledger.fetchTransaction(id)
+            if current?.categoryID != targetCategory { mismatched += 1 }
+        }
+        guard mismatched == 0 else {
+            return .failed(reason: "读回校验不一致：\(mismatched) 笔分类没生效")
+        }
+        return .verified(detail: "\(payload.transactionIDs.count) 笔分类读回一致")
+    }
+
+    public func undo(undoJSON: String, envelopeID: ActionEnvelopeID) async throws -> ActionExecutionOutcome {
+        let undo = try decodePayload(UndoData.self, from: undoJSON)
+        guard !undo.entries.isEmpty else {
+            throw ActionExecutionError.missingUndoData("撤销数据为空")
+        }
+        for entry in undo.entries {
+            let id = TransactionID(try parseUUID(entry.transactionID))
+            guard let transaction = try await ledger.fetchTransaction(id) else {
+                throw ActionExecutionError.preconditionFailed("撤销时交易不存在：\(entry.transactionID)")
+            }
+            let previous = entry.previousCategoryID.flatMap { UUID(uuidString: $0) }.map(CategoryID.init)
+            try await metadata.updateTransactionMetadata(id, categoryID: previous, note: transaction.note)
+        }
+        var mismatched = 0
+        for entry in undo.entries {
+            let id = TransactionID(try parseUUID(entry.transactionID))
+            let previous = entry.previousCategoryID.flatMap { UUID(uuidString: $0) }.map(CategoryID.init)
+            let current = try await ledger.fetchTransaction(id)
+            if current?.categoryID != previous { mismatched += 1 }
+        }
+        guard mismatched == 0 else {
+            return .failed(reason: "撤销后读回不一致：\(mismatched) 笔没恢复")
+        }
+        return .verified(detail: "\(undo.entries.count) 笔分类已恢复")
+    }
+}
+
+// MARK: - 3. 建目标（goalCreate）
+
+public struct GoalCreateExecutor: ActionExecuting {
+    public let capability: ActionCapability = .goalCreate
+    private let goals: any GoalsPort
+    private let deleting: any GoalDeleting
+    /// 时间走注入（Domain/Finance 纪律：业务代码不裸调 `Date()`，时间必须可 Replay / 可测）。
+    private let clock: any YuzhangClock
+
+    public init(
+        goals: any GoalsPort, deleting: any GoalDeleting,
+        clock: any YuzhangClock = SystemClock()
+    ) {
+        self.goals = goals
+        self.deleting = deleting
+        self.clock = clock
+    }
+
+    private struct Payload: Decodable {
+        let name: String
+        let targetMinor: Int64
+        let currency: String
+    }
+
+    private struct UndoData: Codable {
+        let goalID: String
+    }
+
+    public func execute(payloadJSON: String, envelopeID: ActionEnvelopeID) async throws -> ActionExecutionOutcome {
+        let payload = try decodePayload(Payload.self, from: payloadJSON)
+        let trimmed = payload.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw ActionExecutionError.invalidPayload("目标名不能为空")
+        }
+        guard payload.targetMinor > 0 else {
+            throw ActionExecutionError.invalidPayload("目标金额必须为正")
+        }
+        guard let currency = CurrencyCode(rawValue: payload.currency) else {
+            throw ActionExecutionError.invalidPayload("币种非法")
+        }
+        let goal = try await goals.createGoal(GoalDefinition(
+            name: trimmed, targetMinor: payload.targetMinor, currency: currency,
+            deadline: nil, createdAt: clock.now()
+        ))
+        let undo = try encodeJSON(UndoData(goalID: goal.id.rawValue.uuidString))
+        return .executed(detail: "已创建目标「\(trimmed)」", undoJSON: undo)
+    }
+
+    public func verify(payloadJSON: String, envelopeID: ActionEnvelopeID) async throws -> ActionExecutionOutcome {
+        let payload = try decodePayload(Payload.self, from: payloadJSON)
+        let all = try await goals.fetchGoals()
+        guard all.contains(where: { $0.name == payload.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            && $0.targetMinor == payload.targetMinor }) else {
+            return .failed(reason: "读回校验不一致：没找到目标")
+        }
+        return .verified(detail: "目标读回一致")
+    }
+
+    public func undo(undoJSON: String, envelopeID: ActionEnvelopeID) async throws -> ActionExecutionOutcome {
+        let undo = try decodePayload(UndoData.self, from: undoJSON)
+        let goalID = GoalID(try parseUUID(undo.goalID))
+        try await deleting.deleteGoal(id: goalID)
+        guard try await goals.findGoal(id: goalID) == nil else {
+            return .failed(reason: "撤销后目标仍然存在")
+        }
+        return .verified(detail: "目标已删除，撤销完成")
+    }
+}

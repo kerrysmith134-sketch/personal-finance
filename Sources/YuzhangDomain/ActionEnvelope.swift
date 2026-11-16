@@ -293,3 +293,39 @@ public enum ActionEnvelopeMachine {
         return envelope.transitioning(to: next, at: now, undoJSON: undoJSON)
     }
 }
+
+
+/// 一条动作审计（谁、何时、做了什么、结果/原因）。
+///
+/// 放在 Domain 而不是 Data：它是"代理动作台账"的领域概念，
+/// 端口协议（ActionEnvelopeStoring）要返回它，而 Domain 不能依赖 Data。
+public struct ActionAuditEntry: Hashable, Sendable {
+    /// 状态机事件（EnvelopeState.rawValue：proposed/authorized/…）。
+    public let event: String
+    /// user / agent / runtime。
+    public let actor: String
+    public let detail: String?
+    public let createdAt: Date
+
+    public init(event: String, actor: String, detail: String?, createdAt: Date) {
+        self.event = event
+        self.actor = actor
+        self.detail = detail
+        self.createdAt = createdAt
+    }
+}
+
+/// 执行信封的存储端口（Data 层实现；Finance 的 Runner 只依赖这个协议）。
+public protocol ActionEnvelopeStoring: Sendable {
+    func proposeAction(
+        _ envelope: ActionEnvelope, actor: String
+    ) async throws -> (envelope: ActionEnvelope, isNew: Bool)
+    func fetchActionEnvelope(id: ActionEnvelopeID) async throws -> ActionEnvelope?
+    func transitionActionEnvelope(
+        id: ActionEnvelopeID, to next: EnvelopeState, at now: Date,
+        actor: String, failureReason: String?, undoJSON: String?
+    ) async throws -> ActionEnvelope
+    @discardableResult
+    func expireStaleActionEnvelopes(olderThan seconds: TimeInterval, now: Date) async throws -> Int
+    func fetchActionAudit(envelopeID: ActionEnvelopeID) async throws -> [ActionAuditEntry]
+}

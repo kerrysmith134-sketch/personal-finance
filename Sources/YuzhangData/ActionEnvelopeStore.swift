@@ -10,27 +10,6 @@ import YuzhangShared
 // 审计是**每个状态迁移一行**（proposed/authorized/executing/verified/failed/expired/revoked）——
 // 缺一行就等于"这一步没人知道是谁、什么时候做的"，那正是 PRD 要消灭的东西。
 
-/// 一条动作审计（谁、何时、做了什么、结果/原因）。
-public struct ActionAuditEntry: Hashable, Sendable {
-    public let id: UUID
-    public let envelopeID: ActionEnvelopeID
-    /// 状态机事件（EnvelopeState.rawValue：proposed/authorized/…）。
-    public let event: String
-    /// user / agent / runtime。
-    public let actor: String
-    public let detail: String?
-    public let createdAt: Date
-
-    public init(id: UUID, envelopeID: ActionEnvelopeID, event: String, actor: String, detail: String?, createdAt: Date) {
-        self.id = id
-        self.envelopeID = envelopeID
-        self.event = event
-        self.actor = actor
-        self.detail = detail
-        self.createdAt = createdAt
-    }
-}
-
 public enum ActionEnvelopeStoreError: Error, Equatable, Sendable {
     case unknownEnvelope(ActionEnvelopeID)
     /// 迁移时库里状态与内存里不一致（并发改动）→ 必须失败，不能覆盖别人的结果。
@@ -41,7 +20,7 @@ public enum ActionEnvelopeStoreError: Error, Equatable, Sendable {
     case corruptedEnvelope(String)
 }
 
-extension LedgerStore {
+extension LedgerStore: ActionEnvelopeStoring {
     // MARK: - 写入
 
     /// 记录一个提议（proposed）。同幂等键：内容相同返回原有信封；内容不同则拒绝。
@@ -214,8 +193,9 @@ extension LedgerStore {
                   let event = row["event"]?.text, let actor = row["actor"]?.text,
                   let createdText = row["created_at"]?.text,
                   let createdAt = ISO8601.date(from: createdText) else { return nil }
+            _ = id
             return ActionAuditEntry(
-                id: id, envelopeID: envelopeID, event: event, actor: actor,
+                event: event, actor: actor,
                 detail: row["detail"]?.text, createdAt: createdAt
             )
         }
