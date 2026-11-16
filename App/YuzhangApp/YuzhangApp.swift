@@ -4731,6 +4731,19 @@ final class AppModel: RecordOrchestrationHost {
     @MainActor
     func submitRecord(_ text: String) async {
         guard readyAPI() != nil else { return }
+        // S4：**口头硬约束**（"以后别自动改我的预算/别动应急金"）→ 记忆，不记账。
+        // 记忆写入失败要说话（失败即不继续当账记，避免把约束记成一笔支出）。
+        if let constraint = ActionConstraintParser.parse(text) {
+            guard let store else { return }
+            do {
+                _ = try await store.saveMemoryItem(constraint.memory(at: clock.now()))
+                await refresh()
+                notice(constraint.confirmation)
+            } catch {
+                notice("没记住这条约束：\(ErrorCopy.message(for: error))", isError: true)
+            }
+            return
+        }
         // **意图路由**：建目标类的话（"存 3 万旅行基金"）不该走记账——
         // 用户实测语音说这句话被记成了一笔 30000 的支出。目标意图优先。
         if Knowledge.detectGoalIntent(in: text) {
