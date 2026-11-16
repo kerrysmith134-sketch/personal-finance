@@ -155,3 +155,33 @@ final class TrustAndImprovementTests: XCTestCase {
         XCTAssertTrue(report.lines.first?.contains("看不出") ?? false, report.lines.joined(separator: "；"))
     }
 }
+
+/// 数据质量面板的"疑似重复"全量扫描（与 DuplicateDetector 同口径）。
+extension TrustAndImprovementTests {
+    private func tx(_ rawInput: String?, at offsetHours: Double, status: FinancialStatus = .active) -> Transaction {
+        Transaction(
+            accountID: AccountID(), type: .expense,
+            amount: Money(unchecked: 3_000, currency: .cny),
+            occurredAt: now.addingTimeInterval(offsetHours * 3_600),
+            rawInput: rawInput, source: .text, financialStatus: status
+        )
+    }
+
+    func testDuplicateScanCountsSameRawInputWithinWindow() {
+        XCTAssertEqual(FinancialDataQualityEngine.duplicateSuspectCount(in: [
+            tx("咖啡 35", at: 0), tx(" 咖啡 35 ", at: 2),
+        ]), 1, "同原话、2 小时内 → 1 处疑似重复")
+
+        XCTAssertEqual(FinancialDataQualityEngine.duplicateSuspectCount(in: [
+            tx("咖啡 35", at: 0), tx("咖啡 35", at: 30),
+        ]), 0, "超过 24 小时不算重复")
+
+        XCTAssertEqual(FinancialDataQualityEngine.duplicateSuspectCount(in: [
+            tx("咖啡 35", at: 0), tx("午饭 35", at: 1),
+        ]), 0, "不同原话不算重复")
+
+        XCTAssertEqual(FinancialDataQualityEngine.duplicateSuspectCount(in: [
+            tx("咖啡 35", at: 0), tx("咖啡 35", at: 2, status: .reversed),
+        ]), 0, "已冲销的不参与重复检测")
+    }
+}

@@ -1,4 +1,5 @@
 import Foundation
+import YuzhangDomain
 import YuzhangShared
 
 // S5（YuZhang 2.0 工程计划 §7-A）：**财务数据质量引擎**。
@@ -69,6 +70,34 @@ public struct DataQualityReport: Sendable, Equatable {
 }
 
 public enum FinancialDataQualityEngine {
+    /// 扫描账本，数出"疑似重复"的笔数。与 `DuplicateDetector` 同一判定口径：
+    /// 同原始输入（去空白/小写）、24 小时内、仍有效（countsTowardTotals）。
+    /// 这里做**全量扫描**（面板用），逐笔检测仍走 `DuplicateDetector`。
+    public static func duplicateSuspectCount(
+        in transactions: [Transaction], window: TimeInterval = 24 * 3_600
+    ) -> Int {
+        func normalize(_ text: String) -> String {
+            text.trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: " ", with: "")
+                .lowercased()
+        }
+        var buckets: [String: [Date]] = [:]
+        for transaction in transactions where transaction.countsTowardTotals {
+            let key = normalize(transaction.rawInput ?? "")
+            guard key.count >= 2 else { continue }
+            buckets[key, default: []].append(transaction.occurredAt)
+        }
+        var suspects = 0
+        for dates in buckets.values where dates.count > 1 {
+            let sorted = dates.sorted()
+            for index in 1..<sorted.count
+            where sorted[index].timeIntervalSince(sorted[index - 1]) <= window {
+                suspects += 1
+            }
+        }
+        return suspects
+    }
+
     public static func assess(_ signals: DataQualitySignals) -> DataQualityReport {
         var issues: [DataQualityIssue] = []
         var blocking = 0

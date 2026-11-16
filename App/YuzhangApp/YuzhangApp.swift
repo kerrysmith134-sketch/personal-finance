@@ -4366,7 +4366,7 @@ final class AppModel: RecordOrchestrationHost {
             uncategorizedCount: transactions.filter {
                 $0.countsTowardTotals && $0.categoryID == nil && $0.type == .expense
             }.count,
-            duplicateSuspectCount: 0,   // 确定性重复检测器尚未接入此面板（见 docs/38 §四）
+            duplicateSuspectCount: FinancialDataQualityEngine.duplicateSuspectCount(in: transactions),
             missingBalanceAccountCount: missingBalances,
             badRowCount: badRows,
             daysObserved: observedDays
