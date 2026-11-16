@@ -36,6 +36,10 @@ public enum NotificationRoute: String, Sendable, CaseIterable {
             || episodeKey.hasPrefix("plan-drift") {
             return .ledger
         }
+        // 执行信封（PRD v3 S2）：决策卡在首页，通知点击必须回首页而不是周报。
+        if episodeKey.hasPrefix("action:") {
+            return .home
+        }
         if episodeKey.hasPrefix("staleReimbursement") || episodeKey.hasPrefix("reimbursement") {
             // 首页「待报销」卡写的是裸 episodeKey "reimbursement"（不是引擎的
             // staleReimbursement:<uuid>）——此前漏了它，通知会误跳周报。

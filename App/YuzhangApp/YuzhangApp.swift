@@ -2554,6 +2554,20 @@ final class AppModel: RecordOrchestrationHost {
             ))
         }
 
+        // S2：**动作信封与洞察同台仲裁**（INV-19/23）。
+        // 此前决策卡在首页独立渲染，绕过了注意力预算：同一天可能同时出现
+        // "一张决策卡 + N 条洞察"，"1 主 + 2 次"形同虚设。现在信封先进塔，
+        // 由塔决定今天说不说；首页只渲染塔的决定。
+        let proposedEnvelopes = (try? await store.fetchActionEnvelopes(limit: 20, state: .proposed)) ?? []
+        var envelopeMap: [String: ActionEnvelope] = [:]
+        for envelope in proposedEnvelopes {
+            let candidate = IntelligenceCandidate.fromActionEnvelope(envelope, now: Date())
+            envelopeMap[candidate.id] = envelope
+            candidates.append(candidate)
+        }
+        actionEnvelopeByCandidateID = envelopeMap
+        actionInbox = proposedEnvelopes
+
         // 仲裁（优先级 + 注意力预算 + 通知门槛）+ 留档
         let pastInterventions = (try? await store.fetchInterventions(limit: 50)) ?? []
         // U2 收编：nudge（环比/习惯/已验证节省）全部转成塔候选，
@@ -2651,7 +2665,20 @@ final class AppModel: RecordOrchestrationHost {
         for record in pastInterventions where interventionIDs[record.episodeKey] == nil {
             interventionIDs[record.episodeKey] = record.id
         }
-        workQueue = tower.plans.filter { $0.channel != .silent }.map { plan in
+        // 塔的决定 → 首页呈现：动作候选最多 1 张决策卡；其余非 silent 计划最多 2 条次级关注。
+        let surfaced = tower.plans.filter { $0.channel != .silent }
+        homeDecisionEnvelope = surfaced
+            .first { actionEnvelopeByCandidateID[$0.candidate.id] != nil }
+            .flatMap { actionEnvelopeByCandidateID[$0.candidate.id] }
+        attentionSecondaryPlans = Array(
+            surfaced
+                .filter { actionEnvelopeByCandidateID[$0.candidate.id] == nil && $0.priority != .p4 }
+                .prefix(2)
+        )
+        // 动作候选的 UI 是决策卡（不是队列行），避免同一件事出现两次。
+        workQueue = tower.plans.filter {
+            $0.channel != .silent && actionEnvelopeByCandidateID[$0.candidate.id] == nil
+        }.map { plan in
             WorkItem(
                 id: plan.candidate.id,
                 icon: Self.icon(for: plan.candidate.source),
@@ -3944,6 +3971,12 @@ final class AppModel: RecordOrchestrationHost {
     private(set) var actionHistory: [ActionEnvelope] = []
     /// 最近一次"已办"（首页给「可撤销」入口）。
     private(set) var lastVerifiedAction: ActionEnvelope?
+    /// 首页决策卡（**经 ControlTower 仲裁后**选出的那 1 个动作候选；nil = 今天不说）。
+    private(set) var homeDecisionEnvelope: ActionEnvelope?
+    /// 首页「本周关注」：塔已仲裁、非动作候选，最多 2 条（INV-19：1 主 + ≤2 次）。
+    private(set) var attentionSecondaryPlans: [InterventionPlan] = []
+    /// 候选 id → 信封（把塔的决定映射回动作，渲染成决策卡）。
+    private var actionEnvelopeByCandidateID: [String: ActionEnvelope] = [:]
     /// 最近信封的审计链（Me 的"它做过什么"用；key = 信封 id）。
     private(set) var actionAuditByEnvelope: [UUID: [ActionAuditEntry]] = [:]
     private var actionRunner: ActionEnvelopeRunner?
@@ -5817,7 +5850,7 @@ struct RootView: View {
                     }
                     // 第一屏之一（PRD v3）：**代理的决策卡**——它想做什么、凭什么、影响什么。
                     // 没有待决卡时显示最近一次"已办"（带撤销入口）；两者都没有就不占位。
-                    if let pending = model.actionInbox.first {
+                    if let pending = model.homeDecisionEnvelope {
                         actionDecisionCard(pending)
                     } else if let done = model.lastVerifiedAction {
                         actionDoneCard(done)
@@ -7087,9 +7120,9 @@ struct RootView: View {
     private var attentionSection: some View {
         let briefItems = model.brief?.items ?? []
         let queue = model.workQueue
-        // 本周关注 = 简报 + 未进队列的洞察（已在"今天"的不重复出现）
-        let queueKeys = Set(queue.map(\.episodeKey))
-        let watchlist = model.proactiveNudges.filter { !queueKeys.contains($0.id) }.prefix(3)
+        // 本周关注 = 简报 + **塔仲裁后**的次级关注（最多 2 条）。
+        // 不再直接读 proactiveNudges：那是绕过注意力预算的第二通道（S2 收编）。
+        let secondaryPlans = model.attentionSecondaryPlans
         // 长期观察：已验证节省 + 未来 7 天将扣费的订阅
         let savings = model.verifiedSavings
         let upcomingCharges = model.recurring.filter { series in
@@ -7098,7 +7131,7 @@ struct RootView: View {
         }
         let aiInsight = model.aiInsight
         let proposal = model.aiProposal
-        let hasNothing = briefItems.isEmpty && queue.isEmpty && watchlist.isEmpty
+        let hasNothing = briefItems.isEmpty && queue.isEmpty && secondaryPlans.isEmpty
             && savings.isEmpty && upcomingCharges.isEmpty && aiInsight == nil && proposal == nil
         // 不要在这里写 `return`：`attentionSection` 是 @ViewBuilder，
         // 显式 return 会关掉 builder（编译告警，且让后续加分支时容易再踩）。
@@ -7140,7 +7173,7 @@ struct RootView: View {
                             .font(YZTypography.meta).foregroundStyle(.tertiary)
                     }
                 }
-                if !briefItems.isEmpty || !watchlist.isEmpty || aiInsight != nil {
+                if !briefItems.isEmpty || !secondaryPlans.isEmpty || aiInsight != nil {
                     subHeader("本周关注", systemImage: "eye.fill", tint: .teal)
                     // AI 自己挑的那一条优先（它看过分类构成、目标、订阅、预测）；
                     // 没有 AI 通道或模型判断"不值得打扰"时，退回确定性简报。
@@ -7149,8 +7182,8 @@ struct RootView: View {
                     } else {
                         ForEach(briefItems.prefix(1), id: \.self) { briefCard($0) }
                     }
-                    ForEach(watchlist, id: \.id) { nudge in
-                        insightRow(nudge)
+                    ForEach(Array(secondaryPlans.enumerated()), id: \.offset) { _, plan in
+                        secondaryAttentionRow(plan)
                     }
                 }
                 if !savings.isEmpty || !upcomingCharges.isEmpty {
@@ -7178,6 +7211,22 @@ struct RootView: View {
             }
         }
         .padding(.horizontal, YZSpacing.large)
+    }
+
+    /// 次级关注行：塔已仲裁（非 silent、非 P4），只展示标题与一句话说明。
+    private func secondaryAttentionRow(_ plan: InterventionPlan) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(plan.candidate.title)
+                .font(.subheadline)
+                .fixedSize(horizontal: false, vertical: true)
+            if !plan.candidate.detail.isEmpty {
+                Text(plan.candidate.detail)
+                    .font(YZTypography.meta)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func subHeader(_ title: String, systemImage: String, tint: Color) -> some View {
