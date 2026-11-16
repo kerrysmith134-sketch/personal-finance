@@ -148,7 +148,7 @@ public struct ActionEnvelopeRunner: Sendable {
     /// 安全闸（双保险）：`movesMoney` 的能力**永远**不自动执行——即使策略写错。
     @discardableResult
     public func autoExecuteIfAllowed(
-        id: ActionEnvelopeID, at now: Date = Date()
+        id: ActionEnvelopeID, at now: Date = Date(), stats: ActionOutcomeStats? = nil
     ) async throws -> ActionRunStep? {
         guard let envelope = try await store.fetchActionEnvelope(id: id) else {
             throw ActionRunnerError.notFound(id)
@@ -157,6 +157,10 @@ public struct ActionEnvelopeRunner: Sendable {
             throw ActionRunnerError.notAuthorized(currentState: envelope.state)
         }
         guard !envelope.capability.movesMoney else { return nil }
+        // S3：结果回流 —— 该能力如果撤销/失败率偏高，先退回逐次确认（原因由 advice 携带）。
+        if let stats, stats.autonomyAdvice(for: envelope.capability) != .keep {
+            return nil
+        }
         guard autonomy.allowsAutomaticExecution(
             capability: envelope.capability, impact: envelope.impact
         ) else { return nil }

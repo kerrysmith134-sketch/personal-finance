@@ -624,6 +624,21 @@ struct MeScreen: View {
             EmptyView()
         } else {
             Section {
+                // S3：本周运营结算（代理做了什么/省了多少/错在哪——结果导向的展示面）
+                if let review = model.weeklyOpsReview {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(review.headline)
+                            .font(YZTypography.meta.weight(.semibold))
+                            .fixedSize(horizontal: false, vertical: true)
+                        ForEach(Array(review.details.enumerated()), id: \.offset) { _, line in
+                            Text(line)
+                                .font(YZTypography.micro)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
                 ForEach(Array(model.actionHistory.prefix(10)), id: \.id) { envelope in
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 6) {

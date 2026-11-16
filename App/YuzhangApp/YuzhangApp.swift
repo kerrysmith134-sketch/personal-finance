@@ -2561,9 +2561,15 @@ final class AppModel: RecordOrchestrationHost {
         // "一张决策卡 + N 条洞察"，"1 主 + 2 次"形同虚设。现在信封先进塔，
         // 由塔决定今天说不说；首页只渲染塔的决定。
         let proposedEnvelopes = (try? await store.fetchActionEnvelopes(limit: 20, state: .proposed)) ?? []
+        // S3 结果回流：用历史结果给候选降权/降级（撤销/失败多的能力往后排）
+        let allEnvelopesForStats = (try? await store.fetchActionEnvelopes(limit: 200)) ?? []
+        let stats = ActionOutcomeStats.compute(from: allEnvelopesForStats)
+        actionOutcomeStats = stats
         var envelopeMap: [String: ActionEnvelope] = [:]
         for envelope in proposedEnvelopes {
-            let candidate = IntelligenceCandidate.fromActionEnvelope(envelope, now: Date())
+            let candidate = IntelligenceCandidate.fromActionEnvelope(
+                envelope, now: Date(), stats: stats
+            )
             envelopeMap[candidate.id] = envelope
             candidates.append(candidate)
         }
@@ -3976,6 +3982,10 @@ final class AppModel: RecordOrchestrationHost {
     private(set) var attentionSecondaryPlans: [InterventionPlan] = []
     /// 候选 id → 信封（把塔的决定映射回动作，渲染成决策卡）。
     private var actionEnvelopeByCandidateID: [String: ActionEnvelope] = [:]
+    /// 动作结果统计（S3 回流：降权/降级/周结算的数据源）。
+    private(set) var actionOutcomeStats = ActionOutcomeStats(byCapability: [:])
+    /// 本周运营结算（S3：代理做了什么/省了多少/错在哪）。
+    private(set) var weeklyOpsReview: WeeklyOpsReview?
     /// 已验证取消的订阅年化总省下（账本证实；S2 结果导向）。
     private(set) var cancellationVerifiedAnnualMinor: Int64 = 0
     /// 取消后又出现扣款的订阅（"取消没生效"要提醒）。
@@ -4168,6 +4178,16 @@ final class AppModel: RecordOrchestrationHost {
                 audits[envelope.id.rawValue] = try await store.fetchActionAudit(envelopeID: envelope.id)
             }
             actionAuditByEnvelope = audits
+            actionOutcomeStats = ActionOutcomeStats.compute(from: all)
+            // S3：本周运营结算（代理做了什么/省了多少/错在哪）
+            let cancellations = (try? await store.fetchSubscriptionCancellations()) ?? []
+            let week = WeeklyOpsReview.currentWeekInterval(
+                reference: clock.now(), calendar: calendar
+            )
+            weeklyOpsReview = WeeklyOpsReview.compose(
+                period: week, envelopes: all, cancellations: cancellations,
+                transactions: transactions, currency: .cny, now: clock.now(), calendar: calendar
+            )
             guard actionInbox.isEmpty else { return }
             let usedKeys = Set(all.map(\.idempotencyKey))
             guard let candidate = await buildNextActionCandidate(excludingKeys: usedKeys) else { return }
@@ -4175,7 +4195,7 @@ final class AppModel: RecordOrchestrationHost {
             // S2：若该动作在用户授权范围内（如「分类」被显式设为自动）→ 无人确认直接执行。
             // 自动执行同样留审计、可撤销；不推通知（不新增打扰）。
             if let autoStep = try? await actionRunner.autoExecuteIfAllowed(
-                id: proposed.envelope.id, at: clock.now()
+                id: proposed.envelope.id, at: clock.now(), stats: actionOutcomeStats
             ), autoStep != nil {
                 YuzhangLog.info("动作已按授权自动完成：\(proposed.envelope.previewText)")
             }

@@ -208,3 +208,17 @@ public enum ActionOutcome: Sendable, Equatable { case verified(detail: String), 
 补充说明：事件驱动评估已在所有 Ledger 写入路径生效（记账/确认/编辑/冲销均 `await refresh()`，
 刷新时把 pendingTowerTrigger 入档并重跑 ControlTower 与候选），没有新增每写一次都要跑的独立循环，
 避免"同一次写入重复评估"的抖动；后续若遇到"某些写入路径没刷新"的具体问题，再补明确钩子。
+
+
+---
+
+# S3 进度（滚动更新）
+
+| 项 | 状态 | 证据 |
+| --- | --- | --- |
+| ① 动作结果回流（降权/降级/暂停自动） | ✅ | `ActionOutcomeStats`（撤销/失败/"不做"率，样本 <3 不下结论）；候选按权重降 materiality、失败率 ≥50% 从 P1 降到 P2；`autoExecuteIfAllowed(stats:)` 在建议非 keep 时拒绝自动；测试 9 条 |
+| ③ 本周运营结算 | ✅ 引擎 + UI | `WeeklyOpsReview.compose`：办成/失败/撤销/不做计数 + 订阅取消验证省下；headline 诚实（没办事就说没办）；Me「它做过什么」顶部展示 |
+| ② Memory 作为代理一等上下文 | ⏳ | 下一批：候选引用具体 memory id（"你之前说过不动应急金"），可解释"为什么这次不问你了" |
+
+验收口径（S3 全量完成后补充 `S3AcceptanceTests`）：结果回流改变排序/授权而不改账本（INV-15）；
+周结算数字全部可复核；记忆引用可点开。
