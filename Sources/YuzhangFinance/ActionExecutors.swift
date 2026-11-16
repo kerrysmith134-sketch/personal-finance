@@ -361,3 +361,93 @@ public struct GoalCreateExecutor: ActionExecuting {
         return .verified(detail: "目标已删除，撤销完成")
     }
 }
+
+// MARK: - 4. 标记订阅已取消（subscriptionMarkCancelled，S2）
+
+/// 记录"用户已取消订阅"，之后由引擎验证扣款是否真的消失。
+///
+/// 为什么这是本地动作：取消本身发生在 App 外（App Store/商户网站），代理能做的是
+/// **把事实记下来并验证结果**——这正好是"结果导向"（D3）最诚实的一种形态。
+/// 撤销 = 删除这条记录（回到"没有声明取消"）。
+public struct SubscriptionMarkCancelledExecutor: ActionExecuting {
+    public let capability: ActionCapability = .subscriptionMarkCancelled
+    private let cancellations: any SubscriptionCancellationPort
+    private let clock: any YuzhangClock
+
+    public init(
+        cancellations: any SubscriptionCancellationPort,
+        clock: any YuzhangClock = SystemClock()
+    ) {
+        self.cancellations = cancellations
+        self.clock = clock
+    }
+
+    private struct Payload: Codable {
+        let cancellationID: String
+        let merchantID: String
+        let merchantName: String
+        let amountMinor: Int64
+        let currency: String
+        let intervalDays: Int
+        let cancelledAt: Date
+        let expectedNextChargeAt: Date
+    }
+
+    private struct UndoData: Codable {
+        let cancellationID: String
+    }
+
+    private func decode(_ payloadJSON: String) throws -> SubscriptionCancellation {
+        let payload = try decodePayload(Payload.self, from: payloadJSON)
+        guard let id = UUID(uuidString: payload.cancellationID),
+              let merchantID = UUID(uuidString: payload.merchantID),
+              let currency = CurrencyCode(rawValue: payload.currency),
+              payload.amountMinor > 0, payload.intervalDays > 0 else {
+            throw ActionExecutionError.invalidPayload("取消记录字段非法")
+        }
+        return SubscriptionCancellation(
+            id: SubscriptionCancellationID(id),
+            merchantID: MerchantID(merchantID),
+            merchantName: payload.merchantName,
+            amountMinor: payload.amountMinor,
+            currency: currency,
+            intervalDays: payload.intervalDays,
+            cancelledAt: payload.cancelledAt,
+            expectedNextChargeAt: payload.expectedNextChargeAt,
+            createdAt: clock.now()
+        )
+    }
+
+    public func execute(payloadJSON: String, envelopeID: ActionEnvelopeID) async throws -> ActionExecutionOutcome {
+        let record = try decode(payloadJSON)
+        let existing = try await cancellations.fetchSubscriptionCancellations()
+        // 幂等：同一笔取消重复执行不报错，也不产生第二条记录
+        if !existing.contains(where: { $0.id == record.id }) {
+            try await cancellations.saveSubscriptionCancellation(record)
+        }
+        let undo = try encodeJSON(UndoData(cancellationID: record.id.rawValue.uuidString))
+        return .executed(detail: "已记录「\(record.merchantName)」取消，等待下个周期验证", undoJSON: undo)
+    }
+
+    public func verify(payloadJSON: String, envelopeID: ActionEnvelopeID) async throws -> ActionExecutionOutcome {
+        let record = try decode(payloadJSON)
+        let all = try await cancellations.fetchSubscriptionCancellations()
+        guard all.contains(where: { $0.id == record.id && $0.merchantID == record.merchantID }) else {
+            return .failed(reason: "读回校验不一致：取消记录没落库")
+        }
+        return .verified(detail: "取消记录已落库，等待下个周期验证")
+    }
+
+    public func undo(undoJSON: String, envelopeID: ActionEnvelopeID) async throws -> ActionExecutionOutcome {
+        let undo = try decodePayload(UndoData.self, from: undoJSON)
+        guard let id = UUID(uuidString: undo.cancellationID) else {
+            throw ActionExecutionError.missingUndoData("撤销记录 id 非法")
+        }
+        try await cancellations.deleteSubscriptionCancellation(id: SubscriptionCancellationID(id))
+        let all = try await cancellations.fetchSubscriptionCancellations()
+        guard !all.contains(where: { $0.id == SubscriptionCancellationID(id) }) else {
+            return .failed(reason: "撤销后记录仍然存在")
+        }
+        return .verified(detail: "取消记录已删除")
+    }
+}

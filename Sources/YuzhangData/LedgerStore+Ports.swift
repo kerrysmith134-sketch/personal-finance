@@ -2970,6 +2970,7 @@ extension LedgerStore: DataWipingPort {
             "learned_category_keywords", "learning_log",
             "memory_items", "personal_model_snapshots",
             "action_audit", "action_envelopes",             // 代理动作信封 + 审计（PRD v3 INV-21）
+            "subscription_cancellations",                   // 订阅取消验证记录（S2）
             "action_executions", "actions", "goals",
             "agent_tool_results", "agent_runs",             // 先删子表（外键）
             "ai_runs", "import_batches", "calibration_operations",

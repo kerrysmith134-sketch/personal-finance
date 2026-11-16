@@ -196,4 +196,4 @@ public enum ActionOutcome: Sendable, Equatable { case verified(detail: String), 
 | 语音建目标统一走执行信封（INV-21：消灭 ActionKernel 旁路） | ✅ | `goalCreateExplicit`（不要求"有结余"，幂等键按 120 秒桶）；AppModel.createGoal 改为 propose→authorize（用户指令即授权）→execute→verify；可在 Me 撤销 |
 | ControlTower 唯一入口（决策卡进仲裁、消灭第二通道） | ✅ | 信封转 `IntelligenceCandidate`（`ActionAttention.swift`）；首页决策卡 = 塔选出的唯一动作候选；「本周关注」改用塔的次级计划（≤2），不再直接读 proactiveNudges；动作候选从 workQueue 剔除（同一件事只呈现一次）。CrossModuleConsistency 抓到 `action:` episodeKey 未路由 → 已补 `.home` |
 | 事件驱动触发（写入即评估） | 🟡 部分 | 记账/确认后 `refresh()` 已同步触发候选评估（`pendingTowerTrigger=.transactionRecorded`）；尚未覆盖所有 LedgerCommand 路径（冲销/编辑/导入）→ 下一批补钩子 |
-| 订阅"标已取消"（等待下周期扣款消失验证） | ⏳ | S2 后段：需要"取消意图 + 验证消失"的持久化语义 |
+| 订阅"标已取消"（等待下周期扣款消失验证） | ✅ | Domain 值类型 + 引擎（awaiting/verified/chargedAgain，±25% 同额匹配、退款/收入不算续费）+ 迁移 031 表 + 执行器（execute/verify/undo）+ 候选构建器；AppModel 候选第三优先级 + 每次刷新回算状态；首页长期观察显示"已验证取消年省"与"取消后仍在扣款"告警 |

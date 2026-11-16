@@ -1,6 +1,7 @@
 import Foundation
 import YuzhangDomain
 import YuzhangFinance
+import YuzhangShared
 
 // S1（PRD v3 / docs/37）：**确定性候选构建器**。
 //
@@ -276,5 +277,63 @@ extension ActionCandidateBuilder {
 private enum MoneyText {
     static func format(minor: Int64) -> String {
         YZMoney.format(minor: minor)
+    }
+}
+
+// MARK: - 订阅已取消（S2：结果导向）
+
+extension ActionCandidateBuilder {
+    /// 从"检测到已经不再扣款的订阅"生成候选：请用户确认已取消，之后由引擎验证。
+    ///
+    /// 只有在**证据足够**时才提议：周期明确、金额明确、且下一次扣款日已过 + 宽限期
+    /// （调用方保证；builder 只负责形成候选）。
+    public static func subscriptionMarkCancelled(
+        series: RecurringSeries, merchantName: String, now: Date
+    ) -> ActionCandidate? {
+        guard series.kind == .subscription,
+              let record = SubscriptionCancellation.from(
+                  series: series, merchantName: merchantName, now: now
+              ) else { return nil }
+        struct Payload: Codable {
+            let cancellationID: String
+            let merchantID: String
+            let merchantName: String
+            let amountMinor: Int64
+            let currency: String
+            let intervalDays: Int
+            let cancelledAt: Date
+            let expectedNextChargeAt: Date
+        }
+        let payload = (try? JSONEncoder().encode(Payload(
+            cancellationID: record.id.rawValue.uuidString,
+            merchantID: record.merchantID.rawValue.uuidString,
+            merchantName: record.merchantName,
+            amountMinor: record.amountMinor,
+            currency: record.currency.rawValue,
+            intervalDays: record.intervalDays,
+            cancelledAt: record.cancelledAt,
+            expectedNextChargeAt: record.expectedNextChargeAt
+        ))).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+        let annual = SubscriptionCancellationEngine.annualSaving(of: record)
+        let annualText = record.currency == .cny ? YZMoney.format(minor: annual) : "一笔年费"
+        let dayText = DateText.monthDay(record.expectedNextChargeAt, timeZone: .current)
+        return ActionCandidate(
+            capability: .subscriptionMarkCancelled,
+            intent: "记录「\(merchantName)」已取消，并验证扣款是否消失",
+            evidence: [
+                EvidenceRef(
+                    kind: .fact, id: "recurring:\(record.merchantID.rawValue.uuidString)",
+                    label: "此前每 \(record.intervalDays) 天扣款一次；下次本应 \(dayText) 扣款，但没有出现"
+                ),
+            ],
+            impact: ActionImpact(
+                affectedCount: 1, amountMinorDelta: annual,
+                summary: "确认后一年预计少花 \(annualText)（以账本无扣款为准）"
+            ),
+            previewText: "「\(merchantName)」好像已经取消成功了，要不要记下来？",
+            autonomyLevel: "confirm",
+            payloadJSON: payload,
+            idempotencyKey: "subscription-cancel:\(record.merchantID.rawValue.uuidString)"
+        )
     }
 }

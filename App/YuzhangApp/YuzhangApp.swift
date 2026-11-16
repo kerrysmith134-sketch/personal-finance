@@ -1500,6 +1500,7 @@ final class AppModel: RecordOrchestrationHost {
                     BudgetAdjustExecutor(budgets: store, categories: store),
                     BatchCategorizeExecutor(ledger: store, metadata: store),
                     GoalCreateExecutor(goals: store, deleting: store),
+                    SubscriptionMarkCancelledExecutor(cancellations: store),
                 ])
             )
             LaunchMetrics.mark("categories-seeded")
@@ -3977,6 +3978,10 @@ final class AppModel: RecordOrchestrationHost {
     private(set) var attentionSecondaryPlans: [InterventionPlan] = []
     /// 候选 id → 信封（把塔的决定映射回动作，渲染成决策卡）。
     private var actionEnvelopeByCandidateID: [String: ActionEnvelope] = [:]
+    /// 已验证取消的订阅年化总省下（账本证实；S2 结果导向）。
+    private(set) var cancellationVerifiedAnnualMinor: Int64 = 0
+    /// 取消后又出现扣款的订阅（"取消没生效"要提醒）。
+    private(set) var chargedAgainCancellations: [SubscriptionCancellation] = []
     /// 最近信封的审计链（Me 的"它做过什么"用；key = 信封 id）。
     private(set) var actionAuditByEnvelope: [UUID: [ActionAuditEntry]] = [:]
     private var actionRunner: ActionEnvelopeRunner?
@@ -4153,6 +4158,7 @@ final class AppModel: RecordOrchestrationHost {
     /// 候选来自确定性引擎（预算建议），不依赖云端 Key（INV-18/24）。
     @MainActor
     func refreshActionInbox() async {
+        await refreshSubscriptionVerifications()
         guard let store, let actionRunner else { return }
         do {
             let all = try await store.fetchActionEnvelopes(limit: 100)
@@ -4183,7 +4189,8 @@ final class AppModel: RecordOrchestrationHost {
     @MainActor
     private func buildNextActionCandidate(excludingKeys: Set<String>) async -> ActionCandidate? {
         if let budget = await buildBudgetCandidate(excludingKeys: excludingKeys) { return budget }
-        return buildCategorizeCandidate(excludingKeys: excludingKeys)
+        if let categorize = buildCategorizeCandidate(excludingKeys: excludingKeys) { return categorize }
+        return await buildSubscriptionCancellationCandidate(excludingKeys: excludingKeys)
     }
 
     /// 批量改分类候选：用学习映射确定性归集（证据可解释）。
@@ -4197,6 +4204,89 @@ final class AppModel: RecordOrchestrationHost {
         ) else { return nil }
         guard !excludingKeys.contains(candidate.idempotencyKey) else { return nil }
         return candidate
+    }
+
+    /// 漏扣订阅候选：检测器认为"该扣却没扣"的订阅 → 提议确认已取消并记录验证。
+    ///
+    /// 证据门槛：周期明确、金额明确、下一次扣款日已过 + 7 天宽限、账本里没有同额扣款。
+    @MainActor
+    private func buildSubscriptionCancellationCandidate(
+        excludingKeys: Set<String>
+    ) async -> ActionCandidate? {
+        guard let store else { return nil }
+        let recordedMerchants = Set(
+            ((try? await store.fetchSubscriptionCancellations()) ?? []).map(\.merchantID)
+        )
+        let now = clock.now()
+        for series in recurring where series.kind == .subscription {
+            guard !recordedMerchants.contains(series.merchantID) else { continue }
+            let deadline = series.nextExpectedAt.addingTimeInterval(7 * 86_400)
+            guard now >= deadline else { continue }
+            let tolerance = max(1, series.medianAmountMinor / 4)
+            let stillCharging = transactions.contains { transaction in
+                transaction.countsTowardTotals && transaction.type == .expense
+                    && transaction.merchantID == series.merchantID
+                    && transaction.occurredAt > series.lastOccurredAt
+                    && abs(transaction.amount.minorUnits - series.medianAmountMinor) <= tolerance
+            }
+            guard !stillCharging else { continue }
+            let name = merchantNames[series.merchantID] ?? "订阅"
+            guard let candidate = ActionCandidateBuilder.subscriptionMarkCancelled(
+                series: series, merchantName: name, now: now
+            ) else { continue }
+            guard !excludingKeys.contains(candidate.idempotencyKey) else { continue }
+            return candidate
+        }
+        return nil
+    }
+
+    /// 回算已记录的取消：awaiting → verified / chargedAgain，并把结果写回存储。
+    ///
+    /// 这里是"结果导向"的数据来源：verified 的年化金额才有资格进"已验证节省"。
+    @MainActor
+    func refreshSubscriptionVerifications() async {
+        guard let store else { return }
+        guard let records = try? await store.fetchSubscriptionCancellations() else { return }
+        guard !records.isEmpty else {
+            cancellationVerifiedAnnualMinor = 0
+            chargedAgainCancellations = []
+            return
+        }
+        var verifiedTotal: Int64 = 0
+        var chargedAgain: [SubscriptionCancellation] = []
+        for record in records {
+            let outcome = SubscriptionCancellationEngine.evaluate(
+                record, transactions: transactions, now: clock.now()
+            )
+            if outcome.state != record.state {
+                let updated = SubscriptionCancellation(
+                    id: record.id, merchantID: record.merchantID, merchantName: record.merchantName,
+                    amountMinor: record.amountMinor, currency: record.currency,
+                    intervalDays: record.intervalDays, cancelledAt: record.cancelledAt,
+                    expectedNextChargeAt: record.expectedNextChargeAt,
+                    state: outcome.state,
+                    verifiedAt: outcome.state == .verified ? clock.now() : record.verifiedAt,
+                    chargedAgainTransactionID: record.chargedAgainTransactionID,
+                    createdAt: record.createdAt
+                )
+                do {
+                    try await store.updateSubscriptionCancellation(updated)
+                } catch {
+                    // 状态写回失败：下次刷新会按账本重新判定并重试；不能静默（留日志可诊断）。
+                    YuzhangLog.warning("订阅取消状态写回失败（会在下次刷新重试）：\(error)")
+                }
+            }
+            switch outcome.state {
+            case .verified:
+                verifiedTotal = SafeInt64.adding(verifiedTotal, outcome.annualSavingMinor ?? 0)
+            case .chargedAgain:
+                chargedAgain.append(record)
+            case .awaitingVerification:
+                break
+            }
+        }
+        cancellationVerifiedAnnualMinor = verifiedTotal
+        chargedAgainCancellations = chargedAgain
     }
 
     /// 确定性候选：预算建议（只挑"与现状明显不同"的一条）。
@@ -7195,6 +7285,22 @@ struct RootView: View {
                             systemImage: "checkmark.seal.fill"
                         )
                         .font(YZTypography.meta).foregroundStyle(.secondary)
+                    }
+                    if model.cancellationVerifiedAnnualMinor > 0 {
+                        Label(
+                            "已验证取消：取消的订阅没有再扣款，一年少花约 \(YZMoney.format(minor: model.cancellationVerifiedAnnualMinor))（账本证实）",
+                            systemImage: "checkmark.seal.fill"
+                        )
+                        .font(YZTypography.meta).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if !model.chargedAgainCancellations.isEmpty {
+                        Label(
+                            "有 \(model.chargedAgainCancellations.count) 个订阅取消后仍在扣款，取消可能没有生效",
+                            systemImage: "exclamationmark.triangle.fill"
+                        )
+                        .font(YZTypography.meta).foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
                     }
                     if !upcomingCharges.isEmpty {
                         let total = upcomingCharges.reduce(Int64(0)) { $0 + $1.medianAmountMinor }

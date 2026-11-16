@@ -4,7 +4,7 @@ import Foundation
 // 001 基线对应 Migrations/001_initial.sql；两处必须同步维护（测试校验一致性）。
 
 enum Migrations {
-    static let latestVersion: Int64 = 30
+    static let latestVersion: Int64 = 31
 
     static let migration001 = """
     -- 语账 Ledger 基线（Truth 表族 + 版本表）
@@ -294,6 +294,13 @@ enum Migrations {
             try applyStep(db, migration030ActionEnvelopes, toVersion: 30)
         }
 
+        if current < 31 {
+            // 031：订阅取消的验证记录（S2，PRD v3 D3「结果导向」）。
+            // 用户说"取消了"之后，要有一个可验证的凭证：等一个周期+宽限期，
+            // 账本里没有该商户的同额扣款 → 已验证省下；又扣了 → 取消没生效。
+            try applyStep(db, migration031SubscriptionCancellations, toVersion: 31)
+        }
+
         // **每次打开都对账与校验**（不只升级时）：
         //  · 表重建类迁移会连带丢掉旧索引，而已经升到最新版的库不会重跑迁移——
         //    只靠迁移修不回来（版本号早就是 19 了）。
@@ -336,6 +343,24 @@ enum Migrations {
     CREATE INDEX IF NOT EXISTS idx_action_audit_envelope ON action_audit(envelope_id, created_at);
     """
 
+    static let migration031SubscriptionCancellations = """
+    CREATE TABLE IF NOT EXISTS subscription_cancellations (
+        id TEXT PRIMARY KEY,
+        merchant_id TEXT NOT NULL,
+        merchant_name TEXT NOT NULL,
+        amount_minor INTEGER NOT NULL CHECK (amount_minor > 0),
+        currency_code TEXT NOT NULL,
+        interval_days INTEGER NOT NULL CHECK (interval_days > 0),
+        cancelled_at TEXT NOT NULL,
+        expected_next_charge_at TEXT NOT NULL,
+        state TEXT NOT NULL,
+        verified_at TEXT,
+        charged_again_transaction_id TEXT,
+        created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_cancellations_state ON subscription_cancellations(state, created_at);
+    """
+
     /// 期望存在的次级索引。用 `IF NOT EXISTS` 保证幂等（每次打开跑一遍是安全的）。
     static let expectedIndexes: [String] = [
         "CREATE INDEX IF NOT EXISTS idx_transactions_occurred_at ON transactions(occurred_at)",
@@ -367,7 +392,7 @@ enum Migrations {
             "beneficiary_tags", "transaction_category_splits",
             "import_batches", "calibration_operations",
             "agent_runs", "agent_tool_results",
-            "action_envelopes", "action_audit",
+            "action_envelopes", "action_audit", "subscription_cancellations",
         ]
         for table in tables {
             let rows = try db.rows(
