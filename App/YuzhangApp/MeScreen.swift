@@ -615,6 +615,84 @@ struct MeScreen: View {
         .id("subscription")
     }
 
+    // MARK: - 信任面板（数据质量 / 代理可靠性 / 财务改善）
+
+    /// 三个 S5 面板合在一处：全部数字来自账本/信封/引擎，可复核；
+    /// 数据质量有阻断级问题时明确说"结论会被限制"（Fail Closed 的用户可见面）。
+    @ViewBuilder
+    private var trustPanelsSection: some View {
+        if let quality = model.dataQuality, let reliability = model.agentReliability,
+           let improvement = model.financialImprovement {
+            Section {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("数据质量 \(quality.score) 分")
+                        .font(YZTypography.meta.weight(.semibold))
+                    Text(quality.headline)
+                        .font(YZTypography.micro)
+                        .foregroundStyle(quality.canGiveDeterministicAdvice ? Color.secondary : Color.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if !quality.canGiveDeterministicAdvice {
+                        Text("在修好之前，语账不会把估算说成确定结论。")
+                            .font(YZTypography.micro)
+                            .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    ForEach(Array(quality.issues.prefix(3).enumerated()), id: \.offset) { _, issue in
+                        Label(issue.detail, systemImage: issue.severity == .blocking
+                              ? "exclamationmark.triangle.fill" : "info.circle")
+                            .font(YZTypography.micro)
+                            .foregroundStyle(issue.severity == .blocking ? Color.orange : Color.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(.vertical, 2)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("代理可靠性")
+                        .font(YZTypography.meta.weight(.semibold))
+                    Text(reliability.headline)
+                        .font(YZTypography.micro)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    ForEach(Array(reliability.capabilities.prefix(4).enumerated()), id: \.offset) { _, cap in
+                        if let success = cap.successRate {
+                            Text("\(cap.capability.displayName)：成功 \(Int((success * 100).rounded()))%（共 \(cap.settled) 次）")
+                                .font(YZTypography.micro)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    ForEach(Array(reliability.incidents.enumerated()), id: \.offset) { _, line in
+                        Text(line)
+                            .font(YZTypography.micro)
+                            .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(.vertical, 2)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("财务改善")
+                        .font(YZTypography.meta.weight(.semibold))
+                    ForEach(Array(improvement.lines.enumerated()), id: \.offset) { _, line in
+                        Text(line)
+                            .font(YZTypography.micro)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Text(improvement.disclaimer)
+                        .font(YZTypography.micro)
+                        .foregroundStyle(.tertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.vertical, 2)
+            } header: {
+                Text("信任与改善")
+            } footer: {
+                Text("这三个面板的数字都来自账本与动作记录，可以点进「它做过什么」复核。")
+            }
+        }
+    }
+
     // MARK: - 财务成长与阶段（YuZhang 2.0）
 
     /// 成长不是打卡积分：等级由记录天数/分类/预算目标/缓冲/资产负债/净值趋势决定。

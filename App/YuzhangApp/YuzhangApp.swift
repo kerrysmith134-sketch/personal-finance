@@ -3983,6 +3983,10 @@ final class AppModel: RecordOrchestrationHost {
     private(set) var attentionSecondaryPlans: [InterventionPlan] = []
     /// 候选 id → 信封（把塔的决定映射回动作，渲染成决策卡）。
     private var actionEnvelopeByCandidateID: [String: ActionEnvelope] = [:]
+    /// S5：数据质量 / 代理可靠性 / 财务改善 三个面板（全部可复核）。
+    private(set) var dataQuality: DataQualityReport?
+    private(set) var agentReliability: AgentReliabilityReport?
+    private(set) var financialImprovement: FinancialImprovementReport?
     /// YuZhang 2.0：财务阶段（决定代理"下一步"优先级）与成长等级（非游戏化）。
     private(set) var financialStage: FinancialStageAssessment?
     private(set) var journeyProgress: JourneyProgress?
@@ -4244,6 +4248,12 @@ final class AppModel: RecordOrchestrationHost {
                 period: week, envelopes: all, cancellations: cancellations,
                 transactions: transactions, currency: .cny, now: clock.now(), calendar: calendar
             )
+            // S5：信任面板（数据质量 / 代理可靠性 / 财务改善）——失败不打扰，只留日志。
+            agentReliability = AgentReliabilityReport.compose(
+                stats: actionOutcomeStats, envelopes: all
+            )
+            refreshDataQuality()
+            refreshFinancialImprovement()
             guard actionInbox.isEmpty else { return }
             let usedKeys = Set(all.map(\.idempotencyKey))
             guard let candidate = await buildNextActionCandidate(excludingKeys: usedKeys) else { return }
@@ -4332,6 +4342,81 @@ final class AppModel: RecordOrchestrationHost {
             return candidate
         }
         return nil
+    }
+
+    /// S5：数据质量面板（阻断级问题会关闭"确定性建议"）。
+    @MainActor
+    private func refreshDataQuality() {
+        let integrity = integritySummary
+        let badRows = integrity.skippedAccounts + integrity.skippedTransactions
+            + integrity.skippedEvents + integrity.skippedEffects
+            + integrity.unknownEventTypes + integrity.eventsWithoutEffects
+            + integrity.unknownTransactionTypes + integrity.eventsWithPartialEffects
+        // 缺重放余额的账户：快照里没有该账户余额 = 用期初兜底（报表标"不完整"）
+        let missingBalances: Int = {
+            guard let snapshot = financialSnapshot else { return accounts.isEmpty ? 0 : accounts.count }
+            return accounts.filter { snapshot.balances[$0.id] == nil }.count
+        }()
+        let observedDays: Int = {
+            guard let earliest = transactions.map(\.occurredAt).min() else { return 0 }
+            return max(0, Int(clock.now().timeIntervalSince(earliest) / 86_400))
+        }()
+        dataQuality = FinancialDataQualityEngine.assess(DataQualitySignals(
+            transactionCount: transactions.filter(\.countsTowardTotals).count,
+            uncategorizedCount: transactions.filter {
+                $0.countsTowardTotals && $0.categoryID == nil && $0.type == .expense
+            }.count,
+            duplicateSuspectCount: 0,   // 确定性重复检测器尚未接入此面板（见 docs/38 §四）
+            missingBalanceAccountCount: missingBalances,
+            badRowCount: badRows,
+            daysObserved: observedDays
+        ))
+    }
+
+    /// S5：财务改善（储蓄率/应急缓冲/净资产变化 + 免责声明，不做虚假归因）。
+    @MainActor
+    private func refreshFinancialImprovement() {
+        let now = clock.now()
+        let cal = calendar
+        let currentStart = currentMonthToDateInterval(reference: now, calendar: cal)
+        let lastStart: Date? = {
+            guard let monthStart = cal.date(from: cal.dateComponents([.year, .month], from: now)),
+                  let previous = cal.date(byAdding: .month, value: -1, to: monthStart) else { return nil }
+            return previous
+        }()
+        let lastInterval: DateInterval? = lastStart.map {
+            guard let monthStart = cal.date(from: cal.dateComponents([.year, .month], from: now)) else {
+                return DateInterval(start: $0, duration: 0)
+            }
+            return DateInterval(start: $0, end: monthStart)
+        }
+        func savingsRate(_ interval: DateInterval) -> Double? {
+            let flow = CashflowEngine.cashflow(
+                transactions: transactions, period: interval, currency: .cny
+            )
+            guard flow.incomeMinor > 0 else { return nil }
+            return Double(flow.netMinor) / Double(flow.incomeMinor) * 100
+        }
+        let currentRate = savingsRate(currentStart)
+        let previousRate = lastInterval.flatMap { savingsRate($0) }
+        let bufferMonths: Double? = {
+            guard let expense = profile?.monthlyAverageExpenseMinor, expense > 0,
+                  let sheet else { return nil }
+            return Double(sheet.liquidAssetsMinor) / Double(expense)
+        }()
+        let netWorthDelta: Int64? = {
+            guard netWorthHistory.count >= 2,
+                  let first = netWorthHistory.first?.netWorthMinor,
+                  let last = netWorthHistory.last?.netWorthMinor else { return nil }
+            return SafeInt64.subtracting(last, first)
+        }()
+        financialImprovement = FinancialImprovementEngine.assess(FinancialImprovementSignals(
+            currentSavingsRatePercent: currentRate,
+            previousSavingsRatePercent: previousRate,
+            bufferCoverageMonths: bufferMonths,
+            netWorthDeltaMinor: netWorthDelta,
+            currency: .cny
+        ))
     }
 
     /// 回算已记录的取消：awaiting → verified / chargedAgain，并把结果写回存储。
@@ -6092,6 +6177,25 @@ struct RootView: View {
                         .padding(YZSpacing.large)
                         .background(.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
                     }
+                    // AI 全局入口（YuZhang 2.0 方案 A）：不强制先去「问语账」页，
+                    // 首页即可一键提问；保留了 Ask Tab（不破坏冻结 IA）。
+                    HStack {
+                        Spacer()
+                        Button {
+                            selectedTab = 2
+                        } label: {
+                            Label("问语账", systemImage: "sparkles")
+                                .font(YZTypography.meta)
+                                .padding(.horizontal, 12)
+                                .frame(minHeight: 44)
+                                .background(Color.accentColor.opacity(0.12), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(Color.accentColor)
+                        .accessibilityLabel("问语账")
+                    }
+                    .padding(.horizontal, YZSpacing.large)
+
                     // 第一屏之一（PRD v3）：**代理的决策卡**——它想做什么、凭什么、影响什么。
                     // 没有待决卡时显示最近一次"已办"（带撤销入口）；两者都没有就不占位。
                     if let pending = model.homeDecisionEnvelope {
