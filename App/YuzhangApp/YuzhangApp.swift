@@ -2339,6 +2339,7 @@ final class AppModel: RecordOrchestrationHost {
         // 于是即使小组件存在也只会显示"无数据"）。失败不影响主链路。
         writeWidgetSnapshot()
         if eventsLoaded { sheet = balanceSheet() }   // 已加载过事件表时同步刷新资产负债表
+        await refreshJourneyAndStage()
         await refreshActionInbox()
         // 外币折算汇率异步补（不阻塞刷新；到位后重算 sheet）
         Task { await refreshForeignRatesForNetWorth() }
@@ -3982,6 +3983,9 @@ final class AppModel: RecordOrchestrationHost {
     private(set) var attentionSecondaryPlans: [InterventionPlan] = []
     /// 候选 id → 信封（把塔的决定映射回动作，渲染成决策卡）。
     private var actionEnvelopeByCandidateID: [String: ActionEnvelope] = [:]
+    /// YuZhang 2.0：财务阶段（决定代理"下一步"优先级）与成长等级（非游戏化）。
+    private(set) var financialStage: FinancialStageAssessment?
+    private(set) var journeyProgress: JourneyProgress?
     /// 动作结果统计（S3 回流：降权/降级/周结算的数据源）。
     private(set) var actionOutcomeStats = ActionOutcomeStats(byCapability: [:])
     /// 本周运营结算（S3：代理做了什么/省了多少/错在哪）。
@@ -4160,6 +4164,54 @@ final class AppModel: RecordOrchestrationHost {
         sheet = balanceSheet()
         // 小组件快照也要跟着重写：否则卡片（含外币）与小组件（不含）会显示两个净值。
         writeWidgetSnapshot()
+    }
+
+    // MARK: - YuZhang 2.0：财务阶段与成长等级（产品随用户成长）
+
+    /// 用账本与既有派生数据判定"用户处在哪个阶段、下一级还差什么"。
+    ///
+    /// 判定全部来自确定性数据（交易/预算/目标/净值/流动性），不需要模型；
+    /// 只影响**呈现与建议优先级**，不改账本（INV-15）。
+    @MainActor
+    private func refreshJourneyAndStage() async {
+        guard let store else { return }
+        let now = clock.now()
+        let recent = transactions.filter { $0.occurredAt >= now.addingTimeInterval(-90 * 86_400) }
+        let recordedDays = Set(recent.map { calendar.startOfDay(for: $0.occurredAt) }).count
+        let categorized = transactions.filter { $0.countsTowardTotals && $0.categoryID != nil }.count
+        let budgets = (try? await store.fetchCategoryBudgets()) ?? []
+        let expense = profile?.monthlyAverageExpenseMinor
+        let liquid = sheet?.liquidAssetsMinor ?? 0
+        let debt = sheet?.totalLiabilitiesMinor ?? 0
+        // 应急缓冲口径：可动用现金 ≥ 3 个月平均支出
+        let hasEmergencyBuffer: Bool = {
+            guard let expense, expense > 0 else { return false }
+            return liquid >= expense * 3
+        }()
+        // "在管资产/负债"：有负债，或除现金外还有银行/电子钱包账户（真实在管账户）
+        let managesDebtOrAssets = debt > 0 || accounts.contains { $0.type == .bank || $0.type == .eWallet }
+        let earliest = transactions.map(\.occurredAt).min()
+        let historyMonths = earliest.map {
+            max(0, Int(now.timeIntervalSince($0) / (30 * 86_400)))
+        } ?? 0
+
+        journeyProgress = FinancialJourneyEngine.assess(JourneySignals(
+            recordedDays: recordedDays,
+            categorizedTransactions: categorized,
+            hasBudget: !budgets.isEmpty,
+            hasGoal: !goalProgress.isEmpty,
+            hasEmergencyBuffer: hasEmergencyBuffer,
+            managesDebtOrAssets: managesDebtOrAssets,
+            netWorthTrendMonths: min(historyMonths, 12)
+        ))
+        financialStage = FinancialStageEngine.assess(FinancialStageSignals(
+            monthlyIncomeMinor: profile?.monthlyIncomeMinor,
+            monthlyExpenseMinor: expense,
+            liquidAssetsMinor: liquid,
+            totalDebtMinor: debt,
+            hasBudget: !budgets.isEmpty,
+            hasEmergencyBuffer: hasEmergencyBuffer
+        ))
     }
 
     // MARK: - S1 动作（决策卡：刷新 / 批准 / 不做 / 撤销）
@@ -5884,6 +5936,38 @@ struct RootView: View {
         }
     }
 
+    /// 成长条：当前财务阶段 + 代理认为的"下一步" + 离下一级还差什么。
+    ///
+    /// 刻意只放一行两行——这是"轻指引"，不是第二张仪表盘（渐进披露 / 注意力预算）。
+    @ViewBuilder
+    private var growthStrip: some View {
+        if let stage = model.financialStage, let journey = model.journeyProgress {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Label("下一步", systemImage: "flag.pattern.checkered")
+                        .font(YZTypography.sectionHeader)
+                        .foregroundStyle(.green)
+                    Spacer()
+                    Text("L\(journey.level.rawValue) · \(journey.level.title)")
+                        .font(YZTypography.micro)
+                        .foregroundStyle(.secondary)
+                }
+                if let priority = stage.priorities.first {
+                    Text("\(stage.stage.title)：\(priority)")
+                        .font(YZTypography.meta)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let requirement = journey.nextRequirements.first {
+                    Text("离下一级：\(requirement)")
+                        .font(YZTypography.micro)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.horizontal, YZSpacing.large)
+        }
+    }
+
     // MARK: - S1 决策卡（代理提建议 → 人批准 → 执行 → 可撤销）
 
     /// 待决决策卡：最多少量信息 + 三个动作（批准 / 不做 / 看依据）。
@@ -6198,6 +6282,9 @@ struct RootView: View {
                     // 第二层：需要我注意的事（合并洞察与干预队列，最多 2 条；无事时一行说明）
                     attentionSection
                         .id("attention")
+
+                    // 第二层半：当前阶段 + 下一步（YuZhang 2.0：产品随用户成长）
+                    growthStrip
 
                     // 第三层：财务状态（净值/健康度 + 30 天现金流曲线，一张卡看完）
                     financialStateCard

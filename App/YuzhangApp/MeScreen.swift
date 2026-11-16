@@ -615,6 +615,62 @@ struct MeScreen: View {
         .id("subscription")
     }
 
+    // MARK: - 财务成长与阶段（YuZhang 2.0）
+
+    /// 成长不是打卡积分：等级由记录天数/分类/预算目标/缓冲/资产负债/净值趋势决定。
+    /// 这里把"为什么是这个等级、下一级还差什么、当前阶段首要任务"全部解释清楚。
+    @ViewBuilder
+    private var journeySection: some View {
+        if let journey = model.journeyProgress {
+            Section {
+                if let stage = model.financialStage {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("当前阶段：\(stage.stage.title)")
+                            .font(YZTypography.meta.weight(.semibold))
+                        ForEach(Array(stage.evidence.enumerated()), id: \.offset) { _, line in
+                            Text(line)
+                                .font(YZTypography.micro)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        if let priority = stage.priorities.first {
+                            Text("首先：\(priority)")
+                                .font(YZTypography.micro)
+                                .foregroundStyle(.green)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("财务成长：L\(journey.level.rawValue) · \(journey.level.title)")
+                        .font(YZTypography.meta.weight(.semibold))
+                    Text(journey.level.summary)
+                        .font(YZTypography.micro)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    ForEach(Array(journey.evidence.enumerated()), id: \.offset) { _, line in
+                        Text("• \(line)")
+                            .font(YZTypography.micro)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    ForEach(Array(journey.nextRequirements.enumerated()), id: \.offset) { _, line in
+                        Text("下一步：\(line)")
+                            .font(YZTypography.micro)
+                            .foregroundStyle(.green)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(.vertical, 2)
+            } header: {
+                Text("财务成长")
+            } footer: {
+                Text("等级来自真实行为与财务状态，不是打卡积分；补上「下一步」里的项，它才会升。")
+            }
+        }
+    }
+
     // MARK: - 代理动作审计（它做过什么，PRD v3 / S1）
 
     /// 审计时间线：代理做过的每件事（含被拒绝/失败/撤销），状态与事件链都可查。
