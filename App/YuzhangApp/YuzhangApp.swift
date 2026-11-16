@@ -1501,7 +1501,8 @@ final class AppModel: RecordOrchestrationHost {
                     BatchCategorizeExecutor(ledger: store, metadata: store),
                     GoalCreateExecutor(goals: store, deleting: store),
                     SubscriptionMarkCancelledExecutor(cancellations: store),
-                ])
+                ]),
+                autonomy: AppAutonomyPolicy()
             )
             LaunchMetrics.mark("categories-seeded")
 
@@ -2666,16 +2667,13 @@ final class AppModel: RecordOrchestrationHost {
         for record in pastInterventions where interventionIDs[record.episodeKey] == nil {
             interventionIDs[record.episodeKey] = record.id
         }
-        // 塔的决定 → 首页呈现：动作候选最多 1 张决策卡；其余非 silent 计划最多 2 条次级关注。
-        let surfaced = tower.plans.filter { $0.channel != .silent }
-        homeDecisionEnvelope = surfaced
-            .first { actionEnvelopeByCandidateID[$0.candidate.id] != nil }
-            .flatMap { actionEnvelopeByCandidateID[$0.candidate.id] }
-        attentionSecondaryPlans = Array(
-            surfaced
-                .filter { actionEnvelopeByCandidateID[$0.candidate.id] == nil && $0.priority != .p4 }
-                .prefix(2)
+        // 塔的决定 → 首页呈现（唯一口径，可测）：动作候选最多 1 张决策卡 + 次级 ≤2。
+        let surface = AttentionSurfacing.surface(
+            tower, actionCandidateIDs: Set(actionEnvelopeByCandidateID.keys)
         )
+        homeDecisionEnvelope = surface.primaryActionCandidateID
+            .flatMap { actionEnvelopeByCandidateID[$0] }
+        attentionSecondaryPlans = surface.secondaryPlans
         // 动作候选的 UI 是决策卡（不是队列行），避免同一件事出现两次。
         workQueue = tower.plans.filter {
             $0.channel != .silent && actionEnvelopeByCandidateID[$0.candidate.id] == nil
@@ -4173,7 +4171,14 @@ final class AppModel: RecordOrchestrationHost {
             guard actionInbox.isEmpty else { return }
             let usedKeys = Set(all.map(\.idempotencyKey))
             guard let candidate = await buildNextActionCandidate(excludingKeys: usedKeys) else { return }
-            _ = try await actionRunner.propose(try candidate.envelope(at: clock.now()))
+            let proposed = try await actionRunner.propose(try candidate.envelope(at: clock.now()))
+            // S2：若该动作在用户授权范围内（如「分类」被显式设为自动）→ 无人确认直接执行。
+            // 自动执行同样留审计、可撤销；不推通知（不新增打扰）。
+            if let autoStep = try? await actionRunner.autoExecuteIfAllowed(
+                id: proposed.envelope.id, at: clock.now()
+            ), autoStep != nil {
+                YuzhangLog.info("动作已按授权自动完成：\(proposed.envelope.previewText)")
+            }
             let refreshed = try await store.fetchActionEnvelopes(limit: 100)
             actionHistory = refreshed
             actionInbox = Array(refreshed.filter { $0.state == .proposed }.prefix(1))
@@ -5557,6 +5562,21 @@ final class AppModel: RecordOrchestrationHost {
             UserDefaults.standard.removeObject(forKey: "yuzhang.cashBufferMinor")
         }
         await refresh()
+    }
+}
+
+/// S2：把用户在「自主授权」里的选择接到执行层（PRD v3 §六）。
+///
+/// 保守边界（写死，不随设置放宽）：
+/// - 只有「批量改分类」可能自动执行——它不改金额、可一键撤销、最坏结果是分类不对；
+/// - 预算/目标/订阅取消永远要求确认（项目上限本身也把动钱能力锁在 confirm）；
+/// - 阈值：最多 10 笔、金额影响为 0，超出就回到"请你确认"。
+private struct AppAutonomyPolicy: ActionAutonomyPolicy {
+    func allowsAutomaticExecution(capability: ActionCapability, impact: ActionImpact) -> Bool {
+        guard capability == .categorizeBatch else { return false }
+        let settings = AutonomySettings()
+        guard settings.level(for: .categorization) == .auto else { return false }
+        return impact.affectedCount > 0 && impact.affectedCount <= 10 && impact.amountMinorDelta == 0
     }
 }
 

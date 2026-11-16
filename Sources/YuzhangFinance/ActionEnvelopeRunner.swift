@@ -32,13 +32,35 @@ public struct ActionRunStep: Sendable, Equatable {
     }
 }
 
+/// 授权分级策略（S2，PRD v3 §六 / 冻结自主模型）。
+///
+/// 决定某个动作能否**无人确认**自动执行（L3）。默认实现全部要求确认——
+/// S2 只把"低风险且可撤销"的分类动作作为可选项，其余仍在人的手上。
+public protocol ActionAutonomyPolicy: Sendable {
+    func allowsAutomaticExecution(capability: ActionCapability, impact: ActionImpact) -> Bool
+}
+
+/// 默认：一切需要确认（S1 行为，永远不会更激进）。
+public struct ConfirmAllActionsPolicy: ActionAutonomyPolicy {
+    public init() {}
+    public func allowsAutomaticExecution(capability: ActionCapability, impact: ActionImpact) -> Bool {
+        false
+    }
+}
+
 public struct ActionEnvelopeRunner: Sendable {
     private let store: any ActionEnvelopeStoring
     private let registry: ActionExecutorRegistry
+    private let autonomy: any ActionAutonomyPolicy
 
-    public init(store: any ActionEnvelopeStoring, registry: ActionExecutorRegistry) {
+    public init(
+        store: any ActionEnvelopeStoring,
+        registry: ActionExecutorRegistry,
+        autonomy: any ActionAutonomyPolicy = ConfirmAllActionsPolicy()
+    ) {
         self.store = store
         self.registry = registry
+        self.autonomy = autonomy
     }
 
     /// 记录提议（proposed）。幂等由 store 保证（同键同内容回到同一封）。
@@ -118,6 +140,28 @@ public struct ActionEnvelopeRunner: Sendable {
             id: id, to: .failed, at: now, actor: actor, failureReason: reason, undoJSON: nil
         )
         return ActionRunStep(envelope: failed, outcome: verified)
+    }
+
+    /// 若授权策略允许：自动 authorize（actor = policy:auto）→ 执行 → 验证。
+    /// 返回 nil = 策略不允许（调用方应把决策卡展示给人）。**自动执行同样留审计、可撤销。**
+    ///
+    /// 安全闸（双保险）：`movesMoney` 的能力**永远**不自动执行——即使策略写错。
+    @discardableResult
+    public func autoExecuteIfAllowed(
+        id: ActionEnvelopeID, at now: Date = Date()
+    ) async throws -> ActionRunStep? {
+        guard let envelope = try await store.fetchActionEnvelope(id: id) else {
+            throw ActionRunnerError.notFound(id)
+        }
+        guard envelope.state == .proposed else {
+            throw ActionRunnerError.notAuthorized(currentState: envelope.state)
+        }
+        guard !envelope.capability.movesMoney else { return nil }
+        guard autonomy.allowsAutomaticExecution(
+            capability: envelope.capability, impact: envelope.impact
+        ) else { return nil }
+        _ = try await authorize(id: id, at: now, actor: "policy:auto")
+        return try await executeAuthorized(id: id, at: now, actor: "policy:auto")
     }
 
     /// 用户选择"不做"：proposed → expired（留档，避免同一提议反复打扰）。

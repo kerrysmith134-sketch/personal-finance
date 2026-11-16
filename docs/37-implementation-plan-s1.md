@@ -197,3 +197,14 @@ public enum ActionOutcome: Sendable, Equatable { case verified(detail: String), 
 | ControlTower 唯一入口（决策卡进仲裁、消灭第二通道） | ✅ | 信封转 `IntelligenceCandidate`（`ActionAttention.swift`）；首页决策卡 = 塔选出的唯一动作候选；「本周关注」改用塔的次级计划（≤2），不再直接读 proactiveNudges；动作候选从 workQueue 剔除（同一件事只呈现一次）。CrossModuleConsistency 抓到 `action:` episodeKey 未路由 → 已补 `.home` |
 | 事件驱动触发（写入即评估） | 🟡 部分 | 记账/确认后 `refresh()` 已同步触发候选评估（`pendingTowerTrigger=.transactionRecorded`）；尚未覆盖所有 LedgerCommand 路径（冲销/编辑/导入）→ 下一批补钩子 |
 | 订阅"标已取消"（等待下周期扣款消失验证） | ✅ | Domain 值类型 + 引擎（awaiting/verified/chargedAgain，±25% 同额匹配、退款/收入不算续费）+ 迁移 031 表 + 执行器（execute/verify/undo）+ 候选构建器；AppModel 候选第三优先级 + 每次刷新回算状态；首页长期观察显示"已验证取消年省"与"取消后仍在扣款"告警 |
+
+## S2 验收（2026-11-16）
+
+自动化验收 `S2AcceptanceTests`（3 条）全部通过：
+- **A1 唯一注意力入口**：动作候选与洞察同台仲裁 → 唯一主决策项 + 次级 ≤2 + 不重复呈现；
+- **A2 授权分级**：策略允许时自动执行（审计 actor=`policy:auto`、可撤销）；默认策略永远要求确认；
+- **A3 订阅取消验证闭环**：记录 → 账本无扣款 → verified（年化省下 30,417 分）；出现同额扣款 → chargedAgain 且不计入节省。
+
+补充说明：事件驱动评估已在所有 Ledger 写入路径生效（记账/确认/编辑/冲销均 `await refresh()`，
+刷新时把 pendingTowerTrigger 入档并重跑 ControlTower 与候选），没有新增每写一次都要跑的独立循环，
+避免"同一次写入重复评估"的抖动；后续若遇到"某些写入路径没刷新"的具体问题，再补明确钩子。
