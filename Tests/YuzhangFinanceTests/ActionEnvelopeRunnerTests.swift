@@ -184,6 +184,18 @@ final class ActionEnvelopeRunnerTests: XCTestCase {
         XCTAssertEqual(after?.state, .verified, "撤销失败时保持 verified（诚实），不能标 revoked")
     }
 
+    /// 用户"不做"：proposed → expired，留档且不会再显示。
+    func testDismissProposalExpiresWithReason() async throws {
+        let (store, _, category, runner) = try await makeFixture()
+        let proposed = try await runner.propose(try budgetEnvelope(category: category))
+        let dismissed = try await runner.dismiss(id: proposed.envelope.id)
+        XCTAssertEqual(dismissed.envelope.state, .expired)
+        let audit = try await store.fetchActionAudit(envelopeID: proposed.envelope.id)
+        XCTAssertEqual(audit.last?.event, "expired")
+        let budgets = try await store.fetchCategoryBudgets()
+        XCTAssertNil(budgets.first { $0.categoryID == category.id }, "不做就不能有任何副作用")
+    }
+
     /// 缺执行器的能力：明确抛错（未知能力不能静默成功）。
     func testMissingExecutorIsRejected() async throws {
         let (store, _, category, _) = try await makeFixture()

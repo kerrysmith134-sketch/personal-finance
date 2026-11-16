@@ -1493,6 +1493,15 @@ final class AppModel: RecordOrchestrationHost {
             self.store = store
             LaunchMetrics.mark("store-open")
             try await store.seedDefaultCategories()
+            // S1：装配执行器与编排器（本地可验证动作，不动真钱）。
+            self.actionRunner = ActionEnvelopeRunner(
+                store: store,
+                registry: ActionExecutorRegistry(executors: [
+                    BudgetAdjustExecutor(budgets: store, categories: store),
+                    BatchCategorizeExecutor(ledger: store, metadata: store),
+                    GoalCreateExecutor(goals: store, deleting: store),
+                ])
+            )
             LaunchMetrics.mark("categories-seeded")
 
             // 过期断点清理：断点描述的是当时的进度，过期后恢复它比不恢复更危险。
@@ -2328,6 +2337,7 @@ final class AppModel: RecordOrchestrationHost {
         // 于是即使小组件存在也只会显示"无数据"）。失败不影响主链路。
         writeWidgetSnapshot()
         if eventsLoaded { sheet = balanceSheet() }   // 已加载过事件表时同步刷新资产负债表
+        await refreshActionInbox()
         // 外币折算汇率异步补（不阻塞刷新；到位后重算 sheet）
         Task { await refreshForeignRatesForNetWorth() }
         await maybeNotifyPrimaryInsight()
@@ -3918,6 +3928,18 @@ final class AppModel: RecordOrchestrationHost {
 
     /// 资产负债表就绪后计算（首页/我的页共用；事件表是重活，只在需要时加载）。
     private(set) var sheet: BalanceSheet?
+
+    // MARK: - S1 执行信封（PRD v3：代理的"手"）
+
+    /// 待决决策卡（最多 1 张 —— 注意力预算，INV-19/23）。
+    private(set) var actionInbox: [ActionEnvelope] = []
+    /// 最近动作历史（含已办/失败/过期/撤销），Me 的"它做过什么"用。
+    private(set) var actionHistory: [ActionEnvelope] = []
+    /// 最近一次"已办"（首页给「可撤销」入口）。
+    private(set) var lastVerifiedAction: ActionEnvelope?
+    /// 最近信封的审计链（Me 的"它做过什么"用；key = 信封 id）。
+    private(set) var actionAuditByEnvelope: [UUID: [ActionAuditEntry]] = [:]
+    private var actionRunner: ActionEnvelopeRunner?
     /// 近 12 周净值历史（随事件表一起，只在需要时计算）。
     private(set) var netWorthHistory: [NetWorthPoint] = []
 
@@ -4081,6 +4103,110 @@ final class AppModel: RecordOrchestrationHost {
         sheet = balanceSheet()
         // 小组件快照也要跟着重写：否则卡片（含外币）与小组件（不含）会显示两个净值。
         writeWidgetSnapshot()
+    }
+
+    // MARK: - S1 动作（决策卡：刷新 / 批准 / 不做 / 撤销）
+
+    /// 刷新决策卡与动作历史。
+    ///
+    /// 注意力预算（INV-19/23）：待决卡**同时只留 1 张**；有卡时不再生成新候选。
+    /// 候选来自确定性引擎（预算建议），不依赖云端 Key（INV-18/24）。
+    @MainActor
+    func refreshActionInbox() async {
+        guard let store, let actionRunner else { return }
+        do {
+            let all = try await store.fetchActionEnvelopes(limit: 100)
+            actionHistory = all
+            actionInbox = Array(all.filter { $0.state == .proposed }.prefix(1))
+            lastVerifiedAction = all.first { $0.state == .verified }
+            var audits: [UUID: [ActionAuditEntry]] = [:]
+            for envelope in all.prefix(10) {
+                audits[envelope.id.rawValue] = try await store.fetchActionAudit(envelopeID: envelope.id)
+            }
+            actionAuditByEnvelope = audits
+            guard actionInbox.isEmpty else { return }
+            let usedKeys = Set(all.map(\.idempotencyKey))
+            guard let candidate = await buildBudgetCandidate(excludingKeys: usedKeys) else { return }
+            _ = try await actionRunner.propose(try candidate.envelope(at: clock.now()))
+            let refreshed = try await store.fetchActionEnvelopes(limit: 100)
+            actionHistory = refreshed
+            actionInbox = Array(refreshed.filter { $0.state == .proposed }.prefix(1))
+        } catch {
+            // 决策卡是增强功能：失败不打扰用户（但留日志，便于诊断为什么没出现）
+            YuzhangLog.warning("决策卡刷新失败：\(error)")
+        }
+    }
+
+    /// 确定性候选：预算建议（只挑"与现状明显不同"的一条）。
+    @MainActor
+    private func buildBudgetCandidate(excludingKeys: Set<String>) async -> ActionCandidate? {
+        guard let store else { return nil }
+        let budgets = (try? await store.fetchCategoryBudgets()) ?? []
+        let goals = (try? await store.fetchGoals()) ?? []
+        let plan = BudgetSuggestionEngine.plan(
+            transactions: transactions, categories: categories, goals: goals,
+            incomeModel: incomeModel, now: clock.now(), calendar: calendar, currency: .cny
+        )
+        for suggestion in plan.suggestions {
+            let current = budgets.first { $0.categoryID == suggestion.categoryID }?.monthlyMinor
+            guard let candidate = ActionCandidateBuilder.budgetAdjust(
+                suggestion: suggestion, currentBudgetMinor: current
+            ) else { continue }
+            guard !excludingKeys.contains(candidate.idempotencyKey) else { continue }
+            return candidate
+        }
+        return nil
+    }
+
+    /// 用户批准：授权 → 执行 → 读回验证（四段分离的最后一段由 runner 完成）。
+    @MainActor
+    func approveAction(_ envelope: ActionEnvelope) async {
+        guard let actionRunner else {
+            notice("动作执行器还没准备好，请稍后再试。", isError: true)
+            return
+        }
+        do {
+            _ = try await actionRunner.authorize(id: envelope.id, at: clock.now(), actor: "user")
+            let step = try await actionRunner.executeAuthorized(
+                id: envelope.id, at: clock.now(), actor: "runtime"
+            )
+            await refreshActionInbox()
+            if step.envelope.state == .verified {
+                notice("已办：\(envelope.previewText)（可撤销）")
+            } else {
+                notice("没能完成：\(step.envelope.failureReason ?? "原因未知")", isError: true)
+            }
+        } catch {
+            notice("动作执行失败：\(ErrorCopy.message(for: error))", isError: true)
+            await refreshActionInbox()
+        }
+    }
+
+    /// 用户选择"不做"：留档为过期，避免同一提议反复出现。
+    @MainActor
+    func dismissAction(_ envelope: ActionEnvelope) async {
+        guard let actionRunner else {
+            notice("动作执行器还没准备好，请稍后再试。", isError: true)
+            return
+        }
+        _ = try? await actionRunner.dismiss(id: envelope.id, at: clock.now())
+        await refreshActionInbox()
+    }
+
+    /// 撤销已完成的动作（INV-22：撤销必达；失败要如实告知）。
+    @MainActor
+    func undoAction(_ envelope: ActionEnvelope) async {
+        guard let actionRunner else {
+            notice("动作执行器还没准备好，请稍后再试。", isError: true)
+            return
+        }
+        do {
+            let step = try await actionRunner.undo(id: envelope.id, at: clock.now(), actor: "user")
+            await refreshActionInbox()
+            notice(step.envelope.state == .revoked ? "已撤销：\(envelope.previewText)" : "撤销未完成，请稍后重试")
+        } catch {
+            notice("撤销失败：\(ErrorCopy.message(for: error))", isError: true)
+        }
     }
 
     /// 资产负债表（净值 / 流动性 / 负债 / 健康度）。Ledger 重放派生，纯只读。
@@ -5536,6 +5662,98 @@ struct RootView: View {
         }
     }
 
+    // MARK: - S1 决策卡（代理提建议 → 人批准 → 执行 → 可撤销）
+
+    /// 待决决策卡：最多少量信息 + 三个动作（批准 / 不做 / 看依据）。
+    /// 依据默认折叠——用户不关心时不被淹没，关心时能点开（INV-16）。
+    private func actionDecisionCard(_ envelope: ActionEnvelope) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Label("语账想替你办一件事", systemImage: "sparkles")
+                    .font(YZTypography.sectionHeader)
+                    .foregroundStyle(.teal)
+                Spacer()
+                Text(envelope.capability.displayName)
+                    .font(YZTypography.micro)
+                    .foregroundStyle(.secondary)
+            }
+            Text(envelope.previewText)
+                .font(YZTypography.primary)
+                .fixedSize(horizontal: false, vertical: true)
+            if !envelope.impact.summary.isEmpty {
+                Text(envelope.impact.summary)
+                    .font(YZTypography.meta)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            DisclosureGroup {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(Array(envelope.evidence.enumerated()), id: \.offset) { _, evidence in
+                        Text("• \(evidence.label)")
+                            .font(YZTypography.meta)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(.top, 4)
+            } label: {
+                Text("依据（\(envelope.evidence.count) 条）")
+                    .font(YZTypography.meta)
+                    .foregroundStyle(.teal)
+            }
+            HStack(spacing: 10) {
+                Button {
+                    Task { await model.approveAction(envelope) }
+                } label: {
+                    Text("批准").frame(minWidth: 88, minHeight: 44)
+                }
+                .buttonStyle(.borderedProminent)
+                Button(role: .destructive) {
+                    Task { await model.dismissAction(envelope) }
+                } label: {
+                    Text("不做").frame(minWidth: 72, minHeight: 44)
+                }
+                .buttonStyle(.bordered)
+                Spacer()
+            }
+        }
+        .padding(YZSpacing.large)
+        .background(.teal.opacity(0.08), in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous)
+                .strokeBorder(.teal.opacity(0.25))
+        )
+    }
+
+    /// "已办"卡：确认它真的做了，并给出**撤销入口**（INV-22）。
+    private func actionDoneCard(_ envelope: ActionEnvelope) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "checkmark.seal.fill")
+                .foregroundStyle(.green)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("已办：\(envelope.previewText)")
+                    .font(YZTypography.meta)
+                    .fixedSize(horizontal: false, vertical: true)
+                if !envelope.impact.summary.isEmpty {
+                    Text(envelope.impact.summary)
+                        .font(YZTypography.micro)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer()
+            Button("撤销") {
+                Task { await model.undoAction(envelope) }
+            }
+            .font(YZTypography.meta)
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        }
+        .padding(.horizontal, YZSpacing.large)
+        .padding(.vertical, YZSpacing.medium)
+        .background(.green.opacity(0.06), in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
+    }
+
     private var homeTab: some View {
         @Bindable var model = model
         // 附件槽等 @escaping 闭包捕获不可变别名（Strict Concurrency：不捕获可变 @Bindable 局部变量）
@@ -5568,6 +5786,14 @@ struct RootView: View {
                         .padding(YZSpacing.large)
                         .background(.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
                     }
+                    // 第一屏之一（PRD v3）：**代理的决策卡**——它想做什么、凭什么、影响什么。
+                    // 没有待决卡时显示最近一次"已办"（带撤销入口）；两者都没有就不占位。
+                    if let pending = model.actionInbox.first {
+                        actionDecisionCard(pending)
+                    } else if let done = model.lastVerifiedAction {
+                        actionDoneCard(done)
+                    }
+
                     // 第一屏：我现在能花多少 + 立即记账（最高频动作紧跟主卡）
                     if let state = model.homeState {
                         SafeToSpendCard(state: state)

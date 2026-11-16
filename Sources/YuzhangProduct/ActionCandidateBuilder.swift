@@ -1,0 +1,184 @@
+import Foundation
+import YuzhangDomain
+import YuzhangFinance
+
+// S1（PRD v3 / docs/37）：**确定性候选构建器**。
+//
+// 代理提议必须来自"可复算的事实"，而不是模型的一句话：
+// 这里把引擎算出的建议（预算建议/分类建议/目标建议）变成结构化的 ActionCandidate，
+// 再由上层 `ActionEnvelope.propose` 生成信封。LLM 不参与（INV-02/03）。
+//
+// 每个候选都自带：
+// - 证据（用户能点开看"凭什么"）；
+// - 影响预览（改什么、差多少）；
+// - **稳定幂等键**（同一天反复刷新不会开出第二张决策卡）。
+
+public struct ActionCandidate: Sendable, Equatable {
+    public let capability: ActionCapability
+    public let intent: String
+    public let evidence: [EvidenceRef]
+    public let impact: ActionImpact
+    public let previewText: String
+    public let autonomyLevel: String
+    public let payloadJSON: String
+    public let idempotencyKey: String
+
+    public init(
+        capability: ActionCapability, intent: String, evidence: [EvidenceRef],
+        impact: ActionImpact, previewText: String, autonomyLevel: String,
+        payloadJSON: String, idempotencyKey: String
+    ) {
+        self.capability = capability
+        self.intent = intent
+        self.evidence = evidence
+        self.impact = impact
+        self.previewText = previewText
+        self.autonomyLevel = autonomyLevel
+        self.payloadJSON = payloadJSON
+        self.idempotencyKey = idempotencyKey
+    }
+
+    /// 变成可执行的执行信封（proposed）。
+    public func envelope(at now: Date) throws -> ActionEnvelope {
+        try ActionEnvelope.propose(
+            capability: capability, intent: intent, evidence: evidence, impact: impact,
+            previewText: previewText, autonomyLevel: autonomyLevel,
+            payloadJSON: payloadJSON, idempotencyKey: idempotencyKey, at: now
+        )
+    }
+}
+
+public enum ActionCandidateBuilder {
+    // MARK: - 预算（G1）
+
+    /// 从预算建议生成候选。
+    ///
+    /// 只在"建议值与当前预算**明显不同**"时才提议（差异 <1% 视为已一致，不打扰）。
+    /// 证据是建议引擎自己的解释 + 观察窗口——用户能点开看到"近 N 个月均支出"。
+    public static func budgetAdjust(
+        suggestion: BudgetSuggestion, currentBudgetMinor: Int64?
+    ) -> ActionCandidate? {
+        let target = suggestion.suggestedMinor
+        guard target > 0 else { return nil }
+        if let current = currentBudgetMinor {
+            guard current > 0 else { return nil }
+            let diff = target - current
+            let relative = abs(Double(diff)) / Double(current)
+            guard relative >= 0.01 else { return nil }   // 已基本一致：不打扰
+        }
+        let currentText = currentBudgetMinor.map { MoneyText.format(minor: $0) } ?? "未设置"
+        let evidence = [
+            EvidenceRef(
+                kind: .fact, id: "budget-suggestion:\(suggestion.categoryID.rawValue.uuidString)",
+                label: "近 \(suggestion.activeMonths) 个月「\(suggestion.categoryName)」月均支出约 \(MoneyText.format(minor: target))"
+            ),
+            EvidenceRef(
+                kind: .fact, id: "budget-rule",
+                label: suggestion.explanation
+            ),
+        ]
+        let payload = """
+        {"categoryID":"\(suggestion.categoryID.rawValue.uuidString)","monthlyMinor":\(target)}
+        """
+        let delta = target - (currentBudgetMinor ?? 0)
+        return ActionCandidate(
+            capability: .budgetAdjust,
+            intent: "把「\(suggestion.categoryName)」月度预算调到 \(MoneyText.format(minor: target))",
+            evidence: evidence,
+            impact: ActionImpact(
+                affectedCount: 1, amountMinorDelta: delta,
+                summary: "「\(suggestion.categoryName)」预算 \(currentText) → \(MoneyText.format(minor: target))"
+            ),
+            previewText: "把「\(suggestion.categoryName)」月度预算从 \(currentText) 调到 \(MoneyText.format(minor: target))",
+            autonomyLevel: "confirm",   // S1 一律需要确认
+            payloadJSON: payload,
+            idempotencyKey: "budget-adjust:\(suggestion.categoryID.rawValue.uuidString):\(target)"
+        )
+    }
+
+    // MARK: - 批量改分类（G2）
+
+    /// 从"同一目标分类下的多笔未分类交易"生成候选。
+    ///
+    /// 为什么按目标分类分组：批量动作的载荷只带**一个**目标分类（一次改一批），
+    /// 不同目标的交易应分成不同提议，而不是让一次执行改出多种结果。
+    public static func batchCategorize(
+        target: CategoryRecord,
+        transactionIDs: [TransactionID],
+        previousCategories: [TransactionID: String?],
+        learnedFrom: String? = nil
+    ) -> ActionCandidate? {
+        guard transactionIDs.count >= 2 else { return nil }   // 单笔不值得一张决策卡
+        let ids = transactionIDs.map { "\"\($0.rawValue.uuidString)\"" }.joined(separator: ",")
+        let payload = """
+        {"transactionIDs":[\(ids)],"categoryID":"\(target.id.rawValue.uuidString)"}
+        """
+        let evidence = transactionIDs.prefix(3).map { id in
+            let previous = previousCategories[id].flatMap { $0 } ?? "未分类"
+            let reason = learnedFrom.map { "（学会的规则：\($0)）" } ?? ""
+            return EvidenceRef(
+                kind: .transaction, id: id.rawValue.uuidString,
+                label: "这笔从「\(previous)」改为「\(target.name)」\(reason)"
+            )
+        }
+        return ActionCandidate(
+            capability: .categorizeBatch,
+            intent: "把 \(transactionIDs.count) 笔账归到「\(target.name)」",
+            evidence: Array(evidence),
+            impact: ActionImpact(
+                affectedCount: transactionIDs.count, amountMinorDelta: 0,
+                summary: "\(transactionIDs.count) 笔交易的分类改为「\(target.name)」（金额不变）"
+            ),
+            previewText: "把 \(transactionIDs.count) 笔未分类的账归到「\(target.name)」",
+            autonomyLevel: "confirm",
+            payloadJSON: payload,
+            idempotencyKey: "categorize-batch:\(target.id.rawValue.uuidString):\(transactionIDs.count)"
+        )
+    }
+
+    // MARK: - 建目标（G3）
+
+    /// 从"结余能力"生成一个目标候选。
+    ///
+    /// 只有在**有稳定收入模型、且当月净结余为正**时才提议——否则"劝你存钱"是空洞的。
+    public static func goalCreate(
+        name: String, targetMinor: Int64, currency: CurrencyCode,
+        monthlySurplusMinor: Int64, monthsToGoal: Int
+    ) -> ActionCandidate? {
+        guard targetMinor > 0, monthlySurplusMinor > 0, monthsToGoal > 0 else { return nil }
+        // 载荷用 Codable 编码：币种代码不拼进字符串（项目卫生规则），也让 JSON 转义天然正确。
+        struct GoalPayload: Codable {
+            let name: String
+            let targetMinor: Int64
+            let currency: String
+        }
+        let payload = (try? JSONEncoder().encode(GoalPayload(
+            name: name, targetMinor: targetMinor, currency: currency.rawValue
+        ))).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+        return ActionCandidate(
+            capability: .goalCreate,
+            intent: "建一个「\(name)」目标：\(MoneyText.format(minor: targetMinor))",
+            evidence: [
+                EvidenceRef(
+                    kind: .fact, id: "surplus-fact",
+                    label: "近 3 个月月均结余约 \(MoneyText.format(minor: monthlySurplusMinor))"
+                ),
+            ],
+            impact: ActionImpact(
+                affectedCount: 1, amountMinorDelta: targetMinor,
+                summary: "新增目标「\(name)」：按当前结余约 \(monthsToGoal) 个月可达成"
+            ),
+            previewText: "建一个「\(name)」目标（\(MoneyText.format(minor: targetMinor))，约 \(monthsToGoal) 个月）",
+            autonomyLevel: "confirm",
+            payloadJSON: payload,
+            idempotencyKey: "goal-create:\(name):\(targetMinor)"
+        )
+    }
+}
+
+/// 金额文案（Product 内已有 MoneyText？这里用唯一实现，避免多套格式）。
+private enum MoneyText {
+    static func format(minor: Int64) -> String {
+        YZMoney.format(minor: minor)
+    }
+}

@@ -120,6 +120,24 @@ public struct ActionEnvelopeRunner: Sendable {
         return ActionRunStep(envelope: failed, outcome: verified)
     }
 
+    /// 用户选择"不做"：proposed → expired（留档，避免同一提议反复打扰）。
+    @discardableResult
+    public func dismiss(
+        id: ActionEnvelopeID, at now: Date = Date(), actor: String = "user", reason: String = "用户选择不做"
+    ) async throws -> ActionRunStep {
+        guard let envelope = try await store.fetchActionEnvelope(id: id) else {
+            throw ActionRunnerError.notFound(id)
+        }
+        guard envelope.state == .proposed else {
+            // 已授权/已执行的不能"不做"：必须走撤销（否则会留下已执行却标 expired 的错账）
+            throw ActionRunnerError.notAuthorized(currentState: envelope.state)
+        }
+        let expired = try await store.transitionActionEnvelope(
+            id: id, to: .expired, at: now, actor: actor, failureReason: reason, undoJSON: nil
+        )
+        return ActionRunStep(envelope: expired, outcome: nil)
+    }
+
     /// 撤销已完成的动作：verified → revoked（恢复执行前状态并读回确认）。
     @discardableResult
     public func undo(

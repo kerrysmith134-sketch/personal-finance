@@ -615,6 +615,74 @@ struct MeScreen: View {
         .id("subscription")
     }
 
+    // MARK: - 代理动作审计（它做过什么，PRD v3 / S1）
+
+    /// 审计时间线：代理做过的每件事（含被拒绝/失败/撤销），状态与事件链都可查。
+    @ViewBuilder
+    private var actionAuditSection: some View {
+        if model.actionHistory.isEmpty {
+            EmptyView()
+        } else {
+            Section {
+                ForEach(Array(model.actionHistory.prefix(10)), id: \.id) { envelope in
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 6) {
+                            Text(envelope.capability.displayName)
+                                .font(YZTypography.meta.weight(.semibold))
+                            Spacer()
+                            Text(Self.actionStateText(envelope.state))
+                                .font(YZTypography.micro)
+                                .foregroundStyle(Self.actionStateColor(envelope.state))
+                        }
+                        Text(envelope.previewText)
+                            .font(YZTypography.meta)
+                            .fixedSize(horizontal: false, vertical: true)
+                        let events = model.actionAuditByEnvelope[envelope.id.rawValue]?.map(\.event) ?? []
+                        if !events.isEmpty {
+                            Text(events.joined(separator: " → "))
+                                .font(YZTypography.micro)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        if let reason = envelope.failureReason, envelope.state == .failed {
+                            Text("原因：\(reason)")
+                                .font(YZTypography.micro)
+                                .foregroundStyle(.orange)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            } header: {
+                Text("它做过什么")
+            } footer: {
+                Text("代理的每个动作都留有记录：提议 → 授权 → 执行 → 验证；已完成的可以撤销。")
+            }
+        }
+    }
+
+    private static func actionStateText(_ state: EnvelopeState) -> String {
+        switch state {
+        case .proposed: return "待你决定"
+        case .authorized: return "已授权"
+        case .executing: return "执行中"
+        case .verified: return "已完成"
+        case .failed: return "失败"
+        case .expired: return "未做/过期"
+        case .revoked: return "已撤销"
+        }
+    }
+
+    private static func actionStateColor(_ state: EnvelopeState) -> Color {
+        switch state {
+        case .verified: return .green
+        case .failed: return .orange
+        case .proposed: return .teal
+        case .revoked, .expired: return .secondary
+        case .authorized, .executing: return .blue
+        }
+    }
+
     // MARK: - 六、关于、隐私与条款（一条入口）
 
     private var aboutSection: some View {

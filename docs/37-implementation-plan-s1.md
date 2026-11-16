@@ -174,5 +174,13 @@ public enum ActionOutcome: Sendable, Equatable { case verified(detail: String), 
 | 2. 迁移 030 + EnvelopeStore/审计 | ✅ | `action_envelopes` + `action_audit`；ActionEnvelopeStoreTests 6 条（幂等/每步审计/非法迁移不留痕/过期清扫）；隐私 wipe 已覆盖 |
 | 3. 执行器 + verify + undo | ✅ | 三个执行器（改预算 / 批量改分类 / 建目标）；ActionExecutorsTests 10 条（含"改一半回滚""部分不存在即整体失败""撤销恢复旧值/无值"） |
 | 4. Runner（授权→执行→验证→撤销编排） | ✅ | `ActionEnvelopeRunner`；ActionEnvelopeRunnerTests 7 条（未授权不可执行/校验失败→failed/执行抛错→failed/撤销未确认保持 verified/缺执行器报错） |
-| 5. Home 决策卡 + Me 审计 UI | ⏳ | 下一步 |
-| 6. Golden Cases G1–G3 + E2E | ⏳ | 下一步 |
+| 5. Home 决策卡 + Me 审计 UI | ✅ | 首页决策卡（依据折叠/批准/不做）+ 已办卡（撤销）+ Me「它做过什么」审计时间线；AppModel 装配 runner/候选（预算建议源）；`ForEach` 身份与用户动作不静默返回均按纪律修 |
+| 6. Golden Cases G1–G3 | ✅ 自动化 | GoldenCaseTests 5 条：G1 预算建议→批准→生效→撤销（含审计链）；G2 两笔批量改分类→撤销回未分类；G3 建目标全本地（不注入任何 AI/网络）；候选构建器噪音闸门与幂等键稳定性 |
+
+## S1 收尾结论（2026-11-16）
+
+- 执行信封全链路可用：**提议 → 授权 → 执行 → 读回验证 → 撤销/留档**，每步审计可查。
+- 三个本地动作（改预算 / 批量改分类 / 建目标）均**不动真钱**，由 `ActionCapability.movesMoney`
+  在类型层保证；G2/G3 目前经自动用例验收，UI 候选源先接预算建议（下一步接学习映射→批量分类候选）。
+- 未做（明确记录）：订阅"标已取消"（依赖周期验证，S2）；外部执行（P3，需合规/协议）；
+  真机 UI 走查（模拟器构建通过，交互需人工过一遍）。
