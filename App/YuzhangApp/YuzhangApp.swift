@@ -3986,6 +3986,10 @@ final class AppModel: RecordOrchestrationHost {
     private(set) var actionOutcomeStats = ActionOutcomeStats(byCapability: [:])
     /// 本周运营结算（S3：代理做了什么/省了多少/错在哪）。
     private(set) var weeklyOpsReview: WeeklyOpsReview?
+    /// "为什么这次不问你了"的可解释条目（收回的记忆 + 被降级的能力）。
+    private(set) var actionExplanations: [String] = []
+    /// 被用户硬偏好否决、因此没有出现的提议原因（诚实展示"我没提"）。
+    private(set) var suppressedActionReasons: [String] = []
     /// 已验证取消的订阅年化总省下（账本证实；S2 结果导向）。
     private(set) var cancellationVerifiedAnnualMinor: Int64 = 0
     /// 取消后又出现扣款的订阅（"取消没生效"要提醒）。
@@ -4191,7 +4195,20 @@ final class AppModel: RecordOrchestrationHost {
             guard actionInbox.isEmpty else { return }
             let usedKeys = Set(all.map(\.idempotencyKey))
             guard let candidate = await buildNextActionCandidate(excludingKeys: usedKeys) else { return }
-            let proposed = try await actionRunner.propose(try candidate.envelope(at: clock.now()))
+            // S3：记忆是一等上下文 —— 相关记忆进证据；用户说过的硬偏好可以否决提议。
+            let memoryItems = (try? await store.fetchMemoryItems()) ?? []
+            let memoryContext = ActionMemoryContext(memories: memoryItems, now: clock.now())
+            actionExplanations = memoryContext.explanations() + actionOutcomeStats.explanations()
+            var finalCandidate = candidate
+            switch ActionCandidateMemory.enrich(candidate, memories: memoryContext) {
+            case .vetoed(let reason):
+                suppressedActionReasons = [reason]
+                return
+            case .enriched(let enriched):
+                suppressedActionReasons = []
+                finalCandidate = enriched
+            }
+            let proposed = try await actionRunner.propose(try finalCandidate.envelope(at: clock.now()))
             // S2：若该动作在用户授权范围内（如「分类」被显式设为自动）→ 无人确认直接执行。
             // 自动执行同样留审计、可撤销；不推通知（不新增打扰）。
             if let autoStep = try? await actionRunner.autoExecuteIfAllowed(

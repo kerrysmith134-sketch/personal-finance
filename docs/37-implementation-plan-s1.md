@@ -218,7 +218,18 @@ public enum ActionOutcome: Sendable, Equatable { case verified(detail: String), 
 | --- | --- | --- |
 | ① 动作结果回流（降权/降级/暂停自动） | ✅ | `ActionOutcomeStats`（撤销/失败/"不做"率，样本 <3 不下结论）；候选按权重降 materiality、失败率 ≥50% 从 P1 降到 P2；`autoExecuteIfAllowed(stats:)` 在建议非 keep 时拒绝自动；测试 9 条 |
 | ③ 本周运营结算 | ✅ 引擎 + UI | `WeeklyOpsReview.compose`：办成/失败/撤销/不做计数 + 订阅取消验证省下；headline 诚实（没办事就说没办）；Me「它做过什么」顶部展示 |
-| ② Memory 作为代理一等上下文 | ⏳ | 下一批：候选引用具体 memory id（"你之前说过不动应急金"），可解释"为什么这次不问你了" |
+| ② Memory 作为代理一等上下文 | ✅ | `ActionMemoryContext`：只让生效记忆参与（撤销/取代/低置信/过期一律排除）；按能力确定性选证据（预算→消费模式、目标→收入规律、其余→双字片段重叠 ≥2）；用户硬偏好（`preference.action.<capability>.disabled`）可**否决**提议并给出路；Me 展示"它的说明"（收回的记忆 + 被降级能力）。`ActionCandidateMemory` 在 Product 做候选丰富/否决 |
 
 验收口径（S3 全量完成后补充 `S3AcceptanceTests`）：结果回流改变排序/授权而不改账本（INV-15）；
 周结算数字全部可复核；记忆引用可点开。
+
+
+## S3 验收（2026-11-17）
+
+`S3AcceptanceTests` 4 条全部通过：
+- **A1 结果回流不碰账本**：撤销率高的能力退回确认、候选降权；账本交易（id/金额）前后完全一致（INV-15）；
+- **A2 Memory 一等上下文**：记忆作为 `.memory` 证据（id = memory key 可回查）；用户硬偏好能否决并给出路；
+- **A3 周结算可复核**：本周计数与引擎年化节省口径一致，上周信封不计入；
+- **A4 可解释**：收回的记忆与降级能力都能给出人话解释。
+
+补充：S3 的 Memory 目前覆盖"已存在的学习记忆/用户偏好"；**从自然语言里抽取新的用户约束**（"以后别动应急金"）需要 NLP 侧的写入路径，属下一批（S4）。

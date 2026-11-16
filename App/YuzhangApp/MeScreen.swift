@@ -639,6 +639,20 @@ struct MeScreen: View {
                     }
                     .padding(.vertical, 2)
                 }
+                if !model.suppressedActionReasons.isEmpty || !model.actionExplanations.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("它的说明")
+                            .font(YZTypography.micro.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        ForEach(Array((model.suppressedActionReasons + model.actionExplanations).enumerated()), id: \.offset) { _, line in
+                            Text(line)
+                                .font(YZTypography.micro)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
                 ForEach(Array(model.actionHistory.prefix(10)), id: \.id) { envelope in
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 6) {
