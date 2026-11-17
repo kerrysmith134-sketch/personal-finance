@@ -160,7 +160,8 @@ enum AppDataDirectory {
 }
 
 @Observable
-final class AppModel: @unchecked Sendable, RecordOrchestrationHost {
+@MainActor
+final class AppModel: RecordOrchestrationHost {
     private let calendar: Calendar = {
         var c = Calendar(identifier: .gregorian)
         c.timeZone = TimeZone.current
@@ -668,6 +669,12 @@ final class AppModel: @unchecked Sendable, RecordOrchestrationHost {
     /// 采纳一条洞见的提案 → 记下"改动于此刻生效"，之后由回测判定有没有用。
     @MainActor
     func adoptLearning(_ insight: Insight) async {
+        await applyLearning(insight, announce: true)
+    }
+
+    /// 采纳（用户点 / 自动应用共用）：记录改动 → 立即执行**已接线**的提案。
+    @MainActor
+    private func applyLearning(_ insight: Insight, announce: Bool) async {
         guard let store = readyStore() else { return }
         // 没有可执行的提案时**必须说话**：否则用户点"采纳"毫无反应，
         // 而这条洞见本就只是"知情"类的（不该给它一个采纳按钮）。
@@ -694,8 +701,23 @@ final class AppModel: @unchecked Sendable, RecordOrchestrationHost {
             notice("记录这次改动失败：\(ErrorCopy.message(for: error))", isError: true)
             return
         }
+        // 已接线的提案要**真的改变行为**，否则"采纳"只是记了一笔账。
+        switch proposal.action {
+        case .narrowLearnedMapping(let keyword):
+            do {
+                try await store.deleteLearnedClassKeyword(keyword: keyword)
+            } catch {
+                notice("收窄这条映射失败：\(ErrorCopy.message(for: error))", isError: true)
+            }
+        case .inform, .adjustCapture, .adjustRouting, .proposeMemory:
+            break   // 其余通道尚未接线（见 effectivenessNote 的诚实说明）
+        }
         appliedInsightIDs.insert(insight.id)
-        notice("已采纳。接下来我会用同样的口径验证它有没有真的减少出错。")
+        if announce {
+            notice("已采纳。接下来我会用同样的口径验证它有没有真的减少出错。")
+        } else {
+            YuzhangLog.info("已自动应用一条安全的学习改动：\(insight.statement)")
+        }
         await refresh()
     }
 
@@ -2359,6 +2381,7 @@ final class AppModel: @unchecked Sendable, RecordOrchestrationHost {
         if drained.isEmpty {
             await refreshActionInbox()
         }
+        await autoAdoptSafeLearningIfDue()
         // 外币折算汇率异步补（不阻塞刷新；到位后重算 sheet）
         Task { await refreshForeignRatesForNetWorth() }
         await maybeNotifyPrimaryInsight()
@@ -4010,6 +4033,10 @@ final class AppModel: @unchecked Sendable, RecordOrchestrationHost {
     private(set) var journeyProgress: JourneyProgress?
     /// 动作结果统计（S3 回流：降权/降级/周结算的数据源）。
     private(set) var actionOutcomeStats = ActionOutcomeStats(byCapability: [:])
+    /// C1：换汇成本归因（银行实际入账 vs 参考汇率折算的差额）。
+    private(set) var fxCostAttribution: FXCostAttribution?
+    /// C2：授权升降级建议（仅建议；一键应用可撤销）。
+    private(set) var autonomyTierSuggestions: [AutonomyTierSuggestion] = []
     /// S6：财务教育推荐（阶段化、可执行、不推销；已读不再推）。
     private(set) var educationLessons: [EducationLesson] = []
     private(set) var educationDisclaimer: String = FinancialEducationCatalog.disclaimer
@@ -4197,6 +4224,68 @@ final class AppModel: @unchecked Sendable, RecordOrchestrationHost {
         writeWidgetSnapshot()
     }
 
+    /// 省钱准备：把当前固定/订阅支出转成议价准备包（最多 2 个，避免变成负担）。
+    var billNegotiationPlans: [BillNegotiationPlan] {
+        recurringPlans
+            .filter { !$0.isPaused }
+            .prefix(2)
+            .map { plan in
+                BillNegotiationPlanner.plan(
+                    merchantName: plan.name,
+                    amountMinor: plan.amountMinor,
+                    currency: plan.currency
+                )
+            }
+    }
+
+    /// 用动作结果统计 + 当前授权档位，算出"可以减少确认 / 应该更保守"的建议。
+    @MainActor
+    private func refreshAutonomySuggestions() {
+        var levels: [Capability: AutonomyLevel] = [:]
+        let settings = AutonomySettings()
+        for capability in Capability.allCases {
+            levels[capability] = settings.level(for: capability)
+        }
+        autonomyTierSuggestions = AutonomyEscalationAdvisor.suggest(
+            stats: actionOutcomeStats, levels: levels
+        )
+    }
+
+    /// 应用一条授权档位建议（用户显式点按；沿用既有设置写入，因此可随时再改回）。
+    @MainActor
+    func applyAutonomyTierSuggestion(_ suggestion: AutonomyTierSuggestion) {
+        setAutonomy(suggestion.suggested, for: suggestion.capability)
+        notice("已把「\(suggestion.capability.displayName)」调整为「\(AutonomySettings.label(suggestion.suggested))」")
+        autonomyTierSuggestions.removeAll { $0 == suggestion }
+    }
+
+    // MARK: - C6 学习结果自动应用（安全子集，每日最多一次）
+
+    private static let learningAutoAdoptedAtKey = "yuzhang.learning.autoAdoptedAt.v1"
+
+    /// 只有：学习档位 = auto、安全策略通过、且提案已接线（当前=narrowLearnedMapping）才自动应用。
+    /// 频控：每日最多一次（20k 事件挖矿不便宜，且不需要每次刷新都跑）。
+    @MainActor
+    private func autoAdoptSafeLearningIfDue() async {
+        guard AutonomySettings().level(for: .learning) == .auto, let store else { return }
+        let last = UserDefaults.standard.object(forKey: Self.learningAutoAdoptedAtKey) as? Date
+        let now = clock.now()
+        if let last, now.timeIntervalSince(last) < 86_400 { return }
+        let report = await SelfEvolutionEngine.report(observer: store, now: now)
+        let policy = LearningAutoAdoptionPolicy()
+        var adopted = 0
+        for insight in report.insights where policy.mayAutoAdopt(insight) {
+            let alreadyApplied = report.backtests.contains { $0.insightID == insight.id }
+            guard !alreadyApplied else { continue }
+            await applyLearning(insight, announce: false)
+            adopted += 1
+        }
+        UserDefaults.standard.set(now, forKey: Self.learningAutoAdoptedAtKey)
+        if adopted > 0 {
+            YuzhangLog.info("自动应用了 \(adopted) 条安全学习改动（可回测撤销）")
+        }
+    }
+
     // MARK: - S6 领域事件（常驻运行时：幂等消费 / 失败重试 / 崩溃恢复）
 
     /// 排空待处理事件；每条事件的处理 = 重新评估候选与订阅验证（只读评估，不写账本）。
@@ -4204,10 +4293,17 @@ final class AppModel: @unchecked Sendable, RecordOrchestrationHost {
     @discardableResult
     private func drainDomainEvents() async -> DomainEventDrainReport {
         guard let eventRuntime else { return DomainEventDrainReport(processed: 0, failed: 0) }
-        let report = await eventRuntime.drain { [weak self] event in
+        var registry = DomainEventHandlerRegistry()
+        registry.register(for: [.ledgerChanged, .budgetChanged, .subscriptionDetected]) { [weak self] _ in
             guard let self else { return }
-            await self.handleDomainEvent(event)
+            await self.refreshActionInbox()
+            await self.refreshSubscriptionVerifications()
         }
+        registry.register(for: [.goalChanged]) { [weak self] _ in
+            guard let self else { return }
+            await self.refreshActionInbox()
+        }
+        let report = await eventRuntime.drain(handler: registry.makeDrainHandler())
         if report.failed > 0 {
             // 失败保留在队列里等下次启动/回前台重试；不弹给用户（不是用户能处理的事）
             YuzhangLog.warning("领域事件处理失败（可重试）：\(report.lastError ?? "未知原因")")
@@ -4215,16 +4311,6 @@ final class AppModel: @unchecked Sendable, RecordOrchestrationHost {
         return report
     }
 
-    @MainActor
-    private func handleDomainEvent(_ event: DomainEvent) async {
-        switch event.kind {
-        case .ledgerChanged, .budgetChanged, .subscriptionDetected:
-            await refreshActionInbox()
-            await refreshSubscriptionVerifications()
-        case .goalChanged:
-            await refreshActionInbox()
-        }
-    }
 
     // MARK: - YuZhang 2.0：财务阶段与成长等级（产品随用户成长）
 
@@ -4333,6 +4419,7 @@ final class AppModel: @unchecked Sendable, RecordOrchestrationHost {
             )
             refreshDataQuality()
             refreshFinancialImprovement()
+            refreshAutonomySuggestions()
             guard actionInbox.isEmpty else { return }
             let usedKeys = Set(all.map(\.idempotencyKey))
             guard let candidate = await buildNextActionCandidate(excludingKeys: usedKeys) else { return }
@@ -4489,6 +4576,9 @@ final class AppModel: @unchecked Sendable, RecordOrchestrationHost {
                   let last = netWorthHistory.last?.netWorthMinor else { return nil }
             return SafeInt64.subtracting(last, first)
         }()
+        fxCostAttribution = FXCostAttributionEngine.assess(
+            transactions: transactions, referenceCurrency: .cny
+        )
         financialImprovement = FinancialImprovementEngine.assess(FinancialImprovementSignals(
             currentSavingsRatePercent: currentRate,
             previousSavingsRatePercent: previousRate,
@@ -4510,39 +4600,20 @@ final class AppModel: @unchecked Sendable, RecordOrchestrationHost {
             chargedAgainCancellations = []
             return
         }
-        var verifiedTotal: Int64 = 0
-        var chargedAgain: [SubscriptionCancellation] = []
-        for record in records {
-            let outcome = SubscriptionCancellationEngine.evaluate(
-                record, transactions: transactions, now: clock.now()
-            )
-            if outcome.state != record.state {
-                let updated = SubscriptionCancellation(
-                    id: record.id, merchantID: record.merchantID, merchantName: record.merchantName,
-                    amountMinor: record.amountMinor, currency: record.currency,
-                    intervalDays: record.intervalDays, cancelledAt: record.cancelledAt,
-                    expectedNextChargeAt: record.expectedNextChargeAt,
-                    state: outcome.state,
-                    verifiedAt: outcome.state == .verified ? clock.now() : record.verifiedAt,
-                    chargedAgainTransactionID: record.chargedAgainTransactionID,
-                    createdAt: record.createdAt
-                )
-                do {
-                    try await store.updateSubscriptionCancellation(updated)
-                } catch {
-                    // 状态写回失败：下次刷新会按账本重新判定并重试；不能静默（留日志可诊断）。
-                    YuzhangLog.warning("订阅取消状态写回失败（会在下次刷新重试）：\(error)")
-                }
-            }
-            switch outcome.state {
-            case .verified:
-                verifiedTotal = SafeInt64.adding(verifiedTotal, outcome.annualSavingMinor ?? 0)
-            case .chargedAgain:
-                chargedAgain.append(record)
-            case .awaitingVerification:
-                break
+        // 重算口径与后台任务共用 Finance 的 `SubscriptionVerificationRefresh`（避免分叉）
+        let refresh = SubscriptionVerificationRefresh.run(
+            records: records, transactions: transactions, now: clock.now()
+        )
+        for updated in refresh.updatedRecords {
+            do {
+                try await store.updateSubscriptionCancellation(updated)
+            } catch {
+                // 状态写回失败：下次刷新会按账本重新判定并重试；不能静默（留日志可诊断）。
+                YuzhangLog.warning("订阅取消状态写回失败（会在下次刷新重试）：\(error)")
             }
         }
+        let verifiedTotal = refresh.verifiedAnnualMinor
+        let chargedAgain = refresh.chargedAgain
         cancellationVerifiedAnnualMinor = verifiedTotal
         chargedAgainCancellations = chargedAgain
     }
@@ -6140,6 +6211,7 @@ struct RootView: View {
                 }
             }
             .padding(.horizontal, YZSpacing.large)
+            .accessibilityIdentifier("home.nextStep")
         }
     }
 
@@ -6181,6 +6253,23 @@ struct RootView: View {
                 Text("依据（\(envelope.evidence.count) 条）")
                     .font(YZTypography.meta)
                     .foregroundStyle(.teal)
+            }
+            // C1：订阅取消类动作给出"怎么取消"的操作指引（我们不代取消，但说清步骤）
+            if envelope.capability == .subscriptionMarkCancelled {
+                DisclosureGroup {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(Array(SubscriptionCancelGuidance.steps.enumerated()), id: \.offset) { _, step in
+                            Text("• \(step)")
+                                .font(YZTypography.micro)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .padding(.top, 2)
+                } label: {
+                    Text("怎么取消？").font(YZTypography.micro)
+                        .foregroundStyle(.teal)
+                }
             }
             HStack(spacing: 10) {
                 Button {
@@ -6550,6 +6639,27 @@ struct RootView: View {
                     .padding(.horizontal, YZSpacing.large)
 
                     financialStateCard
+                    if let fx = model.fxCostAttribution,
+                       !fx.lines.isEmpty || fx.unattributableCount > 0 {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Label("换汇成本", systemImage: "arrow.left.arrow.right.circle")
+                                .font(YZTypography.sectionHeader)
+                                .foregroundStyle(.teal)
+                            Text(fx.headline)
+                                .font(YZTypography.meta)
+                                .fixedSize(horizontal: false, vertical: true)
+                            ForEach(Array(fx.lines.enumerated()), id: \.offset) { _, line in
+                                Text("\(line.currency.rawValue)：\(line.transactionCount) 笔，成本约 \(YZMoney.format(minor: line.costMinor))")
+                                    .font(YZTypography.micro)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Text(fx.disclaimer)
+                                .font(YZTypography.micro)
+                                .foregroundStyle(.tertiary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(.horizontal, YZSpacing.large)
+                    }
                     trendAndGoalsSection
                 }
                 .padding(.vertical, YZSpacing.small)

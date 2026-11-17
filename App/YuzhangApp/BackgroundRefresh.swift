@@ -88,6 +88,13 @@ enum BackgroundRefresh {
             path: AppDataDirectory.url.appending(path: "yuzhang.sqlite").path
         ) else { return false }
 
+        // B3：先把领域事件队列排空（确定性派生状态：订阅验证 + 过期信封）。
+        // 与"是否配置云端 AI"无关——事件积压不能因为用户没配 Key 就不处理。
+        let drainReport = await BackgroundEventWork.drain(store: store, now: now)
+        if drainReport.failed > 0 {
+            YuzhangLog.warning("后台事件处理有失败（保留重试）：\(drainReport.lastError ?? "")")
+        }
+
         do {
             let snapshot = try await store.readLedgerSnapshot()
             let integrity = await store.integrityReport().summary

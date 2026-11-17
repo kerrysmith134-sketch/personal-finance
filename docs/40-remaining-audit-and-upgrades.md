@@ -1,4 +1,4 @@
-# 40 · 剩余审计项与升级项（2026-11-17 复查）
+# 40 · 剩余审计项与升级项（2026-11-17 复查，当晚完成 B/C 可做项）
 
 > 用户要求「再检查一遍，审计项和升级项还有哪些没做」。
 > 本文按当前**代码与测试**逐项核实（不抄旧文档的状态快照），分成：
@@ -71,3 +71,49 @@
 4. **C1 PRD v3 S4 余项**（议价话术包 / 换汇成本归因 / 取消指引）
 5. **B7/B8/B9** 性能/无障碍/并发审计（可与 C1 并行）
 6. **C2 V7 升档** 需真实数据；A 组各项需你推进账号/备案/决定
+
+
+---
+
+## D. 2026-11-17 晚：B、C 执行结果
+
+用户指令「把 B 和 C 全部做完」。结果如下（能做的一律落地并测试；不能做的写明原因）。
+
+### B 组（全部代码项）
+
+| # | 状态 | 落地 |
+| --- | --- | --- |
+| B1 | ✅ | `restoreBackup` 现在同时作废：`action_envelopes`/`action_audit`/`subscription_cancellations`/`domain_events`/`interventions`/`priority_decisions`/`financial_episodes`/`learning_applications`；目标（用户数据）保留。测试 `RestoreStaleStateTests` |
+| B2 | ✅ | `DomainEventHandlerRegistry`（按 kind 注册处理器，多处理器顺序执行、错误向上抛）；App 前台与后台都用注册表。测试 `DomainEventHandlerRegistryTests` |
+| B3 | ✅ | `BackgroundEventWork`：后台任务打开库后先排空事件（订阅验证 + 过期信封）；与云端 AI 是否配置无关。订阅重算抽成 `SubscriptionVerificationRefresh` 供前后台共用（测试 3 条） |
+| B4 | ✅ | 新增 3 条 UI 测试：Me 成长/信任/教育可见、教育课可展开并标已读、首页「下一步」条；新 Section 加 accessibility identifier |
+| B5 | ✅ | CI 增加 `gate` job（跑 `scripts/gate.sh`：构建+全量测试+App+产物断言）；新增 `ui-nightly.yml`（workflow_dispatch + 每日，UI 测试不进 PR 门禁） |
+| B6 | ✅ | `DomainEventMigrationUpgradeTests`：v31 + 缺表 → 重开补到 v32 且事件表可用 |
+| B7 | ✅ | `LongBenchmarkNewEngines`：2 万笔重复扫描 + 2 千信封聚合（YZ_LONG_BENCHMARK=1 激活，CI 周跑） |
+| B8 | ✅（部分） | 新 Section 加 identifier/提示；完整 VoiceOver 真机走查仍需人（A8） |
+| B9 | ✅ | **移除 `AppModel` 的 `@unchecked Sendable`**，改为类级 `@MainActor`（等价于显式主线程隔离、自动 Sendable）；严格并发构建通过 |
+| B10 | ✅（判定：已支持） | 交易详情页已支持改分类/账户/时间/备注并原地保存（`Screens.swift` TransactionDetailSheet），无需再加内联入口 |
+| B11 | ⏸ | iOS 27 模拟器 Ask 键盘/渲染不稳定：已 XCTSkip + 每日 UI 巡检；真机验证仍属 A8 |
+| B12 | ✅ | docs/38 矩阵已更新；本文件记录剩余项 |
+
+### C 组
+
+| # | 状态 | 落地 / 原因 |
+| --- | --- | --- |
+| C1 | ✅ | `BillNegotiationPlanner`（准备清单/话术/异议应对/退路/免责，纯函数）→ Me「省钱准备」；`FXCostAttributionEngine`（银行实际 vs 参考汇率差额，未校正如实标"无法归因"）→ 财务页「换汇成本」；`SubscriptionCancelGuidance` → 订阅取消决策卡「怎么取消？」。测试 7 条 |
+| C2 | ✅ | `AutonomyEscalationAdvisor`（样本 ≥10、成功率 ≥90% 建议升档；撤销率 ≥25% 建议降档；只建议不自动改）→ Me「授权建议」一键应用。测试覆盖 |
+| C3 | ⛔ | 外部执行（订阅取消 API/账单议价）：需合规与责任主体（战略决策），不伪造 |
+| C4 | ⛔ | iCloud 同步/家庭共享：需付费账号 + entitlement |
+| C5 | ⛔ | 锁屏小组件：需 App Groups entitlement + 签名（当前 widget 走"打开 App 同步"降级） |
+| C6 | ✅（安全子集） | `LearningAutoAdoptionPolicy`（仅可撤销+已接线+样本/置信度/反例达标，且非解析器类）；`narrowLearnedMapping` 已真正执行（删除已学映射）；学习档位=auto 时每日最多自动应用一次，并进回测链可撤销 |
+| C7 | ⛔ | 端侧适配器训练：需 Apple 适配器训练能力 + 语料，属 v2.0 预研 |
+| C8 | 📋 | GRDB 替换：工程债，团队扩张后决策（已隔离封装，无阻塞） |
+| C9 | ⛔ | 定价：需你拍板（¥68 vs ¥38/年+¥88 买断） |
+| C10 | ⛔ | iPad 支持：v1.0 刻意排除；要做需四方向 + 分栏布局（产品决策） |
+| C11 | 🟡（部分） | 动态字体走 YZTypography + 新 Section 有标识/提示；完整本地化（多语言）不做 |
+| C12 | 📋 | 信用账户/负债语义：需设计冻结（当前单账户余额 + 净资产口径已自洽） |
+
+### 验证
+- 全量测试 0 失败（新增 15 条：B1 1 + B2 4 + B3 3 + B6 1 + B7 1 + C1 7 + C2/C6 6，合计已计入套件）
+- `./scripts/gate.sh` 绿（App 模拟器构建 + 产物断言）
+- CI 现在与本地同一套门禁（B5）

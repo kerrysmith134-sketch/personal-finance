@@ -1915,8 +1915,18 @@ extension LedgerStore {
             // · agent_runs / agent_tool_results 里有**工具输出（金额）**，且指向恢复前的那版账本：
             //   留着会让证据面板展示"已经不存在的钱"。
             // · import_batches 是"进行中的导入"上下文，恢复后必然失效。
+            // · 代理动作信封/审计、订阅验证结论、事件队列、派生判断（干预/优先级/财务片段）
+            //   都建立在**恢复前的那份账本**上：留着会让卡片点进去空、事件按旧版本消费、
+            //   "已验证节省"引用已不存在的扣款——一律随账本作废。
             // · ai_runs **不清**：它只有哈希与模型标识（不含金额），属于审计链，恢复不该删审计。
-            for table in ["agent_tool_results", "agent_runs", "import_batches"] {
+            for table in [
+                "agent_tool_results", "agent_runs", "import_batches",
+                "action_audit", "action_envelopes",          // 代理动作引用旧账本交易/分类 → 作废
+                "subscription_cancellations",                // 验证结论依赖旧账本扣款历史 → 作废
+                "domain_events",                             // 旧版本事件在恢复后无意义 → 作废
+                "interventions", "priority_decisions", "financial_episodes", // 派生判断 → 作废
+                "learning_applications",                     // 学习应用记录引用旧交易 → 作废
+            ] {
                 let before = try db.scalarInt("SELECT COUNT(*) AS v FROM \(table)") ?? 0
                 try db.execute("DELETE FROM \(table)")
                 report.staleTracesCleared += Int(before)

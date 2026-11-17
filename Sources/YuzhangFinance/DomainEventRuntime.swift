@@ -9,6 +9,41 @@ import YuzhangDomain
 //   · 处理成功 → processed；失败 → failed + 错误 + 尝试次数；
 //   · 达到上限不再取（不无限重试同一坏事件），但保留记录可查。
 
+/// B2（docs/40）：按 kind 分发的事件处理器注册表。
+///
+/// 为什么需要：此前所有 kind 都走同一个闭包（重新评估），kind 只是语义标签——
+/// 随着事件种类变多（预算/目标/订阅/账本），必须让"每种事件各自做什么"可注册、可测试，
+/// 否则 handler 里会慢慢长出 if/switch 泥球。
+public struct DomainEventHandlerRegistry: Sendable {
+    public typealias Handler = @Sendable (DomainEvent) async throws -> Void
+    private var handlers: [DomainEventKind: [Handler]] = [:]
+
+    public init() {}
+
+    public mutating func register(
+        for kinds: [DomainEventKind], _ handler: @escaping Handler
+    ) {
+        for kind in kinds { handlers[kind, default: []].append(handler) }
+    }
+
+    /// 该 kind 是否有处理器（可观测性/测试用）。
+    public func hasHandlers(for kind: DomainEventKind) -> Bool {
+        !(handlers[kind] ?? []).isEmpty
+    }
+
+    /// 依次执行该 kind 的全部处理器；任一抛错即向上抛（由运行时记为失败并保留重试）。
+    public func handle(_ event: DomainEvent) async throws {
+        for handler in handlers[event.kind] ?? [] {
+            try await handler(event)
+        }
+    }
+
+    /// 便于传给 `drain` 的闭包形式。
+    public func makeDrainHandler() -> Handler {
+        { event in try await self.handle(event) }
+    }
+}
+
 public struct DomainEventDrainReport: Equatable, Sendable {
     public let processed: Int
     public let failed: Int

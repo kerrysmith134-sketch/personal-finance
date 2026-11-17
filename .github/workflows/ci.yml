@@ -147,3 +147,31 @@ jobs:
       - name: Test
         working-directory: Services/Relay
         run: swift test
+
+
+  gate:
+    name: Full gate (scripts/gate.sh: build + tests + App + 产物断言)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select newest Xcode
+        run: |
+          set -euo pipefail
+          latest=$(ls -d /Applications/Xcode*.app | sort -V | tail -1)
+          echo "Using $latest"
+          sudo xcode-select -s "$latest"
+          xcodebuild -version
+
+      - name: Install xcodegen
+        # App 的 .xcodeproj 不入库（避免生成文件冲突）；门禁脚本需要它先被生成。
+        run: brew install xcodegen
+
+      - name: Generate project
+        working-directory: App
+        run: xcodegen generate
+
+      - name: Run full gate
+        # 与本地同一份门禁：构建 → 全量测试（含用例数下限）→ App 构建 → 产物断言。
+        # 之前 CI 只跑 swift test + App 编译，"设置没进包/测试没跑/Release 配置错"都不会红。
+        run: ./scripts/gate.sh

@@ -615,6 +615,103 @@ struct MeScreen: View {
         .id("subscription")
     }
 
+    // MARK: - 授权建议（C2：只建议，不擅自改档位）
+
+    @ViewBuilder
+    private var autonomySuggestionsSection: some View {
+        if !model.autonomyTierSuggestions.isEmpty {
+            Section {
+                ForEach(Array(model.autonomyTierSuggestions.enumerated()), id: \.offset) { _, suggestion in
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("\(suggestion.capability.displayName)：\(AutonomySettings.label(suggestion.current)) → \(AutonomySettings.label(suggestion.suggested))")
+                            .font(YZTypography.meta.weight(.semibold))
+                        Text(suggestion.reason)
+                            .font(YZTypography.micro)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button {
+                            model.applyAutonomyTierSuggestion(suggestion)
+                        } label: {
+                            Label(suggestion.isUpgrade ? "减少确认" : "更保守一点", systemImage: suggestion.isUpgrade ? "arrow.up.circle" : "arrow.down.circle")
+                                .font(YZTypography.micro)
+                                .frame(minHeight: 44)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                    .padding(.vertical, 2)
+                }
+            } header: {
+                Text("授权建议")
+            } footer: {
+                Text("基于最近动作的接受/撤销率；只在你点按后生效，可随时改回。")
+            }
+        }
+    }
+
+    // MARK: - 省钱准备（C1：账单议价话术包）
+
+    @ViewBuilder
+    private var billNegotiationSection: some View {
+        let plans = model.billNegotiationPlans
+        if !plans.isEmpty {
+            Section {
+                ForEach(Array(plans.enumerated()), id: \.offset) { _, plan in
+                    DisclosureGroup {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("联系前先准备")
+                                .font(YZTypography.micro.weight(.semibold))
+                            ForEach(Array(plan.preparations.enumerated()), id: \.offset) { _, line in
+                                Text("• \(line)").font(YZTypography.micro)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Text("可以照着说")
+                                .font(YZTypography.micro.weight(.semibold))
+                            ForEach(Array(plan.scriptLines.enumerated()), id: \.offset) { _, line in
+                                Text("「\(line)」").font(YZTypography.micro)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Text("对方常见说法")
+                                .font(YZTypography.micro.weight(.semibold))
+                            ForEach(Array(plan.objections.enumerated()), id: \.offset) { _, item in
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(item.remark).font(YZTypography.micro)
+                                        .foregroundStyle(.secondary)
+                                    Text("→ \(item.response)").font(YZTypography.micro)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                            Text("谈不成也有退路")
+                                .font(YZTypography.micro.weight(.semibold))
+                            ForEach(Array(plan.fallbacks.enumerated()), id: \.offset) { _, line in
+                                Text("• \(line)").font(YZTypography.micro)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Text(plan.disclaimer)
+                                .font(YZTypography.micro)
+                                .foregroundStyle(.tertiary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(.vertical, 4)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("和「\(plan.merchantName)」聊聊")
+                                .font(YZTypography.meta.weight(.semibold))
+                            Text("固定支出 \(YZMoney.format(minor: plan.amountMinor))——谈不降也能降级/暂停")
+                                .font(YZTypography.micro)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            } header: {
+                Text("省钱准备")
+            } footer: {
+                Text("只做沟通准备，不保证对方降价；语账不会替你去谈。")
+            }
+        }
+    }
+
     // MARK: - 学一点（财务教育，S6）
 
     /// 内容随「财务阶段 + 成长等级」变化：月光族不会先看到净值管理；
@@ -658,12 +755,14 @@ struct MeScreen: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
+                    .accessibilityHint("展开查看正文与一个可立即做的小动作")
                 }
             } header: {
                 Text("学一点")
             } footer: {
                 Text(model.educationDisclaimer)
             }
+            .accessibilityIdentifier("me.education")
         }
     }
 
@@ -742,6 +841,7 @@ struct MeScreen: View {
             } footer: {
                 Text("这三个面板的数字都来自账本与动作记录，可以点进「它做过什么」复核。")
             }
+            .accessibilityIdentifier("me.trustPanels")
         }
     }
 
@@ -798,6 +898,7 @@ struct MeScreen: View {
             } footer: {
                 Text("等级来自真实行为与财务状态，不是打卡积分；补上「下一步」里的项，它才会升。")
             }
+            .accessibilityIdentifier("me.journey")
         }
     }
 

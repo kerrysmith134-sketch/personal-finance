@@ -30,12 +30,14 @@ final class InsightProposalEffectivenessTests: XCTestCase {
         let unwired: [Insight.Proposal.Action] = [
             .adjustRouting(field: "amount", tier: "on-device"),
             .adjustCapture(method: "voice"),
-            .narrowLearnedMapping(keyword: "x"),
             .proposeMemory(key: "k"),
         ]
         for action in unwired {
             XCTAssertFalse(action.isWiredUp, "\(action) 目前还没接线——界面必须如实说明")
         }
+        // 2026-11-17：收窄已学映射已经接线（采纳会真的删除该映射），
+        // 所以它从"待办清单"里移出——这份清单本就会随接线而缩短。
+        XCTAssertTrue(Insight.Proposal.Action.narrowLearnedMapping(keyword: "x").isWiredUp)
     }
 
     /// 用户能看懂"采纳了但还没生效"，而不是以为它无效。

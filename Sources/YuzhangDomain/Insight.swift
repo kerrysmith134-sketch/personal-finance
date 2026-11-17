@@ -522,7 +522,11 @@ extension Insight.Proposal.Action {
             case .inform:
                 // 唯一天然生效的：它只是把发现告诉用户，不依赖任何接线
                 return true
-            case .adjustRouting, .adjustCapture, .narrowLearnedMapping, .proposeMemory:
+            case .narrowLearnedMapping:
+                // C6：采纳后会真的删除那条已学映射（App 的 adoptLearning 执行），
+                // 所以它属于"会改变行为"的一类（可撤销：重新学回来即可）。
+                return true
+            case .adjustRouting, .adjustCapture, .proposeMemory:
                 return false
             }
         }

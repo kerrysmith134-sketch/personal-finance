@@ -63,6 +63,19 @@ public struct AutonomySettings {
         }
     }
 
+    /// 档位的短标签（滑杆/建议文案用；`describe` 是整句解释）。
+    public static func label(_ level: AutonomyLevel) -> String {
+        switch level {
+        case .observe: return "只看"
+        case .explain: return "解释"
+        case .suggest: return "建议"
+        case .prepare: return "准备好"
+        case .confirm: return "确认"
+        case .auto: return "自动"
+        case .delegate: return "委托"
+        }
+    }
+
     public static let keyPrefix = "yuzhang.autonomy."
 
     private let defaults: UserDefaults

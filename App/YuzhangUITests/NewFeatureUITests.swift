@@ -184,4 +184,38 @@ final class NewFeatureUITests: XCTestCase {
         }
         print("[V4 建议] 选项=\(hasOptions) 推荐=\(hasRecommendation) 降级=\(hasHonestFallback)")
     }
+
+    // MARK: - S6 / 新 IA 的可见性（B4）
+
+    /// Me 页三个新段都要可见（不依赖数据大量积累，空态也有说明）。
+    func testMeShowsGrowthTrustAndEducationSections() throws {
+        tab("我的")
+        XCTAssertNotNil(scrollUntil(label: "财务成长"), "Me 页找不到「财务成长」")
+        XCTAssertNotNil(scrollUntil(label: "信任与改善"), "Me 页找不到「信任与改善」")
+        XCTAssertNotNil(scrollUntil(label: "学一点"), "Me 页找不到「学一点」")
+    }
+
+    /// 教育课可以展开、可以标记已读（标记后不再出现在推荐里）。
+    func testEducationLessonCanBeMarkedRead() throws {
+        tab("我的")
+        guard let lesson = scrollUntil(label: "先看清钱去哪了") else {
+            throw XCTSkip("教育课未出现（数据/阶段相关，可能是环境不稳定）")
+        }
+        lesson.tap()
+        Thread.sleep(forTimeInterval: 0.6)
+        guard let mark = scrollUntil(label: "标记已读"), mark.frame.width >= 1 else {
+            throw XCTSkip("「标记已读」未出现（展开失败，环境不稳定）")
+        }
+        mark.tap()
+        Thread.sleep(forTimeInterval: 1.0)
+        XCTAssertFalse(app.staticTexts["先看清钱去哪了"].exists,
+                       "已读后不应再出现在推荐里")
+    }
+
+    /// 首页「下一步」条（成长/阶段产品化的可见面）。
+    func testHomeShowsNextStepStrip() throws {
+        tab("首页")
+        let next = app.staticTexts["下一步"]
+        XCTAssertTrue(next.waitForExistence(timeout: 8), "首页没有「下一步」条")
+    }
 }

@@ -1,0 +1,53 @@
+name: UI tests (nightly)
+
+# UI 自动化依赖模拟器与状态恢复，iOS 27 上有已知偶发不稳定（见 docs/40 B4/B11）。
+# 不进 PR 门禁，只做每日巡检；失败要人看，而不是靠重试遮住。
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "30 19 * * *"   # 每天 19:30 UTC（北京次日 03:30）
+
+jobs:
+  ui:
+    name: yuzhangUITests
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select newest Xcode
+        run: |
+          set -euo pipefail
+          latest=$(ls -d /Applications/Xcode*.app | sort -V | tail -1)
+          echo "Using $latest"
+          sudo xcode-select -s "$latest"
+          xcodebuild -version
+
+      - name: Install xcodegen
+        run: brew install xcodegen
+
+      - name: Generate project
+        working-directory: App
+        run: xcodegen generate
+
+      - name: Pick a simulator
+        id: sim
+        run: |
+          set -euo pipefail
+          name=$(xcrun simctl list devices available -j \
+            | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"];
+import itertools
+xs=[x for xs in d.values() for x in xs]
+print(next(x["name"] for x in xs if x.get("isAvailable")))')
+          echo "SIM_NAME=$name" >> "$GITHUB_ENV"
+          echo "Picked simulator: $name"
+
+      - name: Boot simulator
+        run: xcrun simctl boot "$SIM_NAME" || true
+
+      - name: Run UI tests
+        working-directory: App
+        run: >
+          xcodebuild test -project yuzhang.xcodeproj -scheme yuzhangUITests
+          -destination "platform=iOS Simulator,name=$SIM_NAME"
+          -derivedDataPath .build/ui-dd
