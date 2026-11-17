@@ -106,6 +106,11 @@ struct YuzhangApp: App {
         if DebugFlags.bool("yuzhang.debugHideTips") {
             Tips.hideAllTipsForTesting()
         }
+        // UI 测试：把"会跨用例残留的本地状态"清掉（例如教育课已读），
+        // 否则测试顺序会改变结果（已读后推荐为空 → 后跑的用例找不到「学一点」）。
+        if DebugFlags.bool("yuzhang.debugResetLocalState") {
+            UserDefaults.standard.removeObject(forKey: "yuzhang.education.read.v1")
+        }
         #endif
     }
 
@@ -451,7 +456,12 @@ final class AppModel: RecordOrchestrationHost {
         let good = resolved.filter { $0.outcome == "acted" || $0.outcome == "explicitlyHelpful" }
         return String(format: "%.0f%%", Double(good.count) / Double(resolved.count) * 100)
     }
-    private(set) var onboardingDone: Bool = UserDefaults.standard.bool(forKey: "yuzhang.onboarding.done")
+    private(set) var onboardingDone: Bool = {
+        // QA/UI 测试：引导是异步 sheet，自动化里点引导容易被时序坑掉（docs/40 B11）。
+        // Debug 构建可用该开关直接标记"已完成"；Release 构建里 DebugFlags 恒为 false。
+        if DebugFlags.bool("yuzhang.debugSkipOnboarding") { return true }
+        return UserDefaults.standard.bool(forKey: "yuzhang.onboarding.done")
+    }()
     private(set) var weeklyPushEnabled: Bool = UserDefaults.standard.bool(forKey: "yuzhang.weeklyPush.enabled")
     /// 系统通知权限是否被拒（界面据此如实说明，而不是让用户以为开着就会响）。
     private(set) var notificationPermissionDenied: Bool = false
@@ -475,7 +485,9 @@ final class AppModel: RecordOrchestrationHost {
     /// 用**存储属性**而不是计算属性：计算属性读 UserDefaults，@Observable 追踪不到，
     /// 界面在用户点"我已阅读"之后不会重绘。
     /// 此前 `needsPrivacyNotice` 是个没人调用的计算属性——政策改版时用户永远不会被告知。
-    private(set) var needsPrivacyNotice: Bool = LegalConsent.needsNotice(
+    private(set) var needsPrivacyNotice: Bool = DebugFlags.bool("yuzhang.debugSkipLegalNotice")
+        ? false
+        : LegalConsent.needsNotice(
         acceptedVersion: UserDefaults.standard.string(forKey: LegalConsent.acceptedPolicyVersionKey)
     )
 

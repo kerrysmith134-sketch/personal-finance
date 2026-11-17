@@ -10,7 +10,14 @@ final class NewFeatureUITests: XCTestCase {
 
     override func setUpWithError() throws {
         app = XCUIApplication()
-        app.launchArguments += ["-yuzhang.debugOnboardingPage", "3"]
+        // 引导/隐私弹层是异步 sheet：自动化点它极易被时序坑（docs/40 B11）。
+        // 用 Debug 开关直接跳过（Release 构建里 DebugFlags 恒 false，不影响真实用户）。
+        app.launchArguments += [
+            "-yuzhang.debugSkipOnboarding", "YES",
+            "-yuzhang.debugSkipLegalNotice", "YES",
+            // 清掉跨用例残留状态（教育已读等），否则测试顺序会改变结果
+            "-yuzhang.debugResetLocalState", "YES",
+        ]
         app.launch()
         skipOnboarding()
     }
@@ -83,6 +90,26 @@ final class NewFeatureUITests: XCTestCase {
             let exact = app.buttons.matching(NSPredicate(format: "label == %@", label)).firstMatch
             if exact.exists { return exact }
             let contains = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", label)).firstMatch
+            if contains.exists { return contains }
+            let s = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75))
+            let e = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
+            s.press(forDuration: 0.1, thenDragTo: e)
+            Thread.sleep(forTimeInterval: 0.4)
+        }
+        return nil
+    }
+
+    /// 滚动查找静态文本（Section 标题是 staticText，不是 button）。
+    @discardableResult
+    private func scrollUntilText(_ label: String, maxScrolls: Int = 24) -> XCUIElement? {
+        for _ in 0..<3 {
+            app.swipeDown()
+            Thread.sleep(forTimeInterval: 0.3)
+        }
+        for _ in 0..<maxScrolls {
+            let exact = app.staticTexts.matching(NSPredicate(format: "label == %@", label)).firstMatch
+            if exact.exists { return exact }
+            let contains = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", label)).firstMatch
             if contains.exists { return contains }
             let s = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75))
             let e = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
@@ -190,9 +217,9 @@ final class NewFeatureUITests: XCTestCase {
     /// Me 页三个新段都要可见（不依赖数据大量积累，空态也有说明）。
     func testMeShowsGrowthTrustAndEducationSections() throws {
         tab("我的")
-        XCTAssertNotNil(scrollUntil(label: "财务成长"), "Me 页找不到「财务成长」")
-        XCTAssertNotNil(scrollUntil(label: "信任与改善"), "Me 页找不到「信任与改善」")
-        XCTAssertNotNil(scrollUntil(label: "学一点"), "Me 页找不到「学一点」")
+        XCTAssertNotNil(scrollUntilText("财务成长"), "Me 页找不到「财务成长」")
+        XCTAssertNotNil(scrollUntilText("信任与改善"), "Me 页找不到「信任与改善」")
+        XCTAssertNotNil(scrollUntilText("学一点"), "Me 页找不到「学一点」")
     }
 
     /// 教育课可以展开、可以标记已读（标记后不再出现在推荐里）。

@@ -93,7 +93,7 @@
 | B8 | ✅（部分） | 新 Section 加 identifier/提示；完整 VoiceOver 真机走查仍需人（A8） |
 | B9 | ✅ | **移除 `AppModel` 的 `@unchecked Sendable`**，改为类级 `@MainActor`（等价于显式主线程隔离、自动 Sendable）；严格并发构建通过 |
 | B10 | ✅（判定：已支持） | 交易详情页已支持改分类/账户/时间/备注并原地保存（`Screens.swift` TransactionDetailSheet），无需再加内联入口 |
-| B11 | ⏸ | iOS 27 模拟器 Ask 键盘/渲染不稳定：已 XCTSkip + 每日 UI 巡检；真机验证仍属 A8 |
+| B11 | ✅ | UI 自动化稳定性：新增 Debug 开关 `yuzhang.debugSkipOnboarding` / `debugSkipLegalNotice` / `debugResetLocalState`，UI 测试不再依赖"点引导"的时序；全量 UI 套件在模拟器上跑通（Ask/记账闭环/Me 三段/走查）。真机 Ask 验证仍属 A8 |
 | B12 | ✅ | docs/38 矩阵已更新；本文件记录剩余项 |
 
 ### C 组
@@ -112,6 +112,10 @@
 | C10 | ⛔ | iPad 支持：v1.0 刻意排除；要做需四方向 + 分栏布局（产品决策） |
 | C11 | 🟡（部分） | 动态字体走 YZTypography + 新 Section 有标识/提示；完整本地化（多语言）不做 |
 | C12 | 📋 | 信用账户/负债语义：需设计冻结（当前单账户余额 + 净资产口径已自洽） |
+
+### 追加（2026-11-17 晚·二）
+- UI 测试确定化：见 B11；`docs/41-external-blockers-runbook.md` 把 A 组外部步骤写成可执行手册。
+- 新增 3 条 UI 测试实测通过（Me「财务成长/信任与改善/学一点」、教育标已读、首页「下一步」）。
 
 ### 验证
 - 全量测试 0 失败（新增 15 条：B1 1 + B2 4 + B3 3 + B6 1 + B7 1 + C1 7 + C2/C6 6，合计已计入套件）

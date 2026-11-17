@@ -69,6 +69,13 @@ struct MeScreen: View {
                 selfEvolutionSection
                 firewallSection
                 autonomySection
+                autonomySuggestionsSection
+
+                // 二点五、它记得什么 / 它做得怎么样（S5/S6 产品面）
+                educationSection
+                journeySection
+                trustPanelsSection
+                billNegotiationSection
 
                 // 三、AI（可选增强 + 审计）
                 cloudAISection

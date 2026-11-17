@@ -12,7 +12,14 @@ final class CoreLoopUITests: XCTestCase {
     override func setUpWithError() throws {
         app = XCUIApplication()
         // 从引导最后一页开始（QA 开关，DebugFlags 只在 DEBUG 构建里生效）
-        app.launchArguments += ["-yuzhang.debugOnboardingPage", "3"]
+        // 引导/隐私弹层是异步 sheet：自动化点它极易被时序坑（docs/40 B11）。
+        // 用 Debug 开关直接跳过（Release 构建里 DebugFlags 恒 false，不影响真实用户）。
+        app.launchArguments += [
+            "-yuzhang.debugSkipOnboarding", "YES",
+            "-yuzhang.debugSkipLegalNotice", "YES",
+            // 清掉跨用例残留状态（教育已读等），否则测试顺序会改变结果
+            "-yuzhang.debugResetLocalState", "YES",
+        ]
         app.launch()
         skipOnboarding()
     }
