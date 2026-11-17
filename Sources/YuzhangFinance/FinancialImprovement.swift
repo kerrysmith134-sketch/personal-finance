@@ -67,7 +67,9 @@ public enum FinancialImprovementEngine {
             let sign = delta > 0 ? "增加" : "减少"
             // 金额格式只在币种为 CNY 时给具体数字（币种呈现唯一口径）
             if signals.currency == .cny {
-                lines.append("净资产较上期\(sign) \(MoneyText.format(minor: abs(delta)))。")
+                // abs(Int64.min) 会 trap：负向饱和差必须走安全幅值（与 SafeInt64 同一口径）
+                let magnitude = delta == Int64.min ? Int64.max : abs(delta)
+                lines.append("净资产较上期\(sign) \(MoneyText.format(minor: magnitude))。")
             } else {
                 lines.append("净资产较上期\(sign)（非本币，金额略）。")
             }

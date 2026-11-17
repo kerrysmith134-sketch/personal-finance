@@ -146,6 +146,14 @@ final class TrustAndImprovementTests: XCTestCase {
         XCTAssertTrue(report.lines.contains { $0.contains("非本币") })
     }
 
+    /// 审计补充（S6 复查）：净资产差为 Int64.min 时 `abs` 会 trap——必须走安全幅值。
+    func testExtremeNetWorthDeltaDoesNotTrap() {
+        let report = FinancialImprovementEngine.assess(
+            improvement(netWorthDelta: Int64.min)
+        )
+        XCTAssertTrue(report.lines.contains { $0.contains("减少") }, report.lines.joined(separator: "；"))
+    }
+
     func testImprovementWithoutDataIsHonest() {
         let report = FinancialImprovementEngine.assess(FinancialImprovementSignals(
             currentSavingsRatePercent: nil, previousSavingsRatePercent: nil,

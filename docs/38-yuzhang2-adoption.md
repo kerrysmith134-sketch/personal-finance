@@ -24,20 +24,20 @@ PRD v3（docs/36）与 S1–S4 实现方向一致**；它更系统化地补了�
 | Record→Understand→Improve→Achieve | ✅ 记录/分析/执行/验证闭环（S1–S2） | 保持，补充"阶段化优先级" |
 | 三个引擎：Memory / Intelligence / Action | ✅ Memory（S3/S4）、引擎群、Action Envelope（S1/S2） | 保持 |
 | Agent 运行方式：混合（本地优先+授权云） | ✅ 三级网关（端侧→自配云→确定性模板） | 保持 |
-| 主动性：自适应触发 | 🟡 写入后经 refresh 评估（S2）；未做独立事件总线 | 记录差距，S5 评估是否值得做事件总线 |
+| 主动性：自适应触发 | ✅ 持久化事件队列 + 常驻运行时（S6 / docs/39），崩溃可恢复 | 已落地 |
 | 长期记忆：结构化优先 | ✅ memory_items + 记忆上下文/否决（S3/S4） | 保持 |
 | 自动执行：分级授权 | ✅ AutonomyPolicy + 结果回流降级（S2/S3） | 保持 |
 | Plan→Execute→Verify→Learn | ✅ 执行信封四段 + 订阅验证闭环（S1/S2） | 保持 |
 | 确定性财务计算 | ✅ 全项目不变量（INV-02/05） | 保持 |
 | UI：不要一打开就是账单/图表 | 🟡 首页已有 Safe-to-Spend/决策卡/简报，但仍偏统计 | 采纳，见 §三 |
-| AI 全局能力（不单独聊天页） | ❌ 当前有独立 Ask Tab | **需用户决策**（IA 冻结项） |
-| 4 Tab：Home/Ledger/Finance/Profile | ❌ 当前 Home/Ledger/Ask/Me | **需用户决策** |
+| AI 全局能力（不单独聊天页） | ✅ IA 方案 B：Ask 不再占 Tab，首页/财务页入口推入（docs/38 §六） | 已落地 |
+| 4 Tab：Home/Ledger/Finance/Profile | ✅ 已按方案 B 重构 | 已落地 |
 | Financial Journey 5 级 | ✅ **本轮实现**（`FinancialJourneyEngine`） | 采纳并落地 |
 | 财务阶段感知（5 类用户） | ✅ **本轮实现**（`FinancialStageEngine`） | 采纳并落地 |
-| 数据质量引擎 | 🟡 有坏行隔离/完整性报告/结论发布门，但未独立成"质量面板" | S5 落地 |
-| Agent 可靠性引擎 | 🟡 ActionOutcomeStats + 审计（S3），未聚合为代理质量面板 | S5 落地 |
-| 成功指标改为财务改善 | 🟡 有周运营结算；缺"改善度"长期指标 | S5 落地 |
-| 财务教育 | ❌ | 后续（低优先） |
+| 数据质量引擎 | ✅ `FinancialDataQualityEngine` + Me 面板（S5 / docs/37） | 已落地 |
+| Agent 可靠性引擎 | ✅ `AgentReliabilityReport` + Me 面板（S5） | 已落地 |
+| 成功指标改为财务改善 | ✅ `FinancialImprovementEngine` + 周结算（S3/S5） | 已落地 |
+| 财务教育 | ✅ 10 篇阶段化课程 + Me「学一点」（S6 / docs/39） | 已落地 |
 | 外部执行（订阅取消/议价） | ❌ P3（需合规/协议） | 保持 P3 |
 
 ## 三、IA 调整（**已拍板：执行方案 B**，2026-11-17）
@@ -114,3 +114,6 @@ ChatGPT 建议：**Home / Ledger / Finance / Profile，AI 作为全局能力（�
   （3）Ask 页偶发"点建议问题但回答不渲染 / 键盘焦点拿不到"，相关断言已改为 XCTSkip 并记录。
 - 结论：IA B 的**核心链路**（首页问语账→Ask 页→回答、记账→账本）已用 UI 测试验证通过；
   少数用例受模拟器环境影响，仍需真机走查（见 docs/37 S5 清单）。
+
+
+> 剩余未做项（外部依赖 / 代码审计 / 升级路线）已单列在 [docs/40](40-remaining-audit-and-upgrades.md)。
