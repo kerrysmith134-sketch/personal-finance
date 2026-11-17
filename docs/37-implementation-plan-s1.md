@@ -257,3 +257,15 @@ public enum ActionOutcome: Sendable, Equatable { case verified(detail: String), 
 - 约束的**语义级**理解（"我不想在周末花钱"这类非能力型约束）需要更细的规则/模型辅助，当前只覆盖能力禁用与缓冲金保护；
 - 外部执行（订阅取消 API、账单议价）仍属 P3（需合规/责任主体/协议）；
 - 真机 UI 走查与崩溃日志（`yuzhang-*.ips`）仍待用户侧确认。
+
+
+---
+
+# S6（2026-11-17）：常驻事件运行时 + 财务教育
+
+| 项 | 状态 | 证据 |
+| --- | --- | --- |
+| ④ 事件队列 + 常驻运行时 | ✅ | 迁移 032 `domain_events`；`DomainEventRuntime`（幂等/失败重试上限/崩溃恢复）；App 在账本版本变化入队并在 refresh 后排空；`DomainEventRuntimeTests` 5 + `DomainEventStoreTests` 5 |
+| ⑤ 财务教育 | ✅ | `FinancialEducation` 10 篇阶段化课程 + 推荐引擎（阶段优先/等级门槛/已读过滤/上限/确定性）；Me「学一点」折叠卡片 + 标记已读；`FinancialEducationTests` 6 |
+
+详见 docs/39-event-runtime-and-education.md。全量 2315 用例 0 失败，门禁通过。

@@ -160,7 +160,7 @@ enum AppDataDirectory {
 }
 
 @Observable
-final class AppModel: RecordOrchestrationHost {
+final class AppModel: @unchecked Sendable, RecordOrchestrationHost {
     private let calendar: Calendar = {
         var c = Calendar(identifier: .gregorian)
         c.timeZone = TimeZone.current
@@ -1504,6 +1504,7 @@ final class AppModel: RecordOrchestrationHost {
                 ]),
                 autonomy: AppAutonomyPolicy()
             )
+            eventRuntime = DomainEventRuntime(queue: store)
             LaunchMetrics.mark("categories-seeded")
 
             // 过期断点清理：断点描述的是当时的进度，过期后恢复它比不恢复更危险。
@@ -2340,7 +2341,24 @@ final class AppModel: RecordOrchestrationHost {
         writeWidgetSnapshot()
         if eventsLoaded { sheet = balanceSheet() }   // 已加载过事件表时同步刷新资产负债表
         await refreshJourneyAndStage()
-        await refreshActionInbox()
+        // S6：账本版本变化 → 先落一个事件（幂等键 = 版本号），再排空。
+        // 这样即使此刻进程崩了，下次启动仍会因这条 pending 事件重新评估。
+        if version > 0, version != publishedLedgerVersion, let eventRuntime {
+            let event = DomainEvent(
+                kind: .ledgerChanged, occurredAt: clock.now(),
+                dedupeKey: "ledger:\(version)"
+            )
+            do {
+                _ = try await eventRuntime.publish(event)
+                publishedLedgerVersion = version
+            } catch {
+                YuzhangLog.warning("事件入队失败（本次仍会即时评估）：\(ErrorCopy.message(for: error))")
+            }
+        }
+        let drained = await drainDomainEvents()
+        if drained.isEmpty {
+            await refreshActionInbox()
+        }
         // 外币折算汇率异步补（不阻塞刷新；到位后重算 sheet）
         Task { await refreshForeignRatesForNetWorth() }
         await maybeNotifyPrimaryInsight()
@@ -3992,6 +4010,15 @@ final class AppModel: RecordOrchestrationHost {
     private(set) var journeyProgress: JourneyProgress?
     /// 动作结果统计（S3 回流：降权/降级/周结算的数据源）。
     private(set) var actionOutcomeStats = ActionOutcomeStats(byCapability: [:])
+    /// S6：财务教育推荐（阶段化、可执行、不推销；已读不再推）。
+    private(set) var educationLessons: [EducationLesson] = []
+    private(set) var educationDisclaimer: String = FinancialEducationCatalog.disclaimer
+    /// 已读课程（UserDefaults 持久化；换设备不迁移）。
+    private static let educationReadKey = "yuzhang.education.read.v1"
+    /// S6：事件队列 + 常驻运行时（写入后的事件先落库，崩了下次启动继续）。
+    private var eventRuntime: DomainEventRuntime?
+    /// 已入队过事件的账本版本（去重；防止同一版本重复发布）。
+    private var publishedLedgerVersion: Int64 = -1
     /// 本周运营结算（S3：代理做了什么/省了多少/错在哪）。
     private(set) var weeklyOpsReview: WeeklyOpsReview?
     /// "为什么这次不问你了"的可解释条目（收回的记忆 + 被降级的能力）。
@@ -4170,6 +4197,35 @@ final class AppModel: RecordOrchestrationHost {
         writeWidgetSnapshot()
     }
 
+    // MARK: - S6 领域事件（常驻运行时：幂等消费 / 失败重试 / 崩溃恢复）
+
+    /// 排空待处理事件；每条事件的处理 = 重新评估候选与订阅验证（只读评估，不写账本）。
+    @MainActor
+    @discardableResult
+    private func drainDomainEvents() async -> DomainEventDrainReport {
+        guard let eventRuntime else { return DomainEventDrainReport(processed: 0, failed: 0) }
+        let report = await eventRuntime.drain { [weak self] event in
+            guard let self else { return }
+            await self.handleDomainEvent(event)
+        }
+        if report.failed > 0 {
+            // 失败保留在队列里等下次启动/回前台重试；不弹给用户（不是用户能处理的事）
+            YuzhangLog.warning("领域事件处理失败（可重试）：\(report.lastError ?? "未知原因")")
+        }
+        return report
+    }
+
+    @MainActor
+    private func handleDomainEvent(_ event: DomainEvent) async {
+        switch event.kind {
+        case .ledgerChanged, .budgetChanged, .subscriptionDetected:
+            await refreshActionInbox()
+            await refreshSubscriptionVerifications()
+        case .goalChanged:
+            await refreshActionInbox()
+        }
+    }
+
     // MARK: - YuZhang 2.0：财务阶段与成长等级（产品随用户成长）
 
     /// 用账本与既有派生数据判定"用户处在哪个阶段、下一级还差什么"。
@@ -4216,6 +4272,29 @@ final class AppModel: RecordOrchestrationHost {
             hasBudget: !budgets.isEmpty,
             hasEmergencyBuffer: hasEmergencyBuffer
         ))
+        refreshEducationRecommendation()
+    }
+
+    /// 按「当前阶段 + 成长等级 + 已读」重算推荐（数据不足不给建议，教育内容不受此限）。
+    @MainActor
+    private func refreshEducationRecommendation() {
+        guard let journey = journeyProgress, let stage = financialStage else { return }
+        let read = Set(UserDefaults.standard.stringArray(forKey: Self.educationReadKey) ?? [])
+        let recommendation = FinancialEducationEngine.recommend(
+            stage: stage.stage, journey: journey.level, readIDs: read
+        )
+        educationLessons = recommendation.lessons
+        educationDisclaimer = recommendation.disclaimer
+    }
+
+    /// 标记一条课程已读（用户主动；失败不回滚——它只是学习记录，不是财务事实）。
+    @MainActor
+    func markEducationLessonRead(_ lesson: EducationLesson) {
+        var read = Set(UserDefaults.standard.stringArray(forKey: Self.educationReadKey) ?? [])
+        read.insert(lesson.id)
+        UserDefaults.standard.set(Array(read), forKey: Self.educationReadKey)
+        refreshEducationRecommendation()
+        notice("已读：\(lesson.title)")
     }
 
     // MARK: - S1 动作（决策卡：刷新 / 批准 / 不做 / 撤销）

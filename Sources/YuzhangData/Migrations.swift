@@ -4,7 +4,7 @@ import Foundation
 // 001 基线对应 Migrations/001_initial.sql；两处必须同步维护（测试校验一致性）。
 
 enum Migrations {
-    static let latestVersion: Int64 = 31
+    static let latestVersion: Int64 = 32
 
     static let migration001 = """
     -- 语账 Ledger 基线（Truth 表族 + 版本表）
@@ -301,6 +301,13 @@ enum Migrations {
             try applyStep(db, migration031SubscriptionCancellations, toVersion: 31)
         }
 
+        if current < 32 {
+            // 032：领域事件队列（YuZhang 2.0 / 常驻运行时，S6）。
+            // 为什么需要：此前"写入后立刻评估"是内存里的动作，进程一崩这次评估就丢了，
+            // 下次启动没人知道"上一版账本还没被评估过"。事件先落库再消费（幂等、可恢复）。
+            try applyStep(db, migration032DomainEvents, toVersion: 32)
+        }
+
         // **每次打开都对账与校验**（不只升级时）：
         //  · 表重建类迁移会连带丢掉旧索引，而已经升到最新版的库不会重跑迁移——
         //    只靠迁移修不回来（版本号早就是 19 了）。
@@ -361,6 +368,24 @@ enum Migrations {
     CREATE INDEX IF NOT EXISTS idx_cancellations_state ON subscription_cancellations(state, created_at);
     """
 
+    static let migration032DomainEvents = """
+    CREATE TABLE IF NOT EXISTS domain_events (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        occurred_at TEXT NOT NULL,
+        dedupe_key TEXT NOT NULL UNIQUE,
+        payload TEXT NOT NULL DEFAULT '{}',
+        status TEXT NOT NULL DEFAULT 'pending'
+            CHECK (status IN ('pending','processing','processed','failed')),
+        attempts INTEGER NOT NULL DEFAULT 0,
+        last_error TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_domain_events_pending
+        ON domain_events(status, occurred_at);
+    """
+
     /// 期望存在的次级索引。用 `IF NOT EXISTS` 保证幂等（每次打开跑一遍是安全的）。
     static let expectedIndexes: [String] = [
         "CREATE INDEX IF NOT EXISTS idx_transactions_occurred_at ON transactions(occurred_at)",
@@ -393,6 +418,7 @@ enum Migrations {
             "import_batches", "calibration_operations",
             "agent_runs", "agent_tool_results",
             "action_envelopes", "action_audit", "subscription_cancellations",
+            "domain_events",
         ]
         for table in tables {
             let rows = try db.rows(

@@ -615,6 +615,58 @@ struct MeScreen: View {
         .id("subscription")
     }
 
+    // MARK: - 学一点（财务教育，S6）
+
+    /// 内容随「财务阶段 + 成长等级」变化：月光族不会先看到净值管理；
+    /// 已读的不再推；每篇都带一个可立即做的小动作（而不是只讲道理）。
+    @ViewBuilder
+    private var educationSection: some View {
+        if !model.educationLessons.isEmpty {
+            Section {
+                ForEach(model.educationLessons) { lesson in
+                    DisclosureGroup {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(Array(lesson.paragraphs.enumerated()), id: \.offset) { _, line in
+                                Text(line)
+                                    .font(YZTypography.meta)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            if let action = lesson.action {
+                                Label(action, systemImage: "checklist")
+                                    .font(YZTypography.meta.weight(.medium))
+                                    .foregroundStyle(.green)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Button {
+                                model.markEducationLessonRead(lesson)
+                            } label: {
+                                Label("标记已读", systemImage: "checkmark.circle")
+                                    .font(YZTypography.meta)
+                                    .frame(minHeight: 44)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                        .padding(.vertical, 4)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(lesson.title)
+                                .font(YZTypography.meta.weight(.semibold))
+                            Text(lesson.summary)
+                                .font(YZTypography.micro)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+            } header: {
+                Text("学一点")
+            } footer: {
+                Text(model.educationDisclaimer)
+            }
+        }
+    }
+
     // MARK: - 信任面板（数据质量 / 代理可靠性 / 财务改善）
 
     /// 三个 S5 面板合在一处：全部数字来自账本/信封/引擎，可复核；
