@@ -7,13 +7,14 @@ import UIKit
 // 输出为 template UIImage（透明背景 + 黑字身），由系统按 tint（品牌青）着色。
 
 enum TabGlyphKind: Int, CaseIterable {
-    case home, ledger, ask, me
+    case home, ledger, ask, finance, me
 
     var accessibilityLabel: String {
         switch self {
         case .home: return "首页"
         case .ledger: return "账本"
         case .ask: return "问语账"
+        case .finance: return "财务"
         case .me: return "我的"
         }
     }
@@ -24,6 +25,7 @@ enum TabGlyphKind: Int, CaseIterable {
         case .home: return "house.fill"
         case .ledger: return "receipt.fill"
         case .ask: return "questionmark.bubble.fill"
+        case .finance: return "chart.pie.fill"
         case .me: return "person.crop.circle.fill"
         }
     }
@@ -74,6 +76,7 @@ enum TabGlyphs {
             case .home: path = homePath(scale: renderScale, ox: 0, oy: 0)
             case .ledger: path = receiptPath(scale: renderScale, ox: 0, oy: 0)
             case .ask: path = askPath(scale: renderScale, ox: 0, oy: 0)
+            case .finance: path = financePath(scale: renderScale, ox: 0, oy: 0)
             case .me: path = mePath(scale: renderScale, ox: 0, oy: 0)
             }
             if kind == .home {
@@ -178,6 +181,27 @@ enum TabGlyphs {
                                 cornerWidth: barW / 2, cornerHeight: barW / 2)
             x += barW + gapW
         }
+        return path
+    }
+
+    /// 财务：环形饼图（外环 − 内圆 − 切掉一角 = 可读的"资产构成"意象）。
+    private static func financePath(scale: CGFloat, ox: CGFloat, oy: CGFloat) -> CGPath {
+        let path = CGMutablePath()
+        let center = p(12, 12, scale: scale, ox: ox, oy: oy)
+        let outerRadius = 8.2 * scale
+        let innerRadius = 3.4 * scale
+        path.addEllipse(in: CGRect(x: center.x - outerRadius, y: center.y - outerRadius,
+                                   width: outerRadius * 2, height: outerRadius * 2))
+        path.addEllipse(in: CGRect(x: center.x - innerRadius, y: center.y - innerRadius,
+                                   width: innerRadius * 2, height: innerRadius * 2))
+        // 切掉右上角 1/8：让"饼图"有方向感（不是甜甜圈）
+        let wedge = CGMutablePath()
+        wedge.move(to: center)
+        wedge.addLine(to: CGPoint(x: center.x, y: center.y + outerRadius * 1.2))
+        wedge.addArc(center: center, radius: outerRadius * 1.2,
+                     startAngle: 0.658, endAngle: .pi / 2, clockwise: false)
+        wedge.closeSubpath()
+        path.addPath(wedge)
         return path
     }
 

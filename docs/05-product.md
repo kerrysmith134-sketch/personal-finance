@@ -2,7 +2,8 @@
 
 来源：Sprint 82–84（169789–176310）、v2.0 PRD（2485–3619）、原始 PRD 保留项。
 
-## 1. 信息架构（冻结，不再加第五个 Tab）
+## 1. 信息架构（**2026-11-17 已更新为 YuZhang 2.0 IA**：Home / Ledger / Finance / Profile，
+> AI 为全局弹层不占 Tab，见 docs/36 §2 与 docs/38 §三。以下为历史冻结版本，保留作对照。）
 
 ```
 Home   我的财务现在怎么样？（State + Safe-to-Spend + AI Brief + Goals 摘要 + 记账入口）

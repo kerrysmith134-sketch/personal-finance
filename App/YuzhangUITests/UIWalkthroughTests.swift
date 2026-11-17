@@ -131,21 +131,21 @@ final class UIWalkthroughTests: XCTestCase {
     /// 每个主屏的**独有标记文本**（切屏自校验用）。
     /// 选的是**首屏可见、无需滚动**的内容。
     static let screenMarkers: [String: String] = [
-        "首页": "趋势与目标",
+        "首页": "秘书简报",
         "账本": "分类预算",
-        "问语账": "问我关于你的钱",
+        "财务": "趋势与目标",
         "我的": "危险区",   // 仅作记录用；判定不用它（见 goToTab 注释）
     ]
 
     // MARK: - 走查
 
-    /// 四个主 Tab 逐个截图（首页 / 账本 / 问语账 / 我的）
+    /// 四个主 Tab 逐个截图（首页 / 账本 / 财务 / 我的；AI 已是全局入口）
     func testWalkThroughMainTabs() throws {
         let steps: [(tab: String, file: String, leaving: String)] = [
             ("首页", "10-首页", ""),
-            ("账本", "11-账本", "趋势与目标"),
-            ("问语账", "12-问语账", "分类预算"),
-            ("我的", "13-我的", "问我关于你的钱"),
+            ("账本", "11-账本", "秘书简报"),
+            ("财务", "12-财务", "分类预算"),
+            ("我的", "13-我的", "趋势与目标"),
         ]
         for step in steps {
             goToTab(step.tab, leaving: step.leaving.isEmpty ? nil : step.leaving)

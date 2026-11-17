@@ -5793,7 +5793,8 @@ struct RootView: View {
         switch raw {
         case "home": return 0
         case "ledger": return 1
-        case "ask": return 2
+        case "finance": return 2
+        case "ask": return 2   // Ask 已全局化：打开财务页并弹出助理
         case "me": return 3
         default: return -1
         }
@@ -5828,6 +5829,12 @@ struct RootView: View {
         )
     }
     @State private var showWeeklyReview = false
+    /// IA 方案 B：AI 助手改为**全局弹层**（不再占 Tab）；各页都能唤起。
+    @State private var showAskSheet: Bool = RootView.initialAskSheet
+
+    private static var initialAskSheet: Bool {
+        DebugFlags.string("yuzhang.debugTab") == "ask"
+    }
     /// 深链希望账本页落在哪个视角（U2）：通知/队列「去看看」说的可能是预算（概览）
     /// 也可能是账本明细。`LedgerScreen` 自己的 scope 是局部 @State，RootView 改不到，
     /// 所以走这个"一次性期望值"：子视图读到即消费（置 nil），不持久、不覆盖用户手动切换。
@@ -5846,13 +5853,17 @@ struct RootView: View {
                 // 用户在别的 Tab 无从得知有事待办。数字为 0 时不显示徽标（iOS 自动隐藏）。
                 .badge(model.pendingDrafts.count + model.workQueue.count)
                 .tag(0)
-            LedgerScreen(requestedScope: requestedLedgerScope.flatMap(LedgerScreen.LedgerScope.init(rawValue:)),
-                         requestedScopeID: requestedLedgerChangeID)
+            LedgerScreen(
+                requestedScope: requestedLedgerScope.flatMap(LedgerScreen.LedgerScope.init(rawValue:)),
+                requestedScopeID: requestedLedgerChangeID,
+                // IA 方案 B：账本 = 交易与核对（概览/明细）；分析归财务页
+                availableScopes: [.overview, .details]
+            )
                 // 账本 = 手绘小票（与 App 图标同源，品牌化识别）
                 .tabItem { Label { Text("账本") } icon: { BrandTabIcon(kind: .ledger) } }
                 .tag(1)
-            askTab
-                .tabItem { Label { Text("问语账") } icon: { BrandTabIcon(kind: .ask) } }
+            financeTab
+                .tabItem { Label { Text("财务") } icon: { BrandTabIcon(kind: .finance) } }
                 .tag(2)
             MeScreen()
                 .tabItem { Label { Text("我的") } icon: { BrandTabIcon(kind: .me) } }
@@ -6177,24 +6188,7 @@ struct RootView: View {
                         .padding(YZSpacing.large)
                         .background(.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
                     }
-                    // AI 全局入口（YuZhang 2.0 方案 A）：不强制先去「问语账」页，
-                    // 首页即可一键提问；保留了 Ask Tab（不破坏冻结 IA）。
-                    HStack {
-                        Spacer()
-                        Button {
-                            selectedTab = 2
-                        } label: {
-                            Label("问语账", systemImage: "sparkles")
-                                .font(YZTypography.meta)
-                                .padding(.horizontal, 12)
-                                .frame(minHeight: 44)
-                                .background(Color.accentColor.opacity(0.12), in: Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(Color.accentColor)
-                        .accessibilityLabel("问语账")
-                    }
-                    .padding(.horizontal, YZSpacing.large)
+                    // AI 全局入口在导航栏右上（工具栏按钮可稳定点中；内联按钮实测被上层命中拦截）
 
                     // 第一屏之一（PRD v3）：**代理的决策卡**——它想做什么、凭什么、影响什么。
                     // 没有待决卡时显示最近一次"已办"（带撤销入口）；两者都没有就不占位。
@@ -6390,14 +6384,7 @@ struct RootView: View {
                     // 第二层半：当前阶段 + 下一步（YuZhang 2.0：产品随用户成长）
                     growthStrip
 
-                    // 第三层：财务状态（净值/健康度 + 30 天现金流曲线，一张卡看完）
-                    financialStateCard
-                        .id("financial-state")
-
-                    // 第四层：趋势与目标
-                    trendAndGoalsSection
-
-                    // 第五层：最近交易（明细归账本页，首页只留最近 5 笔）
+                    // 最近交易（明细与财务全景分别在账本页/财务页；首页只留最近 5 笔）
                     recentTransactions
                         .id("recent-transactions")
                         .padding(.horizontal, YZSpacing.large)
@@ -6415,6 +6402,22 @@ struct RootView: View {
             }
             }
             .navigationTitle("语账")
+            .navigationDestination(isPresented: $showAskSheet) {
+                askContent
+            }
+            // IA 方案 B / YuZhang 2.0：AI 是全局能力。首页导航栏常驻「问语账」，
+            // 不强制先进一个聊天 Tab（Ask 已降级为浮层内容）。
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showAskSheet = true
+                    } label: {
+                        Label("问语账", systemImage: "sparkles")
+                    }
+                    .accessibilityLabel("问语账")
+                    .accessibilityIdentifier("openAskAssistant")
+                }
+            }
             .refreshable { await model.refresh() }
             .task { await model.ensureFinancialStateLoaded() }
             // 触感分级（Apple 调性：成功一次轻脆反馈、失败一次错误反馈，不乱震）
@@ -6430,9 +6433,72 @@ struct RootView: View {
         }
     }
 
-    private var askTab: some View {
+    // MARK: - 财务页（IA 方案 B：全景/资产/现金流/目标/分析入口）
+
+    /// 财务 = "我的钱整体怎么样"：净值/流动性/负债/健康度 + 现金流曲线 + 目标 + 完整分析入口。
+    /// 首页只保留"现在能花多少 + 代理要你决定什么"，不再塞仪表盘（文档：别一打开就是账单和图表）。
+    private var financeTab: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: YZSpacing.large) {
+                    // 完整分析（复用账本页的分析视图：同一套口径，不做第二套报表）
+                    NavigationLink {
+                        LedgerScreen(
+                            requestedScope: .analysis,
+                            availableScopes: [.analysis],
+                            initialScopeOverride: .analysis
+                        )
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "chart.bar.doc.horizontal")
+                                .foregroundStyle(.teal)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("完整分析与报表")
+                                    .font(YZTypography.primary)
+                                Text("趋势、结构、节奏、异常、去向、累计——全部带证据")
+                                    .font(YZTypography.micro)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(YZTypography.micro)
+                                .foregroundStyle(.tertiary)
+                        }
+                        .padding(YZSpacing.large)
+                        .background(.background.secondary, in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.horizontal, YZSpacing.large)
+
+                    financialStateCard
+                    trendAndGoalsSection
+                }
+                .padding(.vertical, YZSpacing.small)
+            }
+            .navigationTitle("财务")
+            .navigationDestination(isPresented: $showAskSheet) {
+                askContent
+            }
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showAskSheet = true
+                    } label: {
+                        Label("问语账", systemImage: "sparkles")
+                    }
+                    .accessibilityLabel("问语账")
+                }
+            }
+        }
+    }
+
+    /// Ask 页面内容（**不含** NavigationStack）：IA 方案 B 下由首页/财务页
+    /// 用 `navigationDestination` 推入——不再占 Tab，也不需要 sheet/浮层竞争。
+    /// 为什么从"浮层"改回推入：浮层里 TextField 拿不到键盘焦点（UI 测试实测），
+    /// 推入是标准导航行为，焦点/返回/深链都更稳。
+    private var askContent: some View {
         @Bindable var model = model
-        return NavigationStack {
+        return Group {
             ScrollViewReader { scrollProxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: YZSpacing.large) {

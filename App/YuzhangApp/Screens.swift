@@ -109,9 +109,21 @@ struct LedgerScreen: View {
     ///
     /// 优先级：深链期望 > QA 强制 > 默认概览。深链只在构造时读一次，
     /// 之后用户怎么切都由他自己说了算。
-    init(requestedScope: LedgerScreen.LedgerScope? = nil, requestedScopeID: UUID? = nil) {
+    /// 可用视角（IA 方案 B：账本页只留"概览/明细"，分析归财务页；
+    /// 财务页通过 NavigationLink 以 `[.analysis]` 复用同一套分析视图）。
+    private let availableScopes: [LedgerScope]
+
+    init(
+        requestedScope: LedgerScreen.LedgerScope? = nil,
+        requestedScopeID: UUID? = nil,
+        availableScopes: [LedgerScreen.LedgerScope] = LedgerScreen.LedgerScope.allCases,
+        initialScopeOverride: LedgerScreen.LedgerScope? = nil
+    ) {
+        self.availableScopes = availableScopes
         let initial: LedgerScreen.LedgerScope
-        if let requestedScope {
+        if let initialScopeOverride {
+            initial = initialScopeOverride
+        } else if let requestedScope {
             initial = requestedScope
         } else {
             // QA/截图：yuzhang.debugLedgerScope = overview|analysis|details
@@ -140,11 +152,13 @@ struct LedgerScreen: View {
         NavigationStack(path: $debugPath) {
             List {
                 Section {
-                    Picker("视角", selection: $scope) {
-                        ForEach(LedgerScope.allCases) { s in Text(s.rawValue).tag(s) }
+                    if availableScopes.count > 1 {
+                        Picker("视角", selection: $scope) {
+                            ForEach(availableScopes) { s in Text(s.rawValue).tag(s) }
+                        }
+                        .pickerStyle(.segmented)
+                        .listRowSeparator(.hidden)
                     }
-                    .pickerStyle(.segmented)
-                    .listRowSeparator(.hidden)
 
                     let flow = model.cashflow(for: period)
                     HStack {
