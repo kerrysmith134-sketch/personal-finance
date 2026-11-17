@@ -1539,6 +1539,7 @@ final class AppModel: RecordOrchestrationHost {
                 autonomy: AppAutonomyPolicy()
             )
             eventRuntime = DomainEventRuntime(queue: store)
+            await seedDebugActionEnvelopeIfNeeded()
             LaunchMetrics.mark("categories-seeded")
 
             // 过期断点清理：断点描述的是当时的进度，过期后恢复它比不恢复更危险。
@@ -4271,6 +4272,43 @@ final class AppModel: RecordOrchestrationHost {
         autonomyTierSuggestions.removeAll { $0 == suggestion }
     }
 
+    /// QA/UI 测试：种一张决策卡（Debug 构建；用于端到端验证 批准 → 可撤销）。
+    /// 为什么需要：决策卡是 PRD v3 的旗舰交互，此前只有单元/集成测试，没有 UI 走通。
+    @MainActor
+    private func seedDebugActionEnvelopeIfNeeded() async {
+        #if DEBUG
+        guard DebugFlags.bool("yuzhang.debugSeedActionEnvelope"), let store, let runner = actionRunner else { return }
+        let existing = (try? await store.fetchActionEnvelopes(limit: 1, state: .proposed)) ?? []
+        guard existing.isEmpty else { return }
+        // 文案带时间戳：多次 QA 运行会累积多封已办信封，文案唯一才能断言"这一封已撤销"。
+        let stamp = { () -> String in
+            let formatter = DateFormatter()
+            formatter.dateFormat = "HH:mm:ss"
+            return formatter.string(from: clock.now())
+        }()
+        let preview = "建一个「旅行基金·\(stamp)」目标（¥5,000）"
+        let envelope = try? ActionEnvelope.propose(
+            capability: .goalCreate,
+            intent: preview,
+            evidence: [EvidenceRef(kind: .fact, id: "debug-seed", label: "近 3 个月月均结余（调试数据）")],
+            impact: ActionImpact(affectedCount: 1, amountMinorDelta: 500_000, summary: "目标 5,000 元"),
+            previewText: preview,
+            autonomyLevel: "confirm",
+            payloadJSON: """
+            {"name":"旅行基金","targetMinor":500000,"currency":"CNY"}
+            """,
+            // 幂等键带时间戳：否则第二次启动会命中上一轮已办的那封（propose 幂等返回旧信封），
+            // 界面上就永远不再出现决策卡——UI 测试实测踩到。
+            idempotencyKey: "debug-seed-envelope-\(Int(clock.now().timeIntervalSince1970))",
+            at: clock.now()
+        )
+        if let envelope {
+            _ = try? await runner.propose(envelope)
+            YuzhangLog.info("QA：已种入一张调试决策卡（\(preview)）")
+        }
+        #endif
+    }
+
     // MARK: - C6 学习结果自动应用（安全子集，每日最多一次）
 
     private static let learningAutoAdoptedAtKey = "yuzhang.learning.autoAdoptedAt.v1"
@@ -4663,7 +4701,9 @@ final class AppModel: RecordOrchestrationHost {
             let step = try await actionRunner.executeAuthorized(
                 id: envelope.id, at: clock.now(), actor: "runtime"
             )
-            await refreshActionInbox()
+            // 用 refresh()：homeDecisionEnvelope/已办卡由 buildIntelligenceSnapshot 产出，
+            // 只调 refreshActionInbox 会让旧决策卡常驻、看不到「已办 → 撤销」。
+            await refresh()
             if step.envelope.state == .verified {
                 notice("已办：\(envelope.previewText)（可撤销）")
             } else {
@@ -4671,7 +4711,7 @@ final class AppModel: RecordOrchestrationHost {
             }
         } catch {
             notice("动作执行失败：\(ErrorCopy.message(for: error))", isError: true)
-            await refreshActionInbox()
+            await refresh()
         }
     }
 
@@ -4683,7 +4723,7 @@ final class AppModel: RecordOrchestrationHost {
             return
         }
         _ = try? await actionRunner.dismiss(id: envelope.id, at: clock.now())
-        await refreshActionInbox()
+        await refresh()
     }
 
     /// 撤销已完成的动作（INV-22：撤销必达；失败要如实告知）。
@@ -4695,7 +4735,7 @@ final class AppModel: RecordOrchestrationHost {
         }
         do {
             let step = try await actionRunner.undo(id: envelope.id, at: clock.now(), actor: "user")
-            await refreshActionInbox()
+            await refresh()
             notice(step.envelope.state == .revoked ? "已撤销：\(envelope.previewText)" : "撤销未完成，请稍后重试")
         } catch {
             notice("撤销失败：\(ErrorCopy.message(for: error))", isError: true)

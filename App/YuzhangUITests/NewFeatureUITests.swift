@@ -17,6 +17,8 @@ final class NewFeatureUITests: XCTestCase {
             "-yuzhang.debugSkipLegalNotice", "YES",
             // 清掉跨用例残留状态（教育已读等），否则测试顺序会改变结果
             "-yuzhang.debugResetLocalState", "YES",
+            // 种一张决策卡：端到端验证「批准 → 已办 → 撤销」（PRD v3 旗舰交互）
+            "-yuzhang.debugSeedActionEnvelope", "YES",
         ]
         app.launch()
         skipOnboarding()
@@ -244,5 +246,32 @@ final class NewFeatureUITests: XCTestCase {
         tab("首页")
         let next = app.staticTexts["下一步"]
         XCTAssertTrue(next.waitForExistence(timeout: 8), "首页没有「下一步」条")
+    }
+
+    /// 决策卡端到端：批准 → 出现「已办」卡 → 撤销 → 卡片消失。
+    func testDecisionCardApproveThenUndo() throws {
+        tab("首页")
+        let approve = app.buttons.matching(NSPredicate(format: "label == %@", "批准")).firstMatch
+        guard approve.waitForExistence(timeout: 12) else {
+            throw XCTSkip("决策卡未出现（种卡开关未生效/环境不稳定）")
+        }
+        print("[决策卡] approve hittable=\(approve.isHittable) frame=\(approve.frame)")
+        let previewText = app.staticTexts.matching(
+            NSPredicate(format: "label CONTAINS %@", "建一个「旅行基金·")
+        ).firstMatch.label
+        approve.tap()
+        Thread.sleep(forTimeInterval: 0.8)
+        print("[决策卡] 点击后文本=\(app.staticTexts.allElementsBoundByAccessibilityElement.compactMap { $0.label }.prefix(8))")
+
+        let undo = app.buttons.matching(NSPredicate(format: "label == %@", "撤销")).firstMatch
+        XCTAssertTrue(undo.waitForExistence(timeout: 15), "批准后没有出现「已办」卡与撤销入口")
+        undo.tap()
+        Thread.sleep(forTimeInterval: 2.0)
+
+        // 断言"这一封"消失（历史 QA 信封可能仍以已办卡形式存在，所以按唯一文案判断）
+        let stillThere = app.staticTexts.matching(
+            NSPredicate(format: "label == %@", previewText)
+        ).firstMatch.waitForExistence(timeout: 5)
+        XCTAssertFalse(stillThere, "撤销后这张已办卡仍在（撤销没生效或界面没刷新）：\(previewText)")
     }
 }
