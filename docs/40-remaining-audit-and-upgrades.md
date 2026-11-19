@@ -86,7 +86,7 @@
 | B1 | ✅ | `restoreBackup` 现在同时作废：`action_envelopes`/`action_audit`/`subscription_cancellations`/`domain_events`/`interventions`/`priority_decisions`/`financial_episodes`/`learning_applications`；目标（用户数据）保留。测试 `RestoreStaleStateTests` |
 | B2 | ✅ | `DomainEventHandlerRegistry`（按 kind 注册处理器，多处理器顺序执行、错误向上抛）；App 前台与后台都用注册表。测试 `DomainEventHandlerRegistryTests` |
 | B3 | ✅ | `BackgroundEventWork`：后台任务打开库后先排空事件（订阅验证 + 过期信封）；与云端 AI 是否配置无关。订阅重算抽成 `SubscriptionVerificationRefresh` 供前后台共用（测试 3 条） |
-| B4 | ✅ | 新增 3 条 UI 测试：Me 成长/信任/教育可见、教育课可展开并标已读、首页「下一步」条；新 Section 加 accessibility identifier |
+| B4 | ✅ | 新增 4 条 UI 测试：Me 成长/信任/教育可见、教育课可展开并标已读、首页「下一步」条、决策卡「批准→已办→撤销」；新 Section 加 accessibility identifier。**在全新模拟器（iPhone 17 Pro / iOS 27）上全量 UI 套件 14/14 通过** |
 | B5 | ✅ | CI 增加 `gate` job（跑 `scripts/gate.sh`：构建+全量测试+App+产物断言）；新增 `ui-nightly.yml`（workflow_dispatch + 每日，UI 测试不进 PR 门禁） |
 | B6 | ✅ | `DomainEventMigrationUpgradeTests`：v31 + 缺表 → 重开补到 v32 且事件表可用 |
 | B7 | ✅ | `LongBenchmarkNewEngines`：2 万笔重复扫描 + 2 千信封聚合（YZ_LONG_BENCHMARK=1 激活，CI 周跑） |
@@ -117,6 +117,9 @@
 - UI 测试确定化：见 B11；`docs/41-external-blockers-runbook.md` 把 A 组外部步骤写成可执行手册。
 - 新增 4 条 UI 测试实测通过（Me「财务成长/信任与改善/学一点」、教育标已读、首页「下一步」、
   决策卡「批准 → 已办 → 撤销」，后者同时修掉了"动作操作后首页快照不刷新"的真缺陷）。
+- 2026-11-19：全量 UI 套件在**全新模拟器**上 14/14 通过（0 失败 0 跳过）：
+  AccessibilityDump 1 + CoreLoop 2 + NewFeature 6 + Walkthrough 5。
+  首启慢/TipKit 遮挡导致的时序问题已用 Debug 开关 + 等待放宽修好（提交 25b53f6）。
 
 ### 验证
 - 全量测试 0 失败（新增 15 条：B1 1 + B2 4 + B3 3 + B6 1 + B7 1 + C1 7 + C2/C6 6，合计已计入套件）
@@ -127,3 +130,11 @@
 ### 追加（2026-11-19）
 - 新增 docs/42-open-decisions.md：C8/C9/C11/C12 的决策材料（现状/选项/影响面/建议/待回答问题）。
 - 长跑基准与无障碍静态审计在本轮执行（结果见下方验证记录）。
+
+
+### 追加（2026-11-19 晚）：本轮验证记录
+- `./scripts/gate.sh`：2338 用例 0 失败，App 构建 + 产物断言通过。
+- `YZ_LONG_BENCHMARK=1`：100k insert 831s / replay 107s / events=100000（通过；本机量级）。
+  新引擎基准修复后：20k 笔重复扫描 10,000 处、<1s；2k 信封聚合 <1s。
+- 无障碍：AccessibilityDump 初始屏 17 个 Button 全有 label；源码启发式扫描无漏网。
+- 截图：docs/screenshots/2026-11-19/（IA B 实拍：首页/账本/财务/我的/记账确认卡）。
