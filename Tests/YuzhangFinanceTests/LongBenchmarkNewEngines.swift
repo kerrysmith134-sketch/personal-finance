@@ -19,8 +19,10 @@ final class LongBenchmarkNewEngines: XCTestCase {
             transactions.append(Transaction(
                 accountID: AccountID(), type: .expense,
                 amount: Money(unchecked: Int64(100 + index % 900), currency: .cny),
-                occurredAt: now.addingTimeInterval(-Double(index % 90) * 86_400),
+                // 5 分钟一笔：相邻两笔（同原话）必落在 24h 窗口内，制造重复候选
+                occurredAt: now.addingTimeInterval(-Double(index) * 300),
                 categoryID: index % 3 == 0 ? CategoryID() : nil,
+                rawInput: "咖啡 \(index / 2)",
                 source: .text
             ))
         }
