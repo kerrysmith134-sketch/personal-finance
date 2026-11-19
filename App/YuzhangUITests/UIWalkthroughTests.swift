@@ -35,8 +35,13 @@ final class UIWalkthroughTests: XCTestCase {
         try FileManager.default.createDirectory(at: shotDir, withIntermediateDirectories: true)
 
         app = XCUIApplication()
-        // 从引导最后一页开始：QA/截图专用开关（DebugFlags 只在 DEBUG 构建里生效）。
-        app.launchArguments += ["-yuzhang.debugOnboardingPage", "3"]
+        // 引导/提示全部确定性跳过：首启 TipKit 气泡会盖住 Tab（实测所有 Tab hittable=false），
+        // 引导是异步 sheet，靠"点下一屏"容易被慢模拟器的时序坑掉。
+        app.launchArguments += [
+            "-yuzhang.debugSkipOnboarding", "YES",
+            "-yuzhang.debugSkipLegalNotice", "YES",
+            "-yuzhang.debugHideTips", "YES",
+        ]
         app.launch()
         skipOnboardingIfPresent()
     }

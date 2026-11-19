@@ -19,6 +19,8 @@ final class NewFeatureUITests: XCTestCase {
             "-yuzhang.debugResetLocalState", "YES",
             // 种一张决策卡：端到端验证「批准 → 已办 → 撤销」（PRD v3 旗舰交互）
             "-yuzhang.debugSeedActionEnvelope", "YES",
+            // 首启 TipKit 气泡会盖住 Tab/内容（实测所有 Tab hittable=false）——QA 统一关掉
+            "-yuzhang.debugHideTips", "YES",
         ]
         app.launch()
         skipOnboarding()
@@ -75,7 +77,7 @@ final class NewFeatureUITests: XCTestCase {
 
     private func tab(_ label: String) {
         let el = app.buttons.matching(NSPredicate(format: "label == %@", label)).firstMatch
-        XCTAssertTrue(el.waitForExistence(timeout: 8), "找不到 Tab「\(label)」")
+        XCTAssertTrue(el.waitForExistence(timeout: 20), "找不到 Tab「\(label)」")
         el.tap()
         Thread.sleep(forTimeInterval: 0.8)
     }
@@ -104,9 +106,9 @@ final class NewFeatureUITests: XCTestCase {
     /// 滚动查找静态文本（Section 标题是 staticText，不是 button）。
     @discardableResult
     private func scrollUntilText(_ label: String, maxScrolls: Int = 24) -> XCUIElement? {
-        for _ in 0..<3 {
+        for _ in 0..<4 {
             app.swipeDown()
-            Thread.sleep(forTimeInterval: 0.3)
+            Thread.sleep(forTimeInterval: 0.4)
         }
         for _ in 0..<maxScrolls {
             let exact = app.staticTexts.matching(NSPredicate(format: "label == %@", label)).firstMatch
@@ -219,9 +221,9 @@ final class NewFeatureUITests: XCTestCase {
     /// Me 页三个新段都要可见（不依赖数据大量积累，空态也有说明）。
     func testMeShowsGrowthTrustAndEducationSections() throws {
         tab("我的")
-        XCTAssertNotNil(scrollUntilText("财务成长"), "Me 页找不到「财务成长」")
-        XCTAssertNotNil(scrollUntilText("信任与改善"), "Me 页找不到「信任与改善」")
-        XCTAssertNotNil(scrollUntilText("学一点"), "Me 页找不到「学一点」")
+        XCTAssertNotNil(scrollUntilText("财务成长", maxScrolls: 32), "Me 页找不到「财务成长」")
+        XCTAssertNotNil(scrollUntilText("信任与改善", maxScrolls: 32), "Me 页找不到「信任与改善」")
+        XCTAssertNotNil(scrollUntilText("学一点", maxScrolls: 32), "Me 页找不到「学一点」")
     }
 
     /// 教育课可以展开、可以标记已读（标记后不再出现在推荐里）。
@@ -244,8 +246,9 @@ final class NewFeatureUITests: XCTestCase {
     /// 首页「下一步」条（成长/阶段产品化的可见面）。
     func testHomeShowsNextStepStrip() throws {
         tab("首页")
+        // 首启要等 store 打开 + refresh 后才有成长条（慢模拟器可能 >8s）
         let next = app.staticTexts["下一步"]
-        XCTAssertTrue(next.waitForExistence(timeout: 8), "首页没有「下一步」条")
+        XCTAssertTrue(next.waitForExistence(timeout: 30), "首页没有「下一步」条")
     }
 
     /// 决策卡端到端：批准 → 出现「已办」卡 → 撤销 → 卡片消失。

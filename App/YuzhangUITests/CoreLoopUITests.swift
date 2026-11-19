@@ -19,6 +19,7 @@ final class CoreLoopUITests: XCTestCase {
             "-yuzhang.debugSkipLegalNotice", "YES",
             // 清掉跨用例残留状态（教育已读等），否则测试顺序会改变结果
             "-yuzhang.debugResetLocalState", "YES",
+            "-yuzhang.debugHideTips", "YES",
         ]
         app.launch()
         skipOnboarding()
@@ -68,21 +69,21 @@ final class CoreLoopUITests: XCTestCase {
     private func openAskAssistant() -> Bool {
         tab("首页")
         let entry = app.buttons["openAskAssistant"]
-        for _ in 0..<8 {
+        for _ in 0..<16 {
             if entry.exists, entry.frame.width >= 1 { break }
-            let close = app.buttons.matching(NSPredicate(format: "label == %@", "关闭")).firstMatch
-            if close.exists, close.frame.width >= 1 { close.tap() }
-            Thread.sleep(forTimeInterval: 0.5)
+            Thread.sleep(forTimeInterval: 1.0)
         }
         guard entry.exists, entry.frame.width >= 1 else { return false }
         entry.tap()
-        Thread.sleep(forTimeInterval: 1.0)
+        Thread.sleep(forTimeInterval: 1.5)
+        // 首启慢：等 Ask 页标题出现，避免在 push 动画中找元素
+        _ = app.staticTexts["问我关于你的钱"].waitForExistence(timeout: 20)
         return true
     }
 
     private func tab(_ label: String) {
         let el = app.buttons.matching(NSPredicate(format: "label == %@", label)).firstMatch
-        XCTAssertTrue(el.waitForExistence(timeout: 8), "找不到 Tab「\(label)」")
+        XCTAssertTrue(el.waitForExistence(timeout: 20), "找不到 Tab「\(label)」")
         el.tap()
         Thread.sleep(forTimeInterval: 0.8)
     }
@@ -141,7 +142,7 @@ final class CoreLoopUITests: XCTestCase {
         // 用页内建议问题提问：与打字走同一个 ask() 通道，
         // 且不受模拟器键盘焦点不稳定的影响（此前 typeText 实现在 iOS 27 上会失败）。
         let chip = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "这个月花了多少")).firstMatch
-        XCTAssertTrue(chip.waitForExistence(timeout: 10), "Ask 页没有建议问题入口")
+        XCTAssertTrue(chip.waitForExistence(timeout: 25), "Ask 页没有建议问题入口")
         chip.tap()
         Thread.sleep(forTimeInterval: 4)
 
