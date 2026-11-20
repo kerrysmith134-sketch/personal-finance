@@ -4,7 +4,7 @@ import Foundation
 // 001 基线对应 Migrations/001_initial.sql；两处必须同步维护（测试校验一致性）。
 
 enum Migrations {
-    static let latestVersion: Int64 = 33
+    static let latestVersion: Int64 = 34
 
     static let migration001 = """
     -- 语账 Ledger 基线（Truth 表族 + 版本表）
@@ -314,6 +314,11 @@ enum Migrations {
             try applyStep(db, migration033LiabilityTerms, toVersion: 33)
         }
 
+        if current < 34 {
+            // 034：负债账单留档（C12-B v3）。每期只存派生摘要，不存交易。
+            try applyStep(db, migration034LiabilityStatements, toVersion: 34)
+        }
+
         // **每次打开都对账与校验**（不只升级时）：
         //  · 表重建类迁移会连带丢掉旧索引，而已经升到最新版的库不会重跑迁移——
         //    只靠迁移修不回来（版本号早就是 19 了）。
@@ -409,6 +414,20 @@ enum Migrations {
     );
     """
 
+    static let migration034LiabilityStatements = """
+    CREATE TABLE IF NOT EXISTS liability_statements (
+        account_id TEXT NOT NULL,
+        period_start TEXT NOT NULL,
+        period_end TEXT NOT NULL,
+        spend_minor INTEGER NOT NULL DEFAULT 0,
+        refunds_minor INTEGER NOT NULL DEFAULT 0,
+        payments_minor INTEGER NOT NULL DEFAULT 0,
+        net_increase_minor INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (account_id, period_start)
+    );
+    """
+
     /// 期望存在的次级索引。用 `IF NOT EXISTS` 保证幂等（每次打开跑一遍是安全的）。
     static let expectedIndexes: [String] = [
         "CREATE INDEX IF NOT EXISTS idx_transactions_occurred_at ON transactions(occurred_at)",
@@ -441,7 +460,7 @@ enum Migrations {
             "import_batches", "calibration_operations",
             "agent_runs", "agent_tool_results",
             "action_envelopes", "action_audit", "subscription_cancellations",
-            "domain_events", "liability_accounts",
+            "domain_events", "liability_accounts", "liability_statements",
         ]
         for table in tables {
             let rows = try db.rows(

@@ -230,6 +230,17 @@ struct LiabilityScreen: View {
                         .font(YZTypography.micro)
                         .foregroundStyle(.tertiary)
                 }
+                let history = model.liabilityStatements[terms.accountID] ?? []
+                if !history.isEmpty {
+                    Divider().padding(.vertical, 2)
+                    Text("已归档账单").font(YZTypography.micro.weight(.semibold))
+                    ForEach(Array(history.prefix(3).enumerated()), id: \.offset) { _, statement in
+                        Text("\(statement.periodStart.formatted(.dateTime.month().day()))–\(statement.periodEnd.formatted(.dateTime.month().day()))：消费 \(YZMoney.format(minor: statement.spendMinor)) · 还款 \(YZMoney.format(minor: statement.paymentsMinor)) · 净增 \(YZMoney.format(minor: statement.netIncreaseMinor))")
+                            .font(YZTypography.micro)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
             }
             .padding(.top, 2)
         } label: {

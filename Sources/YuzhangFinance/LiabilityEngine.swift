@@ -442,3 +442,70 @@ public enum LiabilityCycleEngine {
         )
     }
 }
+
+// MARK: - 账单留档（v3）
+
+public enum LiabilityStatementArchiver {
+    /// 最近 `count` 个**已结束**的账单周期（最新在前）。
+    /// 例：statementDay=5、今天 11-20 → [10-05, 11-05)、[09-05, 10-05)。
+    public static func closedCycles(
+        statementDay: Int, now: Date, calendar: Calendar = .current, count: Int = 2
+    ) -> [DateInterval] {
+        guard count > 0 else { return [] }
+        guard let current = currentPeriod(statementDay: statementDay, now: now, calendar: calendar) else {
+            return []
+        }
+        var result: [DateInterval] = []
+        var end = current.start
+        for _ in 0..<count {
+            guard let start = calendar.date(byAdding: .month, value: -1, to: end) else { break }
+            guard start < end else { break }
+            result.append(DateInterval(start: start, end: end))
+            end = start
+        }
+        return result
+    }
+
+    /// 为一笔负债算出最近 `count` 期已结束账单的留档摘要。
+    public static func buildStatements(
+        terms: LiabilityTerms,
+        transactions: [Transaction],
+        now: Date,
+        calendar: Calendar = .current,
+        count: Int = 2
+    ) -> [LiabilityStatement] {
+        guard let statementDay = terms.statementDay else { return [] }
+        return closedCycles(statementDay: statementDay, now: now, calendar: calendar, count: count)
+            .map { period in
+                let summary = LiabilityCycleEngine.evaluate(
+                    accountID: terms.accountID, transactions: transactions, period: period
+                )
+                return LiabilityStatement(
+                    accountID: terms.accountID,
+                    periodStart: period.start, periodEnd: period.end,
+                    spendMinor: summary.spendMinor,
+                    refundsMinor: summary.refundsMinor,
+                    paymentsMinor: summary.paymentsMinor,
+                    netIncreaseMinor: summary.netIncreaseMinor,
+                    createdAt: now
+                )
+            }
+    }
+
+    private static func currentPeriod(
+        statementDay: Int, now: Date, calendar: Calendar
+    ) -> DateInterval? {
+        var components = calendar.dateComponents([.year, .month], from: now)
+        components.day = min(28, max(1, statementDay))
+        guard var candidate = calendar.date(from: components) else { return nil }
+        if candidate > now {
+            guard let previous = calendar.date(byAdding: .month, value: -1, to: candidate) else {
+                return nil
+            }
+            candidate = previous
+        }
+        guard let next = calendar.date(byAdding: .month, value: 1, to: candidate),
+              next > candidate else { return nil }
+        return DateInterval(start: candidate, end: next)
+    }
+}

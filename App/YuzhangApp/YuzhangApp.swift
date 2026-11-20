@@ -4049,6 +4049,8 @@ final class AppModel: RecordOrchestrationHost {
     /// C12-B：负债条款、组合快照与还债规划（负债是一等实体，账本仍是现金流真相）。
     private(set) var liabilityTerms: [LiabilityTerms] = []
     private(set) var liabilityPortfolio: LiabilityPortfolioSnapshot?
+    /// 每张负债卡最近的已归档账单（C12-B v3）。
+    private(set) var liabilityStatements: [AccountID: [LiabilityStatement]] = [:]
     private(set) var debtPayoffPlan: DebtPayoffPlan?
     /// 每月可拿出来还债的预算（分；0 = 未设置）。
     private(set) var debtBudgetMinor: Int64 = Int64(UserDefaults.standard.integer(forKey: "yuzhang.debt.budget.v1"))
@@ -4258,6 +4260,30 @@ final class AppModel: RecordOrchestrationHost {
             terms: terms, balances: balances, now: clock.now(), calendar: calendar
         )
         liabilityPortfolio = portfolio
+        // 账单留档：把最近两个已结束周期落库（只补缺，不覆盖已归档期）
+        var statementsByAccount: [AccountID: [LiabilityStatement]] = [:]
+        for item in terms where item.statementDay != nil {
+            let existing = (try? await store.fetchLiabilityStatements(
+                accountID: item.accountID, limit: 24
+            )) ?? []
+            let existingStarts = Set(existing.map(\.periodStart))
+            let built = LiabilityStatementArchiver.buildStatements(
+                terms: item, transactions: transactions,
+                now: clock.now(), calendar: calendar, count: 2
+            )
+            for statement in built where !existingStarts.contains(statement.periodStart) {
+                do {
+                    try await store.saveLiabilityStatement(statement)
+                } catch {
+                    // 派生数据写失败不阻断刷新；但要留痕，下次刷新会重试。
+                    YuzhangLog.warning("账单留档写入失败（下次刷新重试）：\(error)")
+                }
+            }
+            statementsByAccount[item.accountID] = (try? await store.fetchLiabilityStatements(
+                accountID: item.accountID, limit: 6
+            )) ?? existing
+        }
+        liabilityStatements = statementsByAccount
         guard debtBudgetMinor > 0 else {
             debtPayoffPlan = nil
             return

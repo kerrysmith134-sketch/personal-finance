@@ -140,3 +140,37 @@ public protocol LiabilityTermsStoring: Sendable {
     func fetchLiabilityTerms(accountID: AccountID) async throws -> LiabilityTerms?
     func deleteLiabilityTerms(accountID: AccountID) async throws
 }
+
+
+/// 一期已归档的账单（账单周期视图的留档版本；只存派生摘要，不存交易）。
+public struct LiabilityStatement: Hashable, Sendable {
+    public let accountID: AccountID
+    public let periodStart: Date
+    public let periodEnd: Date
+    public let spendMinor: Int64
+    public let refundsMinor: Int64
+    public let paymentsMinor: Int64
+    public let netIncreaseMinor: Int64
+    public let createdAt: Date
+
+    public init(
+        accountID: AccountID, periodStart: Date, periodEnd: Date,
+        spendMinor: Int64, refundsMinor: Int64, paymentsMinor: Int64,
+        netIncreaseMinor: Int64, createdAt: Date
+    ) {
+        self.accountID = accountID
+        self.periodStart = periodStart
+        self.periodEnd = periodEnd
+        self.spendMinor = spendMinor
+        self.refundsMinor = refundsMinor
+        self.paymentsMinor = paymentsMinor
+        self.netIncreaseMinor = netIncreaseMinor
+        self.createdAt = createdAt
+    }
+}
+
+public protocol LiabilityStatementStoring: Sendable {
+    /// 幂等：同账户同周期只保留一行（重算覆盖）。
+    func saveLiabilityStatement(_ statement: LiabilityStatement) async throws
+    func fetchLiabilityStatements(accountID: AccountID, limit: Int) async throws -> [LiabilityStatement]
+}
