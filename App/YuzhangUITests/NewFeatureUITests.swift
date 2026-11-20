@@ -304,5 +304,17 @@ final class NewFeatureUITests: XCTestCase {
         card.tap()
         Thread.sleep(forTimeInterval: 0.6)
         XCTAssertTrue(app.staticTexts["本期账单"].waitForExistence(timeout: 20), "缺少「本期账单」")
+        // 消费贷：摊销表 + 提前还款模拟
+        let loan = app.buttons.matching(
+            NSPredicate(format: "label CONTAINS %@", "测试消费贷")
+        ).firstMatch
+        XCTAssertTrue(loan.waitForExistence(timeout: 20), "已登记负债里没有测试消费贷")
+        loan.tap()
+        Thread.sleep(forTimeInterval: 0.6)
+        XCTAssertTrue(app.buttons.matching(
+            NSPredicate(format: "label CONTAINS %@", "摊销表")
+        ).firstMatch.waitForExistence(timeout: 20), "缺少「摊销表」")
+        XCTAssertTrue(app.staticTexts["提前还款（一次性）"].waitForExistence(timeout: 20),
+                      "缺少「提前还款」输入")
     }
 }

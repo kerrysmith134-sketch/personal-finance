@@ -4421,41 +4421,54 @@ final class AppModel: RecordOrchestrationHost {
         #endif
     }
 
-    /// QA/UI 测试：种一张信用卡 + 一笔消费 + 负债条款（Debug 构建），
-    /// 用于端到端验证「负债全景 / 本期账单」。
+    /// QA/UI 测试：确保测试账户/条款存在（Debug 构建）。
+    /// **按账户逐个补齐**（不是"有任一条款就整体跳过"）：否则第二次运行只补了第一张卡，
+    /// 消费贷永远种不进去——UI 测试实测踩到。
     @MainActor
     private func seedDebugLiabilityIfNeeded() async {
         #if DEBUG
         guard DebugFlags.bool("yuzhang.debugSeedLiability"), let store else { return }
-        let existingTerms = (try? await store.fetchLiabilityTerms()) ?? []
-        guard existingTerms.isEmpty else { return }
         do {
-            let accounts = try await store.fetchAccounts()
-            let card: Account
-            if let existing = accounts.first(where: { $0.type == .creditCard }) {
-                card = existing
-            } else {
-                card = try await store.createAccount(
-                    name: "测试信用卡", type: .creditCard, currency: .cny,
+            func ensureAccount(name: String) async throws -> Account {
+                if let existing = try await store.fetchAccounts().first(where: { $0.name == name }) {
+                    return existing
+                }
+                return try await store.createAccount(
+                    name: name, type: .creditCard, currency: .cny,
                     initialBalanceMinor: 0, isDefault: false
                 )
             }
-            _ = try await store.record(LedgerRecordCommand(
-                idempotencyKey: IdempotencyKey("debug-liability-expense"),
-                type: .expense,
-                amount: Money(unchecked: 350_000, currency: .cny),
-                accountID: card.id,
-                occurredAt: clock.now().addingTimeInterval(-10 * 86_400),
-                source: .manual
-            ))
-            try await store.saveLiabilityTerms(LiabilityTerms(
-                accountID: card.id, kind: .creditCard,
-                creditLimitMinor: 1_000_000, aprBps: 1824,
-                statementDay: 5, dueDay: 25,
-                minimumPaymentBps: 1000, minimumPaymentMinor: 10_000,
-                createdAt: clock.now()
-            ))
-            YuzhangLog.info("QA：已种入测试信用卡与负债条款")
+            let card = try await ensureAccount(name: "测试信用卡")
+            if try await store.fetchLiabilityTerms(accountID: card.id) == nil {
+                _ = try await store.record(LedgerRecordCommand(
+                    idempotencyKey: IdempotencyKey("debug-liability-expense"),
+                    type: .expense,
+                    amount: Money(unchecked: 350_000, currency: .cny),
+                    accountID: card.id,
+                    occurredAt: clock.now().addingTimeInterval(-10 * 86_400),
+                    source: .manual
+                ))
+                try await store.saveLiabilityTerms(LiabilityTerms(
+                    accountID: card.id, kind: .creditCard,
+                    creditLimitMinor: 1_000_000, aprBps: 1824,
+                    statementDay: 5, dueDay: 25,
+                    minimumPaymentBps: 1000, minimumPaymentMinor: 10_000,
+                    createdAt: clock.now()
+                ))
+            }
+            let loan = try await ensureAccount(name: "测试消费贷")
+            if try await store.fetchLiabilityTerms(accountID: loan.id) == nil {
+                try await store.saveLiabilityTerms(LiabilityTerms(
+                    accountID: loan.id, kind: .consumerLoan,
+                    creditLimitMinor: nil, aprBps: 1200,
+                    statementDay: nil, dueDay: nil,
+                    minimumPaymentBps: nil, minimumPaymentMinor: nil,
+                    originalPrincipalMinor: 1_200_000,
+                    monthlyInstallmentMinor: 200_000,
+                    createdAt: clock.now()
+                ))
+            }
+            YuzhangLog.info("QA：负债测试数据已就绪（信用卡 + 消费贷）")
         } catch {
             YuzhangLog.warning("QA：种入负债测试数据失败：\(error)")
         }

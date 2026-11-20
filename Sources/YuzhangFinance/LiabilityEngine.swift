@@ -345,6 +345,8 @@ public enum LoanAmortization {
         principalMinor: Int64,
         aprBps: Int,
         monthlyPaymentMinor: Int64,
+        oneTimeExtraMinor: Int64 = 0,
+        oneTimeExtraMonth: Int = 1,
         maxMonths: Int = 600
     ) -> LoanSchedule {
         guard principalMinor > 0 else {
@@ -373,9 +375,15 @@ public enum LoanAmortization {
             let principalPaid = min(balance, SafeInt64.subtracting(payment, interest))
             balance = SafeInt64.subtracting(balance, principalPaid)
             totalInterest = SafeInt64.adding(totalInterest, interest)
+            // 一次性提前还款：在该期正常还款后额外冲本金
+            var extraPaid: Int64 = 0
+            if oneTimeExtraMinor > 0, period == oneTimeExtraMonth, balance > 0 {
+                extraPaid = min(balance, oneTimeExtraMinor)
+                balance = SafeInt64.subtracting(balance, extraPaid)
+            }
             rows.append(LoanInstallment(
-                period: period, paymentMinor: payment,
-                interestMinor: interest, principalMinor: principalPaid,
+                period: period, paymentMinor: SafeInt64.adding(payment, extraPaid),
+                interestMinor: interest, principalMinor: SafeInt64.adding(principalPaid, extraPaid),
                 remainingMinor: balance
             ))
             if balance == 0 { break }
@@ -507,5 +515,58 @@ public enum LiabilityStatementArchiver {
         guard let next = calendar.date(byAdding: .month, value: 1, to: candidate),
               next > candidate else { return nil }
         return DateInterval(start: candidate, end: next)
+    }
+}
+
+
+// MARK: - 提前还款模拟（v4）
+
+public struct EarlyRepaymentImpact: Hashable, Sendable {
+    public let baseline: LoanSchedule
+    public let accelerated: LoanSchedule
+    public let interestSavedMinor: Int64
+    public let monthsSaved: Int
+    public let note: String
+}
+
+public enum EarlyRepaymentSimulator {
+    /// 第 `month` 期正常还款后，一次性多还 `extraMinor`，对比原本要付的利息与期数。
+    /// 多还超过剩余本金时按剩余本金封顶（不会多付）。
+    public static func impact(
+        principalMinor: Int64, aprBps: Int, monthlyPaymentMinor: Int64,
+        extraMinor: Int64, month: Int = 1
+    ) -> EarlyRepaymentImpact {
+        let baseline = LoanAmortization.schedule(
+            principalMinor: principalMinor, aprBps: aprBps,
+            monthlyPaymentMinor: monthlyPaymentMinor
+        )
+        let accelerated = LoanAmortization.schedule(
+            principalMinor: principalMinor, aprBps: aprBps,
+            monthlyPaymentMinor: monthlyPaymentMinor,
+            oneTimeExtraMinor: extraMinor, oneTimeExtraMonth: month
+        )
+        guard extraMinor > 0, baseline.feasible else {
+            return EarlyRepaymentImpact(
+                baseline: baseline, accelerated: accelerated,
+                interestSavedMinor: 0, monthsSaved: 0,
+                note: baseline.feasible ? "输入多还金额后，才能算省下多少利息。" : baseline.note
+            )
+        }
+        let saved = max(0, SafeInt64.subtracting(
+            baseline.totalInterestMinor, accelerated.totalInterestMinor
+        ))
+        let monthsSaved = max(0, baseline.months - accelerated.months)
+        let note: String
+        if !accelerated.feasible {
+            note = "按当前月供加这笔多还，仍无法在期限内还清（月供可能低于利息）。"
+        } else if saved == 0 && monthsSaved == 0 {
+            note = "这笔多还对这个贷款的利息/期数没有可见影响（可能已还清或金额太小）。"
+        } else {
+            note = "多还 \(MoneyText.format(minor: extraMinor)) 可少付利息约 \(MoneyText.format(minor: saved))，提前 \(monthsSaved) 期还清。"
+        }
+        return EarlyRepaymentImpact(
+            baseline: baseline, accelerated: accelerated,
+            interestSavedMinor: saved, monthsSaved: monthsSaved, note: note
+        )
     }
 }

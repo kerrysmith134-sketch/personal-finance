@@ -200,6 +200,9 @@ struct LiabilityScreen: View {
                     amortizationDisclosure(
                         principal: principal, installment: installment, aprBps: terms.aprBps
                     )
+                    EarlyRepaymentField(
+                        principal: principal, installment: installment, aprBps: terms.aprBps
+                    )
                 }
             } else {
                 Text("余额待刷新")
@@ -279,6 +282,7 @@ struct LiabilityScreen: View {
                 if schedule.installments.count > 12 {
                     Text("…共 \(schedule.installments.count) 期").font(YZTypography.micro).foregroundStyle(.tertiary)
                 }
+
             }
             .padding(.top, 2)
         } label: {
@@ -318,6 +322,47 @@ struct LiabilityScreen: View {
 /// 可编辑文本框里的"元"数字（不带 ¥/千分位）。
 private func plainYuan(_ minor: Int64) -> String {
     String(format: "%.2f", Double(minor) / 100.0)
+}
+
+/// 提前还款模拟：输入一次性多还金额，显示省下的利息与缩短期数。
+private struct EarlyRepaymentField: View {
+    let principal: Int64
+    let installment: Int64
+    let aprBps: Int
+    @State private var text = ""
+
+    private var extraMinor: Int64? {
+        let trimmed = text.replacingOccurrences(of: ",", with: "").trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty, let yuan = Double(trimmed), yuan > 0,
+              let minor = YuanConversion.minorUnits(fromYuan: yuan) else { return nil }
+        return minor
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack {
+                Text("提前还款（一次性）")
+                    .font(YZTypography.micro.weight(.semibold))
+                Spacer()
+                TextField("例如 5000", text: $text)
+                    .font(YZTypography.micro)
+                    .keyboardType(.decimalPad)
+                    .multilineTextAlignment(.trailing)
+                    .frame(maxWidth: 120)
+            }
+            if let extra = extraMinor {
+                let impact = EarlyRepaymentSimulator.impact(
+                    principalMinor: principal, aprBps: aprBps,
+                    monthlyPaymentMinor: installment, extraMinor: extra, month: 1
+                )
+                Text(impact.note)
+                    .font(YZTypography.micro)
+                    .foregroundStyle(impact.interestSavedMinor > 0 ? Color.green : Color.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.top, 4)
+    }
 }
 
 private struct LiabilityAccountBox: Identifiable {
