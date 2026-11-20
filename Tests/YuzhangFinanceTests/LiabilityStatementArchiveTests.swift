@@ -63,6 +63,24 @@ final class LiabilityStatementArchiveTests: XCTestCase {
         XCTAssertEqual(statements[0].netIncreaseMinor, 30_000)
     }
 
+    func testStatementRepaymentAssessmentHeuristics() {
+        let account = AccountID()
+        let start = date(2026, 10, 5)
+        let end = date(2026, 11, 5)
+        func make(spend: Int64, payments: Int64) -> LiabilityStatement {
+            LiabilityStatement(
+                accountID: account, periodStart: start, periodEnd: end,
+                spendMinor: spend, refundsMinor: 0, paymentsMinor: payments,
+                netIncreaseMinor: spend, createdAt: end
+            )
+        }
+        XCTAssertEqual(StatementRepaymentAssessment.assess(make(spend: 10_000, payments: 0)), .noPayment)
+        XCTAssertEqual(StatementRepaymentAssessment.assess(make(spend: 10_000, payments: 4_000)), .partial)
+        XCTAssertEqual(StatementRepaymentAssessment.assess(make(spend: 10_000, payments: 10_000)), .likelyPaid)
+        XCTAssertEqual(StatementRepaymentAssessment.assess(make(spend: 0, payments: 0)), .likelyPaid,
+                       "没有消费的月份视为已结清")
+    }
+
     func testNoStatementDayMeansNoArchive() {
         let terms = LiabilityTerms(
             accountID: AccountID(), kind: .consumerLoan, createdAt: date(2026, 1, 1)

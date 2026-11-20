@@ -187,8 +187,10 @@ struct LiabilityScreen: View {
                 }
                 .font(YZTypography.micro)
                 .foregroundStyle(.secondary)
-                if snapshot.minimumPaymentDueMinor > 0 || snapshot.estimatedMonthlyInterestMinor > 0 {
-                    Text("最低还款约 \(YZMoney.format(minor: snapshot.minimumPaymentDueMinor)) · 利息估算约 \(YZMoney.format(minor: snapshot.estimatedMonthlyInterestMinor))/月")
+                if snapshot.minimumPaymentDueMinor > 0 || snapshot.estimatedMonthlyInterestMinor > 0
+                    || snapshot.estimatedMonthlyFeeMinor > 0 {
+                    Text("最低还款约 \(YZMoney.format(minor: snapshot.minimumPaymentDueMinor)) · 利息估算约 \(YZMoney.format(minor: snapshot.estimatedMonthlyInterestMinor))/月" +
+                         (snapshot.estimatedMonthlyFeeMinor > 0 ? " · 年费摊月约 \(YZMoney.format(minor: snapshot.estimatedMonthlyFeeMinor))" : ""))
                         .font(YZTypography.micro)
                         .foregroundStyle(.tertiary)
                 }
@@ -238,7 +240,7 @@ struct LiabilityScreen: View {
                     Divider().padding(.vertical, 2)
                     Text("已归档账单").font(YZTypography.micro.weight(.semibold))
                     ForEach(Array(history.prefix(3).enumerated()), id: \.offset) { _, statement in
-                        Text("\(statement.periodStart.formatted(.dateTime.month().day()))–\(statement.periodEnd.formatted(.dateTime.month().day()))：消费 \(YZMoney.format(minor: statement.spendMinor)) · 还款 \(YZMoney.format(minor: statement.paymentsMinor)) · 净增 \(YZMoney.format(minor: statement.netIncreaseMinor))")
+                        Text("\(statement.periodStart.formatted(.dateTime.month().day()))–\(statement.periodEnd.formatted(.dateTime.month().day()))：消费 \(YZMoney.format(minor: statement.spendMinor)) · 还款 \(YZMoney.format(minor: statement.paymentsMinor)) · 净增 \(YZMoney.format(minor: statement.netIncreaseMinor)) · \(StatementRepaymentAssessment.assess(statement).displayName)")
                             .font(YZTypography.micro)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -390,6 +392,8 @@ private struct LiabilityTermsEditor: View {
     @State private var minimumFloorText = ""
     @State private var originalPrincipalText = ""
     @State private var monthlyInstallmentText = ""
+    @State private var annualFeeText = ""
+    @State private var originationFeeText = ""
     @State private var initialized = false
 
     var body: some View {
@@ -460,6 +464,26 @@ private struct LiabilityTermsEditor: View {
                 }
                 Section {
                     HStack {
+                        Text("年费（可选）")
+                        Spacer()
+                        TextField("例如 200", text: $annualFeeText)
+                            .keyboardType(.decimalPad)
+                            .multilineTextAlignment(.trailing)
+                    }
+                    HStack {
+                        Text("一次性手续费（可选）")
+                        Spacer()
+                        TextField("例如 500", text: $originationFeeText)
+                            .keyboardType(.decimalPad)
+                            .multilineTextAlignment(.trailing)
+                    }
+                } header: {
+                    Text("费用（可选）")
+                } footer: {
+                    Text("年费会按月摊进「持有成本」估算；手续费只作展示，不摊入月成本。")
+                }
+                Section {
+                    HStack {
                         Text("最低还款（%）")
                         Spacer()
                         TextField("例如 10", text: $minimumPercentText)
@@ -522,6 +546,12 @@ private struct LiabilityTermsEditor: View {
         if let installment = existing.monthlyInstallmentMinor {
             monthlyInstallmentText = plainYuan(installment)
         }
+        if let annual = existing.annualFeeMinor {
+            annualFeeText = plainYuan(annual)
+        }
+        if let origination = existing.originationFeeMinor {
+            originationFeeText = plainYuan(origination)
+        }
     }
 
     private func save() {
@@ -533,6 +563,8 @@ private struct LiabilityTermsEditor: View {
         let floor = minorValue(minimumFloorText)
         let originalPrincipal = minorValue(originalPrincipalText)
         let monthlyInstallment = minorValue(monthlyInstallmentText)
+        let annualFee = minorValue(annualFeeText)
+        let originationFee = minorValue(originationFeeText)
         let terms = LiabilityTerms(
             accountID: account.id,
             kind: kind,
@@ -544,6 +576,8 @@ private struct LiabilityTermsEditor: View {
             minimumPaymentMinor: floor,
             originalPrincipalMinor: originalPrincipal ?? existing?.originalPrincipalMinor,
             monthlyInstallmentMinor: monthlyInstallment ?? existing?.monthlyInstallmentMinor,
+            annualFeeMinor: annualFee ?? existing?.annualFeeMinor,
+            originationFeeMinor: originationFee ?? existing?.originationFeeMinor,
             createdAt: existing?.createdAt ?? Date()
         )
         Task { await model.saveLiabilityTerms(terms) }

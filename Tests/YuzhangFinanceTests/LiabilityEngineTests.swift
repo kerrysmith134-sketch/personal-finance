@@ -92,6 +92,36 @@ final class LiabilityEngineTests: XCTestCase {
         XCTAssertTrue(portfolio.headline.contains("未还合计"))
     }
 
+    func testAnnualFeeIsAmortizedIntoMonthlyCost() {
+        let ref = date(2026, 11, 20)
+        var item = terms()
+        item = LiabilityTerms(
+            accountID: item.accountID, kind: .creditCard,
+            creditLimitMinor: item.creditLimitMinor, aprBps: item.aprBps,
+            statementDay: item.statementDay, dueDay: item.dueDay,
+            minimumPaymentBps: item.minimumPaymentBps,
+            minimumPaymentMinor: item.minimumPaymentMinor,
+            annualFeeMinor: 1_200, originationFeeMinor: 5_000,
+            createdAt: item.createdAt
+        )
+        let snapshot = LiabilityEngine.snapshot(
+            terms: item, balanceMinor: -500_000, now: ref, calendar: calendar
+        )
+        XCTAssertEqual(snapshot.estimatedMonthlyFeeMinor, 100, "年费 1200 分 → 月 100 分")
+        let portfolio = LiabilityEngine.portfolio(
+            terms: [item], balances: [item.accountID: -500_000], now: ref, calendar: calendar
+        )
+        XCTAssertEqual(portfolio.totalEstimatedMonthlyFeeMinor, 100)
+    }
+
+    func testNoAnnualFeeMeansZeroMonthlyFee() {
+        let snapshot = LiabilityEngine.snapshot(
+            terms: terms(), balanceMinor: -500_000,
+            now: date(2026, 11, 20), calendar: calendar
+        )
+        XCTAssertEqual(snapshot.estimatedMonthlyFeeMinor, 0)
+    }
+
     // MARK: - 还债规划
 
     private func input(_ outstanding: Int64, apr: Int, minimum: Int64) -> DebtPayoffInput {

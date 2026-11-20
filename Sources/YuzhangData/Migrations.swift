@@ -4,7 +4,7 @@ import Foundation
 // 001 基线对应 Migrations/001_initial.sql；两处必须同步维护（测试校验一致性）。
 
 enum Migrations {
-    static let latestVersion: Int64 = 34
+    static let latestVersion: Int64 = 35
 
     static let migration001 = """
     -- 语账 Ledger 基线（Truth 表族 + 版本表）
@@ -319,6 +319,14 @@ enum Migrations {
             try applyStep(db, migration034LiabilityStatements, toVersion: 34)
         }
 
+        if current < 35 {
+            // 035：负债费用（C12-B v5）：年费/一次性手续费。
+            try applyAddColumn(db, migration035LiabilityFees, toVersion: 35, guardedColumns: [
+                (table: "liability_accounts", column: "annual_fee_minor"),
+                (table: "liability_accounts", column: "origination_fee_minor"),
+            ])
+        }
+
         // **每次打开都对账与校验**（不只升级时）：
         //  · 表重建类迁移会连带丢掉旧索引，而已经升到最新版的库不会重跑迁移——
         //    只靠迁移修不回来（版本号早就是 19 了）。
@@ -426,6 +434,11 @@ enum Migrations {
         created_at TEXT NOT NULL,
         PRIMARY KEY (account_id, period_start)
     );
+    """
+
+    static let migration035LiabilityFees = """
+    ALTER TABLE liability_accounts ADD COLUMN annual_fee_minor INTEGER;
+    ALTER TABLE liability_accounts ADD COLUMN origination_fee_minor INTEGER;
     """
 
     /// 期望存在的次级索引。用 `IF NOT EXISTS` 保证幂等（每次打开跑一遍是安全的）。

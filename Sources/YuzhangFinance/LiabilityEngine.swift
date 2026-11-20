@@ -43,7 +43,8 @@ public enum LiabilityEngine {
             statementPeriod: period,
             paymentDueDate: dueDate,
             minimumPaymentDueMinor: minimumPayment(terms: terms, outstanding: outstanding),
-            estimatedMonthlyInterestMinor: monthlyInterest(terms: terms, outstanding: outstanding)
+            estimatedMonthlyInterestMinor: monthlyInterest(terms: terms, outstanding: outstanding),
+            estimatedMonthlyFeeMinor: monthlyFee(terms: terms)
         )
     }
 
@@ -65,6 +66,7 @@ public enum LiabilityEngine {
             : snapshots.reduce(Int64(0)) { SafeInt64.adding($0, $1.creditLimitMinor ?? 0) }
         let totalMinimum = snapshots.reduce(Int64(0)) { SafeInt64.adding($0, $1.minimumPaymentDueMinor) }
         let totalInterest = snapshots.reduce(Int64(0)) { SafeInt64.adding($0, $1.estimatedMonthlyInterestMinor) }
+        let totalFee = snapshots.reduce(Int64(0)) { SafeInt64.adding($0, $1.estimatedMonthlyFeeMinor) }
         let weightedAPR: Int? = {
             guard totalOutstanding > 0 else { return nil }
             let weighted = snapshots.reduce(0.0) { partial, item in
@@ -96,6 +98,7 @@ public enum LiabilityEngine {
             weightedAPRBps: weightedAPR,
             totalMinimumPaymentMinor: totalMinimum,
             totalEstimatedMonthlyInterestMinor: totalInterest,
+            totalEstimatedMonthlyFeeMinor: totalFee,
             nextDueDate: nextDue,
             headline: headline
         )
@@ -118,6 +121,11 @@ public enum LiabilityEngine {
         let floor = terms.minimumPaymentMinor ?? 0
         let candidate = max(byRate, floor)
         return min(outstanding, candidate)
+    }
+
+    private static func monthlyFee(terms: LiabilityTerms) -> Int64 {
+        guard let annual = terms.annualFeeMinor, annual > 0 else { return 0 }
+        return max(0, annual / 12)
     }
 
     private static func monthlyInterest(terms: LiabilityTerms, outstanding: Int64) -> Int64 {

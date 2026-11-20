@@ -17,6 +17,8 @@ extension LedgerStore: LiabilityTermsStoring {
         binds.append(terms.minimumPaymentMinor.map { SQLiteValue.int($0) } ?? .null)
         binds.append(terms.originalPrincipalMinor.map { SQLiteValue.int($0) } ?? .null)
         binds.append(terms.monthlyInstallmentMinor.map { SQLiteValue.int($0) } ?? .null)
+        binds.append(terms.annualFeeMinor.map { SQLiteValue.int($0) } ?? .null)
+        binds.append(terms.originationFeeMinor.map { SQLiteValue.int($0) } ?? .null)
         binds.append(.text(now))
         binds.append(.text(now))
         try db.run(
@@ -24,8 +26,9 @@ extension LedgerStore: LiabilityTermsStoring {
             INSERT OR REPLACE INTO liability_accounts
               (account_id, kind, credit_limit_minor, apr_bps, statement_day, due_day,
                minimum_payment_bps, minimum_payment_minor, original_principal_minor,
-               monthly_installment_minor, created_at, updated_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+               monthly_installment_minor, annual_fee_minor, origination_fee_minor,
+               created_at, updated_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """,
             binds
         )
@@ -69,6 +72,8 @@ extension LedgerStore: LiabilityTermsStoring {
             minimumPaymentMinor: row["minimum_payment_minor"]?.int,
             originalPrincipalMinor: row["original_principal_minor"]?.int,
             monthlyInstallmentMinor: row["monthly_installment_minor"]?.int,
+            annualFeeMinor: row["annual_fee_minor"]?.int,
+            originationFeeMinor: row["origination_fee_minor"]?.int,
             createdAt: createdAt
         )
     }

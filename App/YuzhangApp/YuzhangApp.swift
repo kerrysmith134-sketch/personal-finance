@@ -2637,6 +2637,21 @@ final class AppModel: RecordOrchestrationHost {
         // U2 收编：nudge（环比/习惯/已验证节省）全部转成塔候选，
         // 与预算/目标/现金流候选同台过注意力预算——不再有三条并行体系。
         candidates.append(contentsOf: ProactiveNudgeEngine.candidates(from: proactiveNudges))
+        // C12-B v5：还款日提醒——走同一个注意力入口（不另开第二通道）。
+        let liabilityTermsForAttention = (try? await store.fetchLiabilityTerms()) ?? []
+        if !liabilityTermsForAttention.isEmpty {
+            let balances = financialSnapshot?.balances ?? [:]
+            let names = Dictionary(
+                accounts.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first }
+            )
+            let liabilityPortfolioForAttention = LiabilityEngine.portfolio(
+                terms: liabilityTermsForAttention, balances: balances, now: Date(), calendar: cal
+            )
+            candidates.append(contentsOf: LiabilityAttention.dueCandidates(
+                portfolio: liabilityPortfolioForAttention,
+                accountNames: names, now: Date(), calendar: cal
+            ))
+        }
         // Episode 最小接线：用户已明确表态「不用了」的 Episode 在冷却窗口内不再重提——
         // 否则"点了不用了，刷新又出现"（此前只有待报销卡有这个待遇）。
         let dismissedRecently: Set<String> = Set(pastInterventions.filter { record in
@@ -8400,6 +8415,7 @@ struct RootView: View {
             requestedLedgerChangeID = UUID()
         case .home: selectedTab = 0
         case .profile: selectedTab = 3
+        case .finance: selectedTab = 2
         case .review:
             selectedTab = 1
             showWeeklyReview = true

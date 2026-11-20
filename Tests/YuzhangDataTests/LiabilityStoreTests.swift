@@ -14,6 +14,7 @@ final class LiabilityStoreTests: XCTestCase {
             statementDay: 5, dueDay: 25,
             minimumPaymentBps: 1000, minimumPaymentMinor: 10_000,
             originalPrincipalMinor: 5_000_000, monthlyInstallmentMinor: 200_000,
+            annualFeeMinor: 1_800, originationFeeMinor: 3_000,
             createdAt: now
         )
     }

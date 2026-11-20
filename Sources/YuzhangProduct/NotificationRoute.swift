@@ -16,6 +16,8 @@ public enum NotificationRoute: String, Sendable, CaseIterable {
     case home
     /// 画像页（订阅看板/已验证节省）。
     case profile
+    /// 财务页（负债还款日等财务全景入口）。
+    case finance
 
     /// userInfo 键。桥（NotificationTapBridge）从通知内容取出后随事件分发。
     public static let userInfoKey = "yuzhang.route"
@@ -47,6 +49,9 @@ public enum NotificationRoute: String, Sendable, CaseIterable {
         }
         if episodeKey.hasPrefix("verifiedSaving") || episodeKey.hasPrefix("sub-") {
             return .profile
+        }
+        if episodeKey.hasPrefix("debt-") {
+            return .finance
         }
         return .review
     }

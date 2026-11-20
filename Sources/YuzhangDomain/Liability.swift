@@ -44,6 +44,10 @@ public struct LiabilityTerms: Hashable, Codable, Sendable {
     public let originalPrincipalMinor: Int64?
     /// 贷款月供（可选）。
     public let monthlyInstallmentMinor: Int64?
+    /// 年费（信用卡常见；按月摊入"持有成本"估算）。
+    public let annualFeeMinor: Int64?
+    /// 一次性手续费/开办费（贷款常见；展示用，不摊入月成本）。
+    public let originationFeeMinor: Int64?
     public let createdAt: Date
 
     public init(
@@ -52,6 +56,7 @@ public struct LiabilityTerms: Hashable, Codable, Sendable {
         statementDay: Int? = nil, dueDay: Int? = nil,
         minimumPaymentBps: Int? = nil, minimumPaymentMinor: Int64? = nil,
         originalPrincipalMinor: Int64? = nil, monthlyInstallmentMinor: Int64? = nil,
+        annualFeeMinor: Int64? = nil, originationFeeMinor: Int64? = nil,
         createdAt: Date
     ) {
         self.accountID = accountID
@@ -64,6 +69,8 @@ public struct LiabilityTerms: Hashable, Codable, Sendable {
         self.minimumPaymentMinor = minimumPaymentMinor
         self.originalPrincipalMinor = originalPrincipalMinor
         self.monthlyInstallmentMinor = monthlyInstallmentMinor
+        self.annualFeeMinor = annualFeeMinor
+        self.originationFeeMinor = originationFeeMinor
         self.createdAt = createdAt
     }
 }
@@ -87,12 +94,15 @@ public struct LiabilitySnapshot: Hashable, Sendable {
     public let minimumPaymentDueMinor: Int64
     /// 本月利息估算（未还 × 年利率 / 12；0 表示免息）。
     public let estimatedMonthlyInterestMinor: Int64
+    /// 月费估算（年费 / 12；0 表示无年费）。
+    public let estimatedMonthlyFeeMinor: Int64
 
     public init(
         accountID: AccountID, kind: LiabilityKind, outstandingMinor: Int64,
         creditLimitMinor: Int64?, availableCreditMinor: Int64?, utilization: Double?,
         statementPeriod: DateInterval?, paymentDueDate: Date?,
-        minimumPaymentDueMinor: Int64, estimatedMonthlyInterestMinor: Int64
+        minimumPaymentDueMinor: Int64, estimatedMonthlyInterestMinor: Int64,
+        estimatedMonthlyFeeMinor: Int64 = 0
     ) {
         self.accountID = accountID
         self.kind = kind
@@ -104,6 +114,7 @@ public struct LiabilitySnapshot: Hashable, Sendable {
         self.paymentDueDate = paymentDueDate
         self.minimumPaymentDueMinor = minimumPaymentDueMinor
         self.estimatedMonthlyInterestMinor = estimatedMonthlyInterestMinor
+        self.estimatedMonthlyFeeMinor = estimatedMonthlyFeeMinor
     }
 }
 
@@ -114,13 +125,16 @@ public struct LiabilityPortfolioSnapshot: Hashable, Sendable {
     public let weightedAPRBps: Int?
     public let totalMinimumPaymentMinor: Int64
     public let totalEstimatedMonthlyInterestMinor: Int64
+    /// 合计月费估算（年费摊月）。
+    public let totalEstimatedMonthlyFeeMinor: Int64
     public let nextDueDate: Date?
     public let headline: String
 
     public init(
         liabilities: [LiabilitySnapshot], totalOutstandingMinor: Int64,
         totalCreditLimitMinor: Int64?, weightedAPRBps: Int?, totalMinimumPaymentMinor: Int64,
-        totalEstimatedMonthlyInterestMinor: Int64, nextDueDate: Date?, headline: String
+        totalEstimatedMonthlyInterestMinor: Int64, totalEstimatedMonthlyFeeMinor: Int64 = 0,
+        nextDueDate: Date?, headline: String
     ) {
         self.liabilities = liabilities
         self.totalOutstandingMinor = totalOutstandingMinor
@@ -128,6 +142,7 @@ public struct LiabilityPortfolioSnapshot: Hashable, Sendable {
         self.weightedAPRBps = weightedAPRBps
         self.totalMinimumPaymentMinor = totalMinimumPaymentMinor
         self.totalEstimatedMonthlyInterestMinor = totalEstimatedMonthlyInterestMinor
+        self.totalEstimatedMonthlyFeeMinor = totalEstimatedMonthlyFeeMinor
         self.nextDueDate = nextDueDate
         self.headline = headline
     }
@@ -173,4 +188,29 @@ public protocol LiabilityStatementStoring: Sendable {
     /// 幂等：同账户同周期只保留一行（重算覆盖）。
     func saveLiabilityStatement(_ statement: LiabilityStatement) async throws
     func fetchLiabilityStatements(accountID: AccountID, limit: Int) async throws -> [LiabilityStatement]
+}
+
+
+/// 已归档账单的还款判断（启发式，明确标注"可能"）。
+public enum StatementRepaymentAssessment: String, Sendable {
+    /// 本期还款 ≥ 本期净增 → 大概率已还。
+    case likelyPaid
+    /// 有还款但不足净增。
+    case partial
+    /// 本期没有还款记录。
+    case noPayment
+
+    public var displayName: String {
+        switch self {
+        case .likelyPaid: return "大概率已还"
+        case .partial: return "部分已还"
+        case .noPayment: return "无还款记录"
+        }
+    }
+
+    public static func assess(_ statement: LiabilityStatement) -> StatementRepaymentAssessment {
+        if statement.netIncreaseMinor <= 0 { return .likelyPaid }
+        if statement.paymentsMinor <= 0 { return .noPayment }
+        return statement.paymentsMinor >= statement.netIncreaseMinor ? .likelyPaid : .partial
+    }
 }
