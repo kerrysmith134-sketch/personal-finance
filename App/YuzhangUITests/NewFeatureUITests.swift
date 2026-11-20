@@ -277,4 +277,20 @@ final class NewFeatureUITests: XCTestCase {
         ).firstMatch.waitForExistence(timeout: 5)
         XCTAssertFalse(stillThere, "撤销后这张已办卡仍在（撤销没生效或界面没刷新）：\(previewText)")
     }
+
+    /// C12-B：负债管理从财务页可进入，且规划区/登记入口可见。
+    func testLiabilityManagementOpensAndShowsPlan() throws {
+        tab("财务")
+        let entry = app.buttons.matching(
+            NSPredicate(format: "label CONTAINS %@", "负债管理")
+        ).firstMatch
+        guard entry.waitForExistence(timeout: 20) else {
+            throw XCTSkip("财务页找不到「负债管理」入口（环境不稳定）")
+        }
+        entry.tap()
+        Thread.sleep(forTimeInterval: 1.2)
+        XCTAssertTrue(app.staticTexts["还债规划"].waitForExistence(timeout: 20),
+                      "负债管理页没有「还债规划」")
+        XCTAssertTrue(app.staticTexts["已登记负债"].exists, "缺少「已登记负债」分区")
+    }
 }

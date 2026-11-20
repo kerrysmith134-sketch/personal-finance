@@ -1,0 +1,320 @@
+import Foundation
+import YuzhangDomain
+import YuzhangShared
+
+// C12-B：负债引擎——条款 + 账本余额 → 当期快照；多笔负债 → 组合；再加还债规划。
+// 全部确定性（注入日历），金额走安全整数；利息/最低还款是**估算**并如实标注。
+
+public enum LiabilityEngine {
+    public static func snapshot(
+        terms: LiabilityTerms,
+        balanceMinor: Int64,
+        now: Date,
+        calendar: Calendar = .current
+    ) -> LiabilitySnapshot {
+        // 账本口径：负债账户余额为负（花出去的是欠款）；正余额（多还了）不算负债
+        let balance = balanceMinor
+        let outstanding: Int64 = balance < 0 ? -balance : 0
+
+        let limit = terms.creditLimitMinor
+        let available: Int64? = limit.map { SafeInt64.subtracting($0, outstanding) }
+        let utilization: Double? = {
+            guard let limit, limit > 0 else { return nil }
+            return Double(outstanding) / Double(limit)
+        }()
+
+        let period = statementPeriod(
+            statementDay: terms.statementDay, now: now, calendar: calendar
+        )
+        let dueDate = period.flatMap {
+            paymentDueDate(
+                statementPeriod: $0, dueDay: terms.dueDay, statementDay: terms.statementDay,
+                calendar: calendar
+            )
+        }
+
+        return LiabilitySnapshot(
+            accountID: terms.accountID,
+            kind: terms.kind,
+            outstandingMinor: outstanding,
+            creditLimitMinor: limit,
+            availableCreditMinor: available,
+            utilization: utilization,
+            statementPeriod: period,
+            paymentDueDate: dueDate,
+            minimumPaymentDueMinor: minimumPayment(terms: terms, outstanding: outstanding),
+            estimatedMonthlyInterestMinor: monthlyInterest(terms: terms, outstanding: outstanding)
+        )
+    }
+
+    public static func portfolio(
+        terms: [LiabilityTerms],
+        balances: [AccountID: Int64],
+        now: Date,
+        calendar: Calendar = .current
+    ) -> LiabilityPortfolioSnapshot {
+        let snapshots = terms.map { item in
+            snapshot(
+                terms: item, balanceMinor: balances[item.accountID] ?? 0,
+                now: now, calendar: calendar
+            )
+        }
+        let totalOutstanding = snapshots.reduce(Int64(0)) { SafeInt64.adding($0, $1.outstandingMinor) }
+        let totalLimit: Int64? = snapshots.allSatisfy { $0.creditLimitMinor == nil }
+            ? nil
+            : snapshots.reduce(Int64(0)) { SafeInt64.adding($0, $1.creditLimitMinor ?? 0) }
+        let totalMinimum = snapshots.reduce(Int64(0)) { SafeInt64.adding($0, $1.minimumPaymentDueMinor) }
+        let totalInterest = snapshots.reduce(Int64(0)) { SafeInt64.adding($0, $1.estimatedMonthlyInterestMinor) }
+        let weightedAPR: Int? = {
+            guard totalOutstanding > 0 else { return nil }
+            let weighted = snapshots.reduce(0.0) { partial, item in
+                partial + Double(item.outstandingMinor) * Double(aprOf(item, terms: terms))
+            }
+            return Int((weighted / Double(totalOutstanding)).rounded())
+        }()
+        let nextDue = snapshots.compactMap(\.paymentDueDate).min()
+
+        let headline: String
+        if totalOutstanding == 0, snapshotCount(snapshots) > 0 {
+            headline = "目前没有未还负债。"
+        } else if snapshots.isEmpty {
+            headline = "还没有登记负债条款。"
+        } else {
+            var text = "未还合计 \(MoneyText.format(minor: totalOutstanding))"
+            if totalMinimum > 0 {
+                text += "；本月最低还款约 \(MoneyText.format(minor: totalMinimum))"
+            }
+            if totalInterest > 0 {
+                text += "；利息估算约 \(MoneyText.format(minor: totalInterest))/月"
+            }
+            headline = text + "。"
+        }
+        return LiabilityPortfolioSnapshot(
+            liabilities: snapshots,
+            totalOutstandingMinor: totalOutstanding,
+            totalCreditLimitMinor: totalLimit,
+            weightedAPRBps: weightedAPR,
+            totalMinimumPaymentMinor: totalMinimum,
+            totalEstimatedMonthlyInterestMinor: totalInterest,
+            nextDueDate: nextDue,
+            headline: headline
+        )
+    }
+
+    // MARK: - 内部
+
+    private static func snapshotCount(_ snapshots: [LiabilitySnapshot]) -> Int { snapshots.count }
+
+    private static func aprOf(_ snapshot: LiabilitySnapshot, terms: [LiabilityTerms]) -> Int {
+        terms.first { $0.accountID == snapshot.accountID }?.aprBps ?? 0
+    }
+
+    private static func minimumPayment(terms: LiabilityTerms, outstanding: Int64) -> Int64 {
+        guard outstanding > 0 else { return 0 }
+        let byRate: Int64 = {
+            guard let bps = terms.minimumPaymentBps, bps > 0 else { return 0 }
+            return Int64((Double(outstanding) * Double(bps) / 10_000.0).rounded(.up))
+        }()
+        let floor = terms.minimumPaymentMinor ?? 0
+        let candidate = max(byRate, floor)
+        return min(outstanding, candidate)
+    }
+
+    private static func monthlyInterest(terms: LiabilityTerms, outstanding: Int64) -> Int64 {
+        guard outstanding > 0, terms.aprBps > 0 else { return 0 }
+        let interest = Double(outstanding) * Double(terms.aprBps) / 10_000.0 / 12.0
+        return max(0, SafeInt64.convertingSaturating(interest.rounded()))
+    }
+
+    /// 当前账单周期：最近一个"账单日"到下一个账单日（半开区间）。
+    private static func statementPeriod(
+        statementDay: Int?, now: Date, calendar: Calendar
+    ) -> DateInterval? {
+        guard let day = statementDay else { return nil }
+        guard let last = mostRecentStatementDay(day, onOrBefore: now, calendar: calendar) else {
+            return nil
+        }
+        guard let next = calendar.date(byAdding: .month, value: 1, to: last) else { return nil }
+        return next > last ? DateInterval(start: last, end: next) : nil
+    }
+
+    private static func mostRecentStatementDay(
+        _ day: Int, onOrBefore now: Date, calendar: Calendar
+    ) -> Date? {
+        var components = calendar.dateComponents([.year, .month], from: now)
+        components.day = day
+        guard var candidate = calendar.date(from: components) else { return nil }
+        if candidate > now {
+            guard let previousMonth = calendar.date(byAdding: .month, value: -1, to: candidate) else {
+                return nil
+            }
+            candidate = previousMonth
+        }
+        return candidate
+    }
+
+    private static func paymentDueDate(
+        statementPeriod: DateInterval, dueDay: Int?, statementDay: Int?, calendar: Calendar
+    ) -> Date? {
+        guard let dueDay else { return nil }
+        let statementClose = statementPeriod.start
+        var components = calendar.dateComponents([.year, .month], from: statementClose)
+        components.day = dueDay
+        guard var due = calendar.date(from: components) else { return nil }
+        // 还款日早于账单日 = 次月还
+        if let statementDay, dueDay < statementDay {
+            if let nextMonth = calendar.date(byAdding: .month, value: 1, to: due) {
+                due = nextMonth
+            }
+        }
+        return due
+    }
+}
+
+// MARK: - 还债规划（雪球 / 雪崩）
+
+public enum DebtPayoffStrategy: String, Sendable, CaseIterable {
+    case snowball
+    case avalanche
+
+    public var displayName: String {
+        switch self {
+        case .snowball: return "先还小额（雪球）"
+        case .avalanche: return "先还高息（雪崩）"
+        }
+    }
+}
+
+public struct DebtPayoffInput: Hashable, Sendable {
+    public let accountID: AccountID
+    public let outstandingMinor: Int64
+    public let aprBps: Int
+    public let minimumPaymentMinor: Int64
+
+    public init(accountID: AccountID, outstandingMinor: Int64, aprBps: Int, minimumPaymentMinor: Int64) {
+        self.accountID = accountID
+        self.outstandingMinor = max(0, outstandingMinor)
+        self.aprBps = max(0, aprBps)
+        self.minimumPaymentMinor = max(0, minimumPaymentMinor)
+    }
+}
+
+public struct DebtPayoffPlan: Hashable, Sendable {
+    public let strategy: DebtPayoffStrategy
+    public let order: [AccountID]
+    public let months: Int?
+    public let totalInterestMinor: Int64
+    public let totalMinimumMinor: Int64
+    public let monthlyBudgetMinor: Int64
+    public let feasible: Bool
+    public let note: String
+}
+
+public enum DebtPayoffPlanner {
+    /// 固定顺序 + 每月最小还款 + 剩余预算集中打一个目标的模拟。
+    /// - 预算是**上限**：不够覆盖最小还款时直接如实说不可行，不画大饼。
+    public static func plan(
+        liabilities: [DebtPayoffInput],
+        monthlyBudgetMinor: Int64,
+        strategy: DebtPayoffStrategy,
+        maxMonths: Int = 600
+    ) -> DebtPayoffPlan {
+        let active = liabilities.filter { $0.outstandingMinor > 0 }
+        let order = active.sorted { lhs, rhs in
+            switch strategy {
+            case .snowball:
+                if lhs.outstandingMinor != rhs.outstandingMinor {
+                    return lhs.outstandingMinor < rhs.outstandingMinor
+                }
+                return lhs.accountID.rawValue.uuidString < rhs.accountID.rawValue.uuidString
+            case .avalanche:
+                if lhs.aprBps != rhs.aprBps { return lhs.aprBps > rhs.aprBps }
+                return lhs.outstandingMinor < rhs.outstandingMinor
+            }
+        }.map(\.accountID)
+
+        guard !order.isEmpty else {
+            return DebtPayoffPlan(
+                strategy: strategy, order: [], months: 0, totalInterestMinor: 0,
+                totalMinimumMinor: 0, monthlyBudgetMinor: monthlyBudgetMinor,
+                feasible: true, note: "没有未还负债。"
+            )
+        }
+
+        var balances: [AccountID: Int64] = Dictionary(
+            uniqueKeysWithValues: active.map { ($0.accountID, $0.outstandingMinor) }
+        )
+        let minimums: [AccountID: Int64] = Dictionary(
+            uniqueKeysWithValues: active.map { ($0.accountID, $0.minimumPaymentMinor) }
+        )
+        let minimaSum = active.reduce(Int64(0)) { SafeInt64.adding($0, $1.minimumPaymentMinor) }
+        guard monthlyBudgetMinor > 0, monthlyBudgetMinor >= minimaSum else {
+            return DebtPayoffPlan(
+                strategy: strategy, order: order, months: nil,
+                totalInterestMinor: 0, totalMinimumMinor: minimaSum,
+                monthlyBudgetMinor: monthlyBudgetMinor, feasible: false,
+                note: "每月预算 \(MoneyText.format(minor: monthlyBudgetMinor)) 不够覆盖最低还款 \(MoneyText.format(minor: minimaSum))；先增加预算或与对方协商。"
+            )
+        }
+
+        var totalInterest: Int64 = 0
+        var months = 0
+        while months < maxMonths {
+            let remaining = active.reduce(Int64(0)) { SafeInt64.adding($0, balances[$1.accountID] ?? 0) }
+            if remaining == 0 { break }
+            months += 1
+            // 1) 计息
+            for item in active {
+                guard let balance = balances[item.accountID], balance > 0, item.aprBps > 0 else { continue }
+                let interest = max(0, SafeInt64.convertingSaturating(
+                    (Double(balance) * Double(item.aprBps) / 10_000.0 / 12.0).rounded()
+                ))
+                totalInterest = SafeInt64.adding(totalInterest, interest)
+                balances[item.accountID] = SafeInt64.adding(balance, interest)
+            }
+            // 2) 最小还款（按顺序）
+            var budget = monthlyBudgetMinor
+            for accountID in order {
+                guard let balance = balances[accountID], balance > 0 else { continue }
+                let minimum = min(balance, minimums[accountID] ?? 0)
+                let payment = min(budget, minimum)
+                if payment <= 0 { continue }
+                balances[accountID] = SafeInt64.subtracting(balance, payment)
+                budget = SafeInt64.subtracting(budget, payment)
+            }
+            // 3) 余下预算全部打给顺序里的第一个未还清目标
+            if budget > 0 {
+                for accountID in order {
+                    guard let balance = balances[accountID], balance > 0 else { continue }
+                    let payment = min(budget, balance)
+                    balances[accountID] = SafeInt64.subtracting(balance, payment)
+                    budget = SafeInt64.subtracting(budget, payment)
+                    if budget <= 0 { break }
+                }
+            }
+            // 无进展保护（预算被利息吃掉时如实判不可行，不无限循环）
+            let after = active.reduce(Int64(0)) { SafeInt64.adding($0, balances[$1.accountID] ?? 0) }
+            if after >= remaining, months > 12 {
+                return DebtPayoffPlan(
+                    strategy: strategy, order: order, months: nil,
+                    totalInterestMinor: totalInterest, totalMinimumMinor: minimaSum,
+                    monthlyBudgetMinor: monthlyBudgetMinor, feasible: false,
+                    note: "按当前预算，利息吃掉了大部分还款额，余额几乎不降；需要提高预算或先处理高息负债。"
+                )
+            }
+        }
+        let stillOwing = active.reduce(Int64(0)) { SafeInt64.adding($0, balances[$1.accountID] ?? 0) }
+        let feasible = stillOwing == 0
+        let note: String
+        if feasible {
+            note = "按每月 \(MoneyText.format(minor: monthlyBudgetMinor)) 还，约 \(months) 个月还清；利息合计约 \(MoneyText.format(minor: totalInterest))。"
+        } else {
+            note = "按当前预算 \(maxMonths) 个月内还清不了；需要提高预算或减少新增负债。"
+        }
+        return DebtPayoffPlan(
+            strategy: strategy, order: order, months: feasible ? months : nil,
+            totalInterestMinor: totalInterest, totalMinimumMinor: minimaSum,
+            monthlyBudgetMinor: monthlyBudgetMinor, feasible: feasible, note: note
+        )
+    }
+}

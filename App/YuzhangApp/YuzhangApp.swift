@@ -4046,6 +4046,15 @@ final class AppModel: RecordOrchestrationHost {
     private(set) var journeyProgress: JourneyProgress?
     /// 动作结果统计（S3 回流：降权/降级/周结算的数据源）。
     private(set) var actionOutcomeStats = ActionOutcomeStats(byCapability: [:])
+    /// C12-B：负债条款、组合快照与还债规划（负债是一等实体，账本仍是现金流真相）。
+    private(set) var liabilityTerms: [LiabilityTerms] = []
+    private(set) var liabilityPortfolio: LiabilityPortfolioSnapshot?
+    private(set) var debtPayoffPlan: DebtPayoffPlan?
+    /// 每月可拿出来还债的预算（分；0 = 未设置）。
+    private(set) var debtBudgetMinor: Int64 = Int64(UserDefaults.standard.integer(forKey: "yuzhang.debt.budget.v1"))
+    private(set) var debtStrategy: DebtPayoffStrategy = DebtPayoffStrategy(
+        rawValue: UserDefaults.standard.string(forKey: "yuzhang.debt.strategy.v1") ?? ""
+    ) ?? .avalanche
     /// C1：换汇成本归因（银行实际入账 vs 参考汇率折算的差额）。
     private(set) var fxCostAttribution: FXCostAttribution?
     /// C2：授权升降级建议（仅建议；一键应用可撤销）。
@@ -4235,6 +4244,82 @@ final class AppModel: RecordOrchestrationHost {
         sheet = balanceSheet()
         // 小组件快照也要跟着重写：否则卡片（含外币）与小组件（不含）会显示两个净值。
         writeWidgetSnapshot()
+    }
+
+    // MARK: - C12-B 负债（条款 → 快照 → 还债规划）
+
+    @MainActor
+    private func refreshLiabilities() async {
+        guard let store else { return }
+        let terms = (try? await store.fetchLiabilityTerms()) ?? []
+        liabilityTerms = terms
+        let balances = financialSnapshot?.balances ?? [:]
+        let portfolio = LiabilityEngine.portfolio(
+            terms: terms, balances: balances, now: clock.now(), calendar: calendar
+        )
+        liabilityPortfolio = portfolio
+        guard debtBudgetMinor > 0 else {
+            debtPayoffPlan = nil
+            return
+        }
+        let aprByAccount = Dictionary(
+            terms.map { ($0.accountID, $0.aprBps) }, uniquingKeysWith: { first, _ in first }
+        )
+        let inputs = portfolio.liabilities.map { snapshot in
+            DebtPayoffInput(
+                accountID: snapshot.accountID,
+                outstandingMinor: snapshot.outstandingMinor,
+                aprBps: aprByAccount[snapshot.accountID] ?? 0,
+                minimumPaymentMinor: snapshot.minimumPaymentDueMinor
+            )
+        }
+        debtPayoffPlan = DebtPayoffPlanner.plan(
+            liabilities: inputs, monthlyBudgetMinor: debtBudgetMinor, strategy: debtStrategy
+        )
+    }
+
+    @MainActor
+    func saveLiabilityTerms(_ terms: LiabilityTerms) async {
+        guard let store else {
+            notice("账本还没准备好，请稍后再试。", isError: true)
+            return
+        }
+        do {
+            try await store.saveLiabilityTerms(terms)
+            await refresh()
+            notice("负债条款已保存：\(terms.kind.displayName)")
+        } catch {
+            notice("负债条款保存失败：\(ErrorCopy.message(for: error))", isError: true)
+        }
+    }
+
+    @MainActor
+    func deleteLiabilityTerms(accountID: AccountID) async {
+        guard let store else {
+            notice("账本还没准备好，请稍后再试。", isError: true)
+            return
+        }
+        do {
+            try await store.deleteLiabilityTerms(accountID: accountID)
+            await refresh()
+            notice("已删除这条负债条款")
+        } catch {
+            notice("删除失败：\(ErrorCopy.message(for: error))", isError: true)
+        }
+    }
+
+    @MainActor
+    func setDebtBudgetMinor(_ minor: Int64) {
+        debtBudgetMinor = max(0, minor)
+        UserDefaults.standard.set(Int(debtBudgetMinor), forKey: "yuzhang.debt.budget.v1")
+        Task { await refreshLiabilities() }
+    }
+
+    @MainActor
+    func setDebtStrategy(_ strategy: DebtPayoffStrategy) {
+        debtStrategy = strategy
+        UserDefaults.standard.set(strategy.rawValue, forKey: "yuzhang.debt.strategy.v1")
+        Task { await refreshLiabilities() }
     }
 
     /// 省钱准备：把当前固定/订阅支出转成议价准备包（最多 2 个，避免变成负担）。
@@ -4470,6 +4555,7 @@ final class AppModel: RecordOrchestrationHost {
             refreshDataQuality()
             refreshFinancialImprovement()
             refreshAutonomySuggestions()
+            await refreshLiabilities()
             guard actionInbox.isEmpty else { return }
             let usedKeys = Set(all.map(\.idempotencyKey))
             guard let candidate = await buildNextActionCandidate(excludingKeys: usedKeys) else { return }
@@ -6691,6 +6777,30 @@ struct RootView: View {
                     .padding(.horizontal, YZSpacing.large)
 
                     financialStateCard
+                    NavigationLink {
+                        LiabilityScreen()
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "creditcard.and.123")
+                                .foregroundStyle(.orange)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("负债管理")
+                                    .font(YZTypography.primary)
+                                Text(model.liabilityPortfolio?.headline ?? "登记信用卡/贷款条款：额度、账单日、还债规划")
+                                    .font(YZTypography.micro)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(YZTypography.micro)
+                                .foregroundStyle(.tertiary)
+                        }
+                        .padding(YZSpacing.large)
+                        .background(.background.secondary, in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.horizontal, YZSpacing.large)
                     if let fx = model.fxCostAttribution,
                        !fx.lines.isEmpty || fx.unattributableCount > 0 {
                         VStack(alignment: .leading, spacing: 6) {

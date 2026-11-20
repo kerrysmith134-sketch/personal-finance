@@ -27,7 +27,7 @@ final class DomainEventMigrationUpgradeTests: XCTestCase {
         let reopened = try LedgerStore(path: path)
         let schemaVersion = try await reopened
             .rowsForTesting("PRAGMA user_version").first?["user_version"]?.int
-        XCTAssertEqual(schemaVersion, 32, "重新打开应升级到 v32")
+        XCTAssertEqual(schemaVersion, Migrations.latestVersion, "重新打开应升级到当前最新版本")
         let tables = try await reopened.rowsForTesting(
             "SELECT 1 AS v FROM sqlite_master WHERE type='table' AND name='domain_events'"
         )
