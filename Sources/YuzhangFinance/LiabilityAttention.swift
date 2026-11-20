@@ -66,6 +66,58 @@ public enum LiabilityAttention {
         }
     }
 
+    // MARK: - 通知排程计划（纯函数，App 只负责送达）
+
+    public struct Reminder: Hashable, Sendable {
+        public let identifier: String
+        public let title: String
+        public let body: String
+        public let fireDate: Date
+    }
+
+    /// 到期前一天 9:00 提醒；若该时点已过，则当天 9:00（仍未来时）；否则不排。
+    public static func reminderPlan(
+        portfolio: LiabilityPortfolioSnapshot,
+        accountNames: [AccountID: String],
+        now: Date,
+        calendar: Calendar = .current,
+        windowDays: Int = 7
+    ) -> [Reminder] {
+        let startOfToday = calendar.startOfDay(for: now)
+        return portfolio.liabilities.compactMap { snapshot -> Reminder? in
+            guard let due = snapshot.paymentDueDate else { return nil }
+            guard snapshot.outstandingMinor > 0 || snapshot.minimumPaymentDueMinor > 0 else { return nil }
+            let dueDay = calendar.startOfDay(for: due)
+            guard let days = calendar.dateComponents([.day], from: startOfToday, to: dueDay).day,
+                  days >= 0, days <= windowDays else { return nil }
+            let name = accountNames[snapshot.accountID] ?? "负债账户"
+            let stamp = dayStamp(due, calendar: calendar)
+            let identifier = "yuzhang.debt-due.\(snapshot.accountID.rawValue.uuidString).\(stamp)"
+            let amountText = snapshot.minimumPaymentDueMinor > 0
+                ? "最低还款约 \(MoneyText.format(minor: snapshot.minimumPaymentDueMinor))"
+                : "未还约 \(MoneyText.format(minor: snapshot.outstandingMinor))"
+            let body = "\(amountText)，\(due.formatted(.dateTime.month().day())) 到期。"
+            let title = "「\(name)」还款提醒"
+            // 优先到期前一天 9:00；已过则当天 9:00；都已过 → 不排（首页/注意力仍会显示逾期）
+            var fireDate: Date?
+            if days >= 1,
+               let dayBefore = calendar.date(byAdding: .day, value: -1, to: dueDay),
+               let candidate = calendar.date(bySettingHour: 9, minute: 0, second: 0, of: dayBefore),
+               candidate > now {
+                fireDate = candidate
+            }
+            if fireDate == nil,
+               let candidate = calendar.date(bySettingHour: 9, minute: 0, second: 0, of: dueDay),
+               candidate > now {
+                fireDate = candidate
+            }
+            guard let fireDate else { return nil }
+            return Reminder(
+                identifier: identifier, title: title, body: body, fireDate: fireDate
+            )
+        }
+    }
+
     private static func dayStamp(_ date: Date, calendar: Calendar) -> String {
         let c = calendar.dateComponents([.year, .month, .day], from: date)
         return String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)

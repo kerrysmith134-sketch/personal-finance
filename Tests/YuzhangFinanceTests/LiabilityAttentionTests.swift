@@ -74,6 +74,39 @@ final class LiabilityAttentionTests: XCTestCase {
         XCTAssertTrue(candidates.isEmpty, "已还清的卡不提醒")
     }
 
+    func testReminderPlanFiresDayBeforeAt9() {
+        let now = date(2026, 11, 20)
+        let plan = LiabilityAttention.reminderPlan(
+            portfolio: portfolio([snapshot(due: date(2026, 11, 23))]),
+            accountNames: [account: "测试卡"], now: now, calendar: calendar
+        )
+        XCTAssertEqual(plan.count, 1)
+        XCTAssertTrue(plan[0].identifier.hasPrefix("yuzhang.debt-due."))
+        let components = calendar.dateComponents([.month, .day, .hour], from: plan[0].fireDate)
+        XCTAssertEqual(components.month, 11)
+        XCTAssertEqual(components.day, 22, "到期前一天")
+        XCTAssertEqual(components.hour, 9)
+        XCTAssertTrue(plan[0].body.contains("最低还款"))
+    }
+
+    func testReminderPlanSkipsFarFuture() {
+        let now = date(2026, 11, 20)
+        let plan = LiabilityAttention.reminderPlan(
+            portfolio: portfolio([snapshot(due: date(2026, 12, 5))]),
+            accountNames: [:], now: now, calendar: calendar
+        )
+        XCTAssertTrue(plan.isEmpty)
+    }
+
+    func testReminderPlanSkipsWhySettled() {
+        let now = date(2026, 11, 20)
+        let plan = LiabilityAttention.reminderPlan(
+            portfolio: portfolio([snapshot(due: date(2026, 11, 22), outstanding: 0, minimum: 0)]),
+            accountNames: [:], now: now, calendar: calendar
+        )
+        XCTAssertTrue(plan.isEmpty)
+    }
+
     func testSameAccountAndDueDateHasStableEpisodeKey() {
         let now = date(2026, 11, 20)
         let input = portfolio([snapshot(due: date(2026, 11, 23))])

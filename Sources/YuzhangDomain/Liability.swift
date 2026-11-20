@@ -79,6 +79,8 @@ public struct LiabilityTerms: Hashable, Codable, Sendable {
 public struct LiabilitySnapshot: Hashable, Sendable {
     public let accountID: AccountID
     public let kind: LiabilityKind
+    /// 账户币种（负债条款金额都以该币种计）。
+    public let currency: CurrencyCode
     /// 未还本金（分；余额为负时取绝对值，正余额视为 0）。
     public let outstandingMinor: Int64
     public let creditLimitMinor: Int64?
@@ -102,10 +104,11 @@ public struct LiabilitySnapshot: Hashable, Sendable {
         creditLimitMinor: Int64?, availableCreditMinor: Int64?, utilization: Double?,
         statementPeriod: DateInterval?, paymentDueDate: Date?,
         minimumPaymentDueMinor: Int64, estimatedMonthlyInterestMinor: Int64,
-        estimatedMonthlyFeeMinor: Int64 = 0
+        estimatedMonthlyFeeMinor: Int64 = 0, currency: CurrencyCode = .cny
     ) {
         self.accountID = accountID
         self.kind = kind
+        self.currency = currency
         self.outstandingMinor = outstandingMinor
         self.creditLimitMinor = creditLimitMinor
         self.availableCreditMinor = availableCreditMinor
@@ -120,6 +123,7 @@ public struct LiabilitySnapshot: Hashable, Sendable {
 
 public struct LiabilityPortfolioSnapshot: Hashable, Sendable {
     public let liabilities: [LiabilitySnapshot]
+    /// 只统计参考币种（CNY）的负债；外币单独列出、不并入合计（避免混币相加）。
     public let totalOutstandingMinor: Int64
     public let totalCreditLimitMinor: Int64?
     public let weightedAPRBps: Int?
@@ -127,6 +131,8 @@ public struct LiabilityPortfolioSnapshot: Hashable, Sendable {
     public let totalEstimatedMonthlyInterestMinor: Int64
     /// 合计月费估算（年费摊月）。
     public let totalEstimatedMonthlyFeeMinor: Int64
+    /// 未并入合计的外币负债（币种 → 未还合计）。
+    public let foreignOutstanding: [CurrencyCode: Int64]
     public let nextDueDate: Date?
     public let headline: String
 
@@ -134,6 +140,7 @@ public struct LiabilityPortfolioSnapshot: Hashable, Sendable {
         liabilities: [LiabilitySnapshot], totalOutstandingMinor: Int64,
         totalCreditLimitMinor: Int64?, weightedAPRBps: Int?, totalMinimumPaymentMinor: Int64,
         totalEstimatedMonthlyInterestMinor: Int64, totalEstimatedMonthlyFeeMinor: Int64 = 0,
+        foreignOutstanding: [CurrencyCode: Int64] = [:],
         nextDueDate: Date?, headline: String
     ) {
         self.liabilities = liabilities
@@ -143,6 +150,7 @@ public struct LiabilityPortfolioSnapshot: Hashable, Sendable {
         self.totalMinimumPaymentMinor = totalMinimumPaymentMinor
         self.totalEstimatedMonthlyInterestMinor = totalEstimatedMonthlyInterestMinor
         self.totalEstimatedMonthlyFeeMinor = totalEstimatedMonthlyFeeMinor
+        self.foreignOutstanding = foreignOutstanding
         self.nextDueDate = nextDueDate
         self.headline = headline
     }

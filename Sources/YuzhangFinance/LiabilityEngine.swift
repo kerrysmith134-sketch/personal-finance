@@ -10,7 +10,8 @@ public enum LiabilityEngine {
         terms: LiabilityTerms,
         balanceMinor: Int64,
         now: Date,
-        calendar: Calendar = .current
+        calendar: Calendar = .current,
+        currency: CurrencyCode = .cny
     ) -> LiabilitySnapshot {
         // 账本口径：负债账户余额为负（花出去的是欠款）；正余额（多还了）不算负债
         let balance = balanceMinor
@@ -44,7 +45,8 @@ public enum LiabilityEngine {
             paymentDueDate: dueDate,
             minimumPaymentDueMinor: minimumPayment(terms: terms, outstanding: outstanding),
             estimatedMonthlyInterestMinor: monthlyInterest(terms: terms, outstanding: outstanding),
-            estimatedMonthlyFeeMinor: monthlyFee(terms: terms)
+            estimatedMonthlyFeeMinor: monthlyFee(terms: terms),
+            currency: currency
         )
     }
 
@@ -52,21 +54,32 @@ public enum LiabilityEngine {
         terms: [LiabilityTerms],
         balances: [AccountID: Int64],
         now: Date,
-        calendar: Calendar = .current
+        calendar: Calendar = .current,
+        currencies: [AccountID: CurrencyCode] = [:]
     ) -> LiabilityPortfolioSnapshot {
         let snapshots = terms.map { item in
             snapshot(
                 terms: item, balanceMinor: balances[item.accountID] ?? 0,
-                now: now, calendar: calendar
+                now: now, calendar: calendar,
+                currency: currencies[item.accountID] ?? .cny
             )
         }
-        let totalOutstanding = snapshots.reduce(Int64(0)) { SafeInt64.adding($0, $1.outstandingMinor) }
-        let totalLimit: Int64? = snapshots.allSatisfy { $0.creditLimitMinor == nil }
+        // 只汇总参考币种（CNY）；外币负债单独列出，不混币相加。
+        let domestic = snapshots.filter { $0.currency == .cny }
+        let foreign = snapshots.filter { $0.currency != .cny }
+        let totalOutstanding = domestic.reduce(Int64(0)) { SafeInt64.adding($0, $1.outstandingMinor) }
+        let totalLimit: Int64? = domestic.allSatisfy { $0.creditLimitMinor == nil }
             ? nil
-            : snapshots.reduce(Int64(0)) { SafeInt64.adding($0, $1.creditLimitMinor ?? 0) }
-        let totalMinimum = snapshots.reduce(Int64(0)) { SafeInt64.adding($0, $1.minimumPaymentDueMinor) }
-        let totalInterest = snapshots.reduce(Int64(0)) { SafeInt64.adding($0, $1.estimatedMonthlyInterestMinor) }
-        let totalFee = snapshots.reduce(Int64(0)) { SafeInt64.adding($0, $1.estimatedMonthlyFeeMinor) }
+            : domestic.reduce(Int64(0)) { SafeInt64.adding($0, $1.creditLimitMinor ?? 0) }
+        let totalMinimum = domestic.reduce(Int64(0)) { SafeInt64.adding($0, $1.minimumPaymentDueMinor) }
+        let totalInterest = domestic.reduce(Int64(0)) { SafeInt64.adding($0, $1.estimatedMonthlyInterestMinor) }
+        let totalFee = domestic.reduce(Int64(0)) { SafeInt64.adding($0, $1.estimatedMonthlyFeeMinor) }
+        var foreignOutstanding: [CurrencyCode: Int64] = [:]
+        for item in foreign {
+            foreignOutstanding[item.currency] = SafeInt64.adding(
+                foreignOutstanding[item.currency] ?? 0, item.outstandingMinor
+            )
+        }
         let weightedAPR: Int? = {
             guard totalOutstanding > 0 else { return nil }
             let weighted = snapshots.reduce(0.0) { partial, item in
@@ -89,6 +102,9 @@ public enum LiabilityEngine {
             if totalInterest > 0 {
                 text += "；利息估算约 \(MoneyText.format(minor: totalInterest))/月"
             }
+            if !foreignOutstanding.isEmpty {
+                text += "；另有外币负债未并入合计（\(foreignOutstanding.keys.map(\.rawValue).sorted().joined(separator: "、"))）"
+            }
             headline = text + "。"
         }
         return LiabilityPortfolioSnapshot(
@@ -99,6 +115,7 @@ public enum LiabilityEngine {
             totalMinimumPaymentMinor: totalMinimum,
             totalEstimatedMonthlyInterestMinor: totalInterest,
             totalEstimatedMonthlyFeeMinor: totalFee,
+            foreignOutstanding: foreignOutstanding,
             nextDueDate: nextDue,
             headline: headline
         )

@@ -75,6 +75,14 @@ struct LiabilityScreen: View {
                             .font(YZTypography.micro)
                             .foregroundStyle(.secondary)
                     }
+                    if !portfolio.foreignOutstanding.isEmpty {
+                        Text("外币负债未并入合计：" + portfolio.foreignOutstanding
+                            .map { "\($0.key.rawValue) \(YZMoney.format(minor: $0.value))" }
+                            .sorted().joined(separator: "、"))
+                            .font(YZTypography.micro)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 .padding(.vertical, 2)
             } header: {

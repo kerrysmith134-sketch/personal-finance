@@ -2644,8 +2644,12 @@ final class AppModel: RecordOrchestrationHost {
             let names = Dictionary(
                 accounts.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first }
             )
+            let currencies = Dictionary(
+                accounts.map { ($0.id, $0.currency) }, uniquingKeysWith: { first, _ in first }
+            )
             let liabilityPortfolioForAttention = LiabilityEngine.portfolio(
-                terms: liabilityTermsForAttention, balances: balances, now: Date(), calendar: cal
+                terms: liabilityTermsForAttention, balances: balances, now: Date(), calendar: cal,
+                currencies: currencies
             )
             candidates.append(contentsOf: LiabilityAttention.dueCandidates(
                 portfolio: liabilityPortfolioForAttention,
@@ -4272,8 +4276,12 @@ final class AppModel: RecordOrchestrationHost {
         let terms = (try? await store.fetchLiabilityTerms()) ?? []
         liabilityTerms = terms
         let balances = financialSnapshot?.balances ?? [:]
+        let currencies = Dictionary(
+            accounts.map { ($0.id, $0.currency) }, uniquingKeysWith: { first, _ in first }
+        )
         let portfolio = LiabilityEngine.portfolio(
-            terms: terms, balances: balances, now: clock.now(), calendar: calendar
+            terms: terms, balances: balances, now: clock.now(), calendar: calendar,
+            currencies: currencies
         )
         liabilityPortfolio = portfolio
         // 账单留档：把最近两个已结束周期落库（只补缺，不覆盖已归档期）
@@ -4300,6 +4308,7 @@ final class AppModel: RecordOrchestrationHost {
             )) ?? existing
         }
         liabilityStatements = statementsByAccount
+        await scheduleLiabilityReminders()
         guard debtBudgetMinor > 0 else {
             debtPayoffPlan = nil
             return
@@ -4362,6 +4371,32 @@ final class AppModel: RecordOrchestrationHost {
         debtStrategy = strategy
         UserDefaults.standard.set(strategy.rawValue, forKey: "yuzhang.debt.strategy.v1")
         Task { await refreshLiabilities() }
+    }
+
+    /// C12-B v6：把还款日提醒排进通知（复用通知总开关；同一卡同一到期日固定标识符，重复刷新是覆盖）。
+    @MainActor
+    private func scheduleLiabilityReminders() async {
+        guard weeklyPushEnabled, let portfolio = liabilityPortfolio else { return }
+        let names = Dictionary(
+            accounts.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first }
+        )
+        let plan = LiabilityAttention.reminderPlan(
+            portfolio: portfolio, accountNames: names, now: clock.now(), calendar: calendar
+        )
+        guard !plan.isEmpty else { return }
+        let port = UserNotificationReminderPort()
+        for reminder in plan {
+            do {
+                try await port.scheduleDailyBrief(
+                    title: reminder.title, body: reminder.body,
+                    at: reminder.fireDate, identifier: reminder.identifier
+                )
+            } catch {
+                // 权限被拒：如实记录（界面据此说明"通知不会响"），不静默。
+                notificationPermissionDenied = await port.notificationAuthorizationDenied()
+                break
+            }
+        }
     }
 
     /// 省钱准备：把当前固定/订阅支出转成议价准备包（最多 2 个，避免变成负担）。

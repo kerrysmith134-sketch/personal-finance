@@ -122,6 +122,21 @@ final class LiabilityEngineTests: XCTestCase {
         XCTAssertEqual(snapshot.estimatedMonthlyFeeMinor, 0)
     }
 
+    func testPortfolioDoesNotMixCurrencies() {
+        let ref = date(2026, 11, 20)
+        let cny = terms(limit: 1_000_000, apr: 1800)
+        let usd = terms(limit: nil, apr: 900)
+        let portfolio = LiabilityEngine.portfolio(
+            terms: [cny, usd],
+            balances: [cny.accountID: -500_000, usd.accountID: -100_000],
+            now: ref, calendar: calendar,
+            currencies: [usd.accountID: CurrencyCode(unchecked: "USD")]
+        )
+        XCTAssertEqual(portfolio.totalOutstandingMinor, 500_000, "合计只含本币")
+        XCTAssertEqual(portfolio.foreignOutstanding[CurrencyCode(unchecked: "USD")], 100_000)
+        XCTAssertTrue(portfolio.headline.contains("外币"), portfolio.headline)
+    }
+
     // MARK: - 还债规划
 
     private func input(_ outstanding: Int64, apr: Int, minimum: Int64) -> DebtPayoffInput {
