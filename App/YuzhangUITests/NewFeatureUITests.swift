@@ -12,6 +12,10 @@ final class NewFeatureUITests: XCTestCase {
         app = XCUIApplication()
         // 引导/隐私弹层是异步 sheet：自动化点它极易被时序坑（docs/40 B11）。
         // 用 Debug 开关直接跳过（Release 构建里 DebugFlags 恒 false，不影响真实用户）。
+        // 只有负债用例需要种一张信用卡 + 条款；其它用例保持干净账本。
+        if name.contains("Liability") {
+            app.launchArguments += ["-yuzhang.debugSeedLiability", "YES"]
+        }
         app.launchArguments += [
             "-yuzhang.debugSkipOnboarding", "YES",
             "-yuzhang.debugSkipLegalNotice", "YES",
@@ -292,5 +296,13 @@ final class NewFeatureUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["还债规划"].waitForExistence(timeout: 20),
                       "负债管理页没有「还债规划」")
         XCTAssertTrue(app.staticTexts["已登记负债"].exists, "缺少「已登记负债」分区")
+        XCTAssertTrue(app.staticTexts["负债全景"].exists, "缺少「负债全景」（种子条款未生效？）")
+        let card = app.buttons.matching(
+            NSPredicate(format: "label CONTAINS %@", "测试信用卡")
+        ).firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 20), "已登记负债里没有测试信用卡")
+        card.tap()
+        Thread.sleep(forTimeInterval: 0.6)
+        XCTAssertTrue(app.staticTexts["本期账单"].waitForExistence(timeout: 20), "缺少「本期账单」")
     }
 }

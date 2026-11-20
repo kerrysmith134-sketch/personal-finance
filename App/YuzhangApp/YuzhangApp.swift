@@ -1558,6 +1558,7 @@ final class AppModel: RecordOrchestrationHost {
                     name: "现金", type: .cash, currency: .cny, initialBalanceMinor: 0, isDefault: true
                 )
             }
+            await seedDebugLiabilityIfNeeded()
             let clock = self.clock
             let timeZone = self.timeZone
             let fx = CachedFXProvider()
@@ -4416,6 +4417,47 @@ final class AppModel: RecordOrchestrationHost {
         if let envelope {
             _ = try? await runner.propose(envelope)
             YuzhangLog.info("QA：已种入一张调试决策卡（\(preview)）")
+        }
+        #endif
+    }
+
+    /// QA/UI 测试：种一张信用卡 + 一笔消费 + 负债条款（Debug 构建），
+    /// 用于端到端验证「负债全景 / 本期账单」。
+    @MainActor
+    private func seedDebugLiabilityIfNeeded() async {
+        #if DEBUG
+        guard DebugFlags.bool("yuzhang.debugSeedLiability"), let store else { return }
+        let existingTerms = (try? await store.fetchLiabilityTerms()) ?? []
+        guard existingTerms.isEmpty else { return }
+        do {
+            let accounts = try await store.fetchAccounts()
+            let card: Account
+            if let existing = accounts.first(where: { $0.type == .creditCard }) {
+                card = existing
+            } else {
+                card = try await store.createAccount(
+                    name: "测试信用卡", type: .creditCard, currency: .cny,
+                    initialBalanceMinor: 0, isDefault: false
+                )
+            }
+            _ = try await store.record(LedgerRecordCommand(
+                idempotencyKey: IdempotencyKey("debug-liability-expense"),
+                type: .expense,
+                amount: Money(unchecked: 350_000, currency: .cny),
+                accountID: card.id,
+                occurredAt: clock.now().addingTimeInterval(-10 * 86_400),
+                source: .manual
+            ))
+            try await store.saveLiabilityTerms(LiabilityTerms(
+                accountID: card.id, kind: .creditCard,
+                creditLimitMinor: 1_000_000, aprBps: 1824,
+                statementDay: 5, dueDay: 25,
+                minimumPaymentBps: 1000, minimumPaymentMinor: 10_000,
+                createdAt: clock.now()
+            ))
+            YuzhangLog.info("QA：已种入测试信用卡与负债条款")
+        } catch {
+            YuzhangLog.warning("QA：种入负债测试数据失败：\(error)")
         }
         #endif
     }

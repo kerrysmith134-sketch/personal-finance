@@ -72,6 +72,8 @@
 - 界面：本期账单展开里显示「已归档账单」（周期/消费/还款/净增，最近 3 期）；
 - 测试：`LiabilityStatementArchiveTests` 3 + `LiabilityStatementStoreTests` 3；
   已加入 wipeAllData（隐私覆盖）。
+- UI 端到端：Debug 种子开关 `yuzhang.debugSeedLiability`（Release 不存在）种一张信用卡 +
+  一笔消费 + 条款；UI 测试验证「负债全景 / 已登记负债 / 本期账单」实测通过。
 
 ## 八、边界（仍未做）
 
