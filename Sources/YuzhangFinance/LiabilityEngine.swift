@@ -318,3 +318,127 @@ public enum DebtPayoffPlanner {
         )
     }
 }
+
+// MARK: - 贷款摊销（v2）
+
+public struct LoanInstallment: Hashable, Sendable {
+    public let period: Int
+    public let paymentMinor: Int64
+    public let interestMinor: Int64
+    public let principalMinor: Int64
+    /// 这期还完后的剩余本金。
+    public let remainingMinor: Int64
+}
+
+public struct LoanSchedule: Hashable, Sendable {
+    public let installments: [LoanInstallment]
+    public let totalInterestMinor: Int64
+    public let months: Int
+    public let feasible: Bool
+    public let note: String
+}
+
+public enum LoanAmortization {
+    /// 等额本息近似（按"月供固定、先息后本"逐月模拟；最后一期可能小于月供）。
+    /// 月供 ≤ 当月利息时永远还不完 → 如实判不可行。
+    public static func schedule(
+        principalMinor: Int64,
+        aprBps: Int,
+        monthlyPaymentMinor: Int64,
+        maxMonths: Int = 600
+    ) -> LoanSchedule {
+        guard principalMinor > 0 else {
+            return LoanSchedule(installments: [], totalInterestMinor: 0, months: 0,
+                                feasible: true, note: "没有未还本金。")
+        }
+        guard monthlyPaymentMinor > 0 else {
+            return LoanSchedule(installments: [], totalInterestMinor: 0, months: 0,
+                                feasible: false, note: "月供为 0，无法摊销。")
+        }
+        var balance = principalMinor
+        var totalInterest: Int64 = 0
+        var rows: [LoanInstallment] = []
+        for period in 1...maxMonths {
+            let interest = max(0, SafeInt64.convertingSaturating(
+                (Double(balance) * Double(max(0, aprBps)) / 10_000.0 / 12.0).rounded()
+            ))
+            if monthlyPaymentMinor <= interest {
+                return LoanSchedule(
+                    installments: rows, totalInterestMinor: totalInterest,
+                    months: rows.count, feasible: false,
+                    note: "月供 \(MoneyText.format(minor: monthlyPaymentMinor)) 不足以覆盖利息 \(MoneyText.format(minor: interest))，本金永远还不完。"
+                )
+            }
+            let payment = min(monthlyPaymentMinor, SafeInt64.adding(balance, interest))
+            let principalPaid = min(balance, SafeInt64.subtracting(payment, interest))
+            balance = SafeInt64.subtracting(balance, principalPaid)
+            totalInterest = SafeInt64.adding(totalInterest, interest)
+            rows.append(LoanInstallment(
+                period: period, paymentMinor: payment,
+                interestMinor: interest, principalMinor: principalPaid,
+                remainingMinor: balance
+            ))
+            if balance == 0 { break }
+        }
+        let feasible = balance == 0
+        return LoanSchedule(
+            installments: rows, totalInterestMinor: totalInterest, months: rows.count,
+            feasible: feasible,
+            note: feasible
+                ? "按当前月供，约 \(rows.count) 期还清；利息合计约 \(MoneyText.format(minor: totalInterest))。"
+                : "按当前月供，\(maxMonths) 期内还清不了；需要提高月供。"
+        )
+    }
+}
+
+// MARK: - 信用卡本期账单（v2：账单周期视图）
+
+public struct LiabilityCycleSummary: Hashable, Sendable {
+    public let accountID: AccountID
+    public let period: DateInterval
+    /// 本期消费（记在该卡上的支出）。
+    public let spendMinor: Int64
+    /// 本期退款（冲回该卡的退款）。
+    public let refundsMinor: Int64
+    /// 本期还款（转账进入该卡）。
+    public let paymentsMinor: Int64
+    /// 本期净增欠款 = 消费 − 退款 − 还款。
+    public let netIncreaseMinor: Int64
+
+    public var headline: String {
+        "本期消费 \(MoneyText.format(minor: spendMinor))，还款 \(MoneyText.format(minor: paymentsMinor))，净增 \(MoneyText.format(minor: netIncreaseMinor))。"
+    }
+}
+
+public enum LiabilityCycleEngine {
+    /// 从账本交易确定性推出某张负债卡在本期的账单活动。
+    /// - 消费：`accountID` 为该卡的支出；
+    /// - 退款：该卡的退款（钱回到卡里，减少欠款）；
+    /// - 还款：`destinationAccountID` 为该卡的转账。
+    public static func evaluate(
+        accountID: AccountID,
+        transactions: [Transaction],
+        period: DateInterval
+    ) -> LiabilityCycleSummary {
+        var spend: Int64 = 0
+        var refunds: Int64 = 0
+        var payments: Int64 = 0
+        for transaction in transactions where transaction.countsTowardTotals {
+            guard period.contains(transaction.occurredAt) else { continue }
+            if transaction.accountID == accountID, transaction.type == .expense {
+                spend = SafeInt64.adding(spend, transaction.amount.minorUnits)
+            } else if transaction.accountID == accountID, transaction.type == .refund {
+                refunds = SafeInt64.adding(refunds, transaction.amount.minorUnits)
+            } else if transaction.type == .transfer, transaction.destinationAccountID == accountID {
+                payments = SafeInt64.adding(payments, transaction.amount.minorUnits)
+            }
+        }
+        return LiabilityCycleSummary(
+            accountID: accountID, period: period,
+            spendMinor: spend, refundsMinor: refunds, paymentsMinor: payments,
+            netIncreaseMinor: SafeInt64.subtracting(
+                SafeInt64.subtracting(spend, refunds), payments
+            )
+        )
+    }
+}

@@ -71,7 +71,7 @@ struct LiabilityScreen: View {
                         }
                     }
                     if let due = portfolio.nextDueDate {
-                        Text("最近还款日：\\(due.formatted(.dateTime.month().day()))")
+                        Text("最近还款日：\(due.formatted(.dateTime.month().day()))")
                             .font(YZTypography.micro)
                             .foregroundStyle(.secondary)
                     }
@@ -123,7 +123,7 @@ struct LiabilityScreen: View {
                         Text("还清顺序：" + orderText)
                             .font(YZTypography.micro)
                             .foregroundStyle(.secondary)
-                        Text("约 \\(months) 个月还清；利息合计约 \\(YZMoney.format(minor: plan.totalInterestMinor))")
+                        Text("约 \(months) 个月还清；利息合计约 \(YZMoney.format(minor: plan.totalInterestMinor))")
                             .font(YZTypography.micro)
                             .foregroundStyle(.secondary)
                     }
@@ -177,20 +177,29 @@ struct LiabilityScreen: View {
             }
             if let snapshot {
                 HStack(spacing: 14) {
-                    Text("未还 \\(YZMoney.format(minor: snapshot.outstandingMinor))")
+                    Text("未还 \(YZMoney.format(minor: snapshot.outstandingMinor))")
                     if let available = snapshot.availableCreditMinor {
-                        Text("可用 \\(YZMoney.format(minor: available))")
+                        Text("可用 \(YZMoney.format(minor: available))")
                     }
                     if let utilization = snapshot.utilization {
-                        Text("用掉 \\(Int((utilization * 100).rounded()))%")
+                        Text("用掉 \(Int((utilization * 100).rounded()))%")
                     }
                 }
                 .font(YZTypography.micro)
                 .foregroundStyle(.secondary)
                 if snapshot.minimumPaymentDueMinor > 0 || snapshot.estimatedMonthlyInterestMinor > 0 {
-                    Text("最低还款约 \\(YZMoney.format(minor: snapshot.minimumPaymentDueMinor)) · 利息估算约 \\(YZMoney.format(minor: snapshot.estimatedMonthlyInterestMinor))/月")
+                    Text("最低还款约 \(YZMoney.format(minor: snapshot.minimumPaymentDueMinor)) · 利息估算约 \(YZMoney.format(minor: snapshot.estimatedMonthlyInterestMinor))/月")
                         .font(YZTypography.micro)
                         .foregroundStyle(.tertiary)
+                }
+                if let period = snapshot.statementPeriod {
+                    cycleDisclosure(terms: terms, period: period)
+                }
+                if let principal = terms.originalPrincipalMinor,
+                   let installment = terms.monthlyInstallmentMinor {
+                    amortizationDisclosure(
+                        principal: principal, installment: installment, aprBps: terms.aprBps
+                    )
                 }
             } else {
                 Text("余额待刷新")
@@ -199,6 +208,71 @@ struct LiabilityScreen: View {
             }
         }
         .padding(.vertical, 2)
+    }
+
+    /// 信用卡本期账单：从账本交易推出来（消费/退款/还款）。
+    @ViewBuilder
+    private func cycleDisclosure(terms: LiabilityTerms, period: DateInterval) -> some View {
+        let summary = LiabilityCycleEngine.evaluate(
+            accountID: terms.accountID, transactions: model.transactions, period: period
+        )
+        DisclosureGroup {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("周期：\(period.start.formatted(.dateTime.month().day())) – \(period.end.formatted(.dateTime.month().day()))")
+                    .font(YZTypography.micro)
+                    .foregroundStyle(.secondary)
+                Text(summary.headline)
+                    .font(YZTypography.micro)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if summary.refundsMinor > 0 {
+                    Text("退款 \(YZMoney.format(minor: summary.refundsMinor))")
+                        .font(YZTypography.micro)
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            .padding(.top, 2)
+        } label: {
+            Text("本期账单").font(YZTypography.micro).foregroundStyle(.teal)
+        }
+    }
+
+    /// 贷款摊销表：逐期本金/利息/剩余（最多展示前 12 期 + 汇总）。
+    @ViewBuilder
+    private func amortizationDisclosure(
+        principal: Int64, installment: Int64, aprBps: Int
+    ) -> some View {
+        let schedule = LoanAmortization.schedule(
+            principalMinor: principal, aprBps: aprBps, monthlyPaymentMinor: installment
+        )
+        DisclosureGroup {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(schedule.note)
+                    .font(YZTypography.micro)
+                    .foregroundStyle(schedule.feasible ? Color.secondary : Color.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                ForEach(Array(schedule.installments.prefix(12).enumerated()), id: \.offset) { _, row in
+                    HStack {
+                        Text("第 \(row.period) 期").font(YZTypography.micro)
+                        Spacer()
+                        Text("利息 \(YZMoney.format(minor: row.interestMinor)) · 本金 \(YZMoney.format(minor: row.principalMinor))")
+                            .font(YZTypography.micro)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text("余 \(YZMoney.format(minor: row.remainingMinor))")
+                            .font(YZTypography.micro)
+                            .foregroundStyle(.tertiary)
+                    }
+                    .monospacedDigit()
+                }
+                if schedule.installments.count > 12 {
+                    Text("…共 \(schedule.installments.count) 期").font(YZTypography.micro).foregroundStyle(.tertiary)
+                }
+            }
+            .padding(.top, 2)
+        } label: {
+            Text("摊销表").font(YZTypography.micro).foregroundStyle(.teal)
+        }
     }
 
     @ViewBuilder
@@ -258,6 +332,8 @@ private struct LiabilityTermsEditor: View {
     @State private var dueDay = 25
     @State private var minimumPercentText = ""
     @State private var minimumFloorText = ""
+    @State private var originalPrincipalText = ""
+    @State private var monthlyInstallmentText = ""
     @State private var initialized = false
 
     var body: some View {
@@ -293,16 +369,38 @@ private struct LiabilityTermsEditor: View {
                 Section {
                     Toggle("有账单日", isOn: $hasStatementDay)
                     if hasStatementDay {
-                        Stepper("账单日：每月 \\(statementDay) 日", value: $statementDay, in: 1...28)
+                        Stepper("账单日：每月 \(statementDay) 日", value: $statementDay, in: 1...28)
                     }
                     Toggle("有还款日", isOn: $hasDueDay)
                     if hasDueDay {
-                        Stepper("还款日：每月 \\(dueDay) 日", value: $dueDay, in: 1...28)
+                        Stepper("还款日：每月 \(dueDay) 日", value: $dueDay, in: 1...28)
                     }
                 } header: {
                     Text("账单周期")
                 } footer: {
                     Text("账单日/还款日用于算当前周期与最近还款日；只支持 1–28 日（月末由日历处理）。")
+                }
+                if kind != .creditCard {
+                    Section {
+                        HStack {
+                            Text("原始本金")
+                            Spacer()
+                            TextField("例如 50000", text: $originalPrincipalText)
+                                .keyboardType(.decimalPad)
+                                .multilineTextAlignment(.trailing)
+                        }
+                        HStack {
+                            Text("每月月供")
+                            Spacer()
+                            TextField("例如 2000", text: $monthlyInstallmentText)
+                                .keyboardType(.decimalPad)
+                                .multilineTextAlignment(.trailing)
+                        }
+                    } header: {
+                        Text("贷款（可选）")
+                    } footer: {
+                        Text("填原始本金与月供，会用等额本息近似算逐期摊销表。")
+                    }
                 }
                 Section {
                     HStack {
@@ -333,7 +431,7 @@ private struct LiabilityTermsEditor: View {
                     }
                 }
             }
-            .navigationTitle("负债条款 · \\(account.name)")
+            .navigationTitle("负债条款 · \(account.name)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
@@ -362,6 +460,12 @@ private struct LiabilityTermsEditor: View {
         if let floor = existing.minimumPaymentMinor {
             minimumFloorText = plainYuan(floor)
         }
+        if let principal = existing.originalPrincipalMinor {
+            originalPrincipalText = plainYuan(principal)
+        }
+        if let installment = existing.monthlyInstallmentMinor {
+            monthlyInstallmentText = plainYuan(installment)
+        }
     }
 
     private func save() {
@@ -371,6 +475,8 @@ private struct LiabilityTermsEditor: View {
         let minPercent = Double(minimumPercentText.replacingOccurrences(of: ",", with: "") ?? "")
         let minBps = minPercent.map { max(0, Int(($0 * 100).rounded())) }
         let floor = minorValue(minimumFloorText)
+        let originalPrincipal = minorValue(originalPrincipalText)
+        let monthlyInstallment = minorValue(monthlyInstallmentText)
         let terms = LiabilityTerms(
             accountID: account.id,
             kind: kind,
@@ -380,8 +486,8 @@ private struct LiabilityTermsEditor: View {
             dueDay: hasDueDay ? dueDay : nil,
             minimumPaymentBps: minBps,
             minimumPaymentMinor: floor,
-            originalPrincipalMinor: existing?.originalPrincipalMinor,
-            monthlyInstallmentMinor: existing?.monthlyInstallmentMinor,
+            originalPrincipalMinor: originalPrincipal ?? existing?.originalPrincipalMinor,
+            monthlyInstallmentMinor: monthlyInstallment ?? existing?.monthlyInstallmentMinor,
             createdAt: existing?.createdAt ?? Date()
         )
         Task { await model.saveLiabilityTerms(terms) }
