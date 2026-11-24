@@ -32,9 +32,9 @@ public struct LiabilityTerms: Hashable, Codable, Sendable {
     public let creditLimitMinor: Int64?
     /// 年化利率（基点：18.24% = 1824）。0 = 免息（如免息分期）。
     public let aprBps: Int
-    /// 账单日（1…28；月末处理交给日历取"当月该日或最后一天"）。
+    /// 账单日（1…31；当月无此日时引擎夹取到当月最后一天）。
     public let statementDay: Int?
-    /// 还款日（1…28）。
+    /// 还款日（1…31；同上）。
     public let dueDay: Int?
     /// 最低还款比例（基点：10% = 1000）。
     public let minimumPaymentBps: Int?
@@ -63,8 +63,11 @@ public struct LiabilityTerms: Hashable, Codable, Sendable {
         self.kind = kind
         self.creditLimitMinor = creditLimitMinor
         self.aprBps = max(0, aprBps)
-        self.statementDay = statementDay.map { min(28, max(1, $0)) }
-        self.dueDay = dueDay.map { min(28, max(1, $0)) }
+        // 1…31 全放行：月末账单日（29/30/31）是用户的**事实**，不得录入时篡改。
+        // "当月无此日则夹取到月末"在引擎计算时处理（LiabilityEngine 的夹取构造），
+        // 不在这里提前砍掉——否则 31 日的卡被静默存成 28，账单周期每月偏 2-3 天。
+        self.statementDay = statementDay.map { min(31, max(1, $0)) }
+        self.dueDay = dueDay.map { min(31, max(1, $0)) }
         self.minimumPaymentBps = minimumPaymentBps.map { min(10_000, max(0, $0)) }
         self.minimumPaymentMinor = minimumPaymentMinor
         self.originalPrincipalMinor = originalPrincipalMinor

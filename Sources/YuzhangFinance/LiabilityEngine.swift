@@ -166,31 +166,44 @@ public enum LiabilityEngine {
     private static func mostRecentStatementDay(
         _ day: Int, onOrBefore now: Date, calendar: Calendar
     ) -> Date? {
-        var components = calendar.dateComponents([.year, .month], from: now)
-        components.day = day
-        guard var candidate = calendar.date(from: components) else { return nil }
+        let components = calendar.dateComponents([.year, .month], from: now)
+        guard let year = components.year, let month = components.month else { return nil }
+        // 当月构造（月末夹取）；若 > now，**按年月分量**回退一个月再构造。
+        // 不能用 `date(byAdding: .month, value: -1)`：从滚位日（如 2月31日→3月3日）
+        // 回退一个月得到的是 2月3日，不是夹取后的 2月28日/上月的 31 日。
+        guard var candidate = dateClamped(year: year, month: month, day: day, calendar: calendar) else {
+            return nil
+        }
         if candidate > now {
-            guard let previousMonth = calendar.date(byAdding: .month, value: -1, to: candidate) else {
-                return nil
-            }
-            candidate = previousMonth
+            let (previousYear, previousMonth) = month == 1 ? (year - 1, 12) : (year, month - 1)
+            candidate = dateClamped(year: previousYear, month: previousMonth, day: day, calendar: calendar)
+                ?? candidate
         }
         return candidate
     }
+
+    /// "某年某月的第 N 天"：N 超过当月天数时**夹取到当月最后一天**。
+    ///
+    /// 直接 `components.day = N` 会滚位（2月31日 → 3月2/3日），把账单周期/还款日
+    /// 错位一个月（备忘录 recurring-plans 同类坑：月末夹取要从原始 day 重算）。
+
 
     private static func paymentDueDate(
         statementPeriod: DateInterval, dueDay: Int?, statementDay: Int?, calendar: Calendar
     ) -> Date? {
         guard let dueDay else { return nil }
         let statementClose = statementPeriod.start
-        var components = calendar.dateComponents([.year, .month], from: statementClose)
-        components.day = dueDay
-        guard var due = calendar.date(from: components) else { return nil }
-        // 还款日早于账单日 = 次月还
-        if let statementDay, dueDay < statementDay {
-            if let nextMonth = calendar.date(byAdding: .month, value: 1, to: due) {
-                due = nextMonth
-            }
+        let components = calendar.dateComponents([.year, .month], from: statementClose)
+        guard let year = components.year, let month = components.month else { return nil }
+        guard var due = dateClamped(year: year, month: month, day: dueDay, calendar: calendar) else {
+            return nil
+        }
+        // 还款日**不晚于**账单日 = 次月还（次月分量**重新夹取**——2月无30/31日时取月末，
+        // 不用 +1 month：1月30日 +1月 会滚成 3月2日）。
+        // 相等也算次月：账单日与还款日同一天没有意义（如 31/31 → 下月 31 日，夹取当月月末）。
+        if let statementDay, dueDay <= statementDay {
+            let (nextYear, nextMonth) = month == 12 ? (year + 1, 1) : (year, month + 1)
+            due = dateClamped(year: nextYear, month: nextMonth, day: dueDay, calendar: calendar) ?? due
         }
         return due
     }
@@ -491,7 +504,14 @@ public enum LiabilityStatementArchiver {
         var result: [DateInterval] = []
         var end = current.start
         for _ in 0..<count {
-            guard let start = calendar.date(byAdding: .month, value: -1, to: end) else { break }
+            // 回步要按"上个月的第 N 日（夹取）"算：Feb 28 -1 month = Jan 28，
+            // 而上一周期起点是 Jan 31（账单日 31 的卡）——/+1 month 步进在 29-31 日卡上必错位。
+            let comps = calendar.dateComponents([.year, .month], from: end)
+            guard let year = comps.year, let month = comps.month else { break }
+            let (previousYear, previousMonth) = month == 1 ? (year - 1, 12) : (year, month - 1)
+            guard let start = dateClamped(
+                year: previousYear, month: previousMonth, day: statementDay, calendar: calendar
+            ) else { break }
             guard start < end else { break }
             result.append(DateInterval(start: start, end: end))
             end = start
@@ -528,13 +548,18 @@ public enum LiabilityStatementArchiver {
     private static func currentPeriod(
         statementDay: Int, now: Date, calendar: Calendar
     ) -> DateInterval? {
-        var components = calendar.dateComponents([.year, .month], from: now)
-        components.day = min(28, max(1, statementDay))
-        guard var candidate = calendar.date(from: components) else { return nil }
+        // 与 LiabilityEngine 同一夹取口径（29/30/31 的卡归档周期 = 当月该日或月末，
+        // 与当期视图一致；此前 min(28) 让它们的归档周期每月错位 1-3 天）。
+        let components = calendar.dateComponents([.year, .month], from: now)
+        guard let year = components.year, let month = components.month else { return nil }
+        guard var candidate = dateClamped(
+            year: year, month: month, day: max(1, statementDay), calendar: calendar
+        ) else { return nil }
         if candidate > now {
-            guard let previous = calendar.date(byAdding: .month, value: -1, to: candidate) else {
-                return nil
-            }
+            let (previousYear, previousMonth) = month == 1 ? (year - 1, 12) : (year, month - 1)
+            guard let previous = dateClamped(
+                year: previousYear, month: previousMonth, day: max(1, statementDay), calendar: calendar
+            ) else { return nil }
             candidate = previous
         }
         guard let next = calendar.date(byAdding: .month, value: 1, to: candidate),
@@ -594,4 +619,18 @@ public enum EarlyRepaymentSimulator {
             interestSavedMinor: saved, monthsSaved: monthsSaved, note: note
         )
     }
+}
+
+
+/// "某年某月的第 N 天"：N 超过当月天数时**夹取到当月最后一天**。
+/// LiabilityEngine 与 LiabilityStatementArchiver 共用（同一夹取口径）。
+/// 直接 `components.day = N` 会滚位（2月31日 → 3月2/3日），把账单周期/还款日
+/// 错位一个月（备忘录 recurring-plans 同类坑：月末夹取要从原始 day 重算）。
+private func dateClamped(year: Int, month: Int, day: Int, calendar: Calendar) -> Date? {
+    guard let first = calendar.date(from: DateComponents(year: year, month: month, day: 1)),
+          let dayRange = calendar.range(of: .day, in: .month, for: first) else {
+        return nil
+    }
+    let lastDay = dayRange.lowerBound + dayRange.count - 1
+    return calendar.date(from: DateComponents(year: year, month: month, day: min(day, lastDay)))
 }
