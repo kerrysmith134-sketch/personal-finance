@@ -218,22 +218,41 @@ public struct AgentRunOutcome: Sendable {
 /// 瞬时故障判定：只有这类错误值得重试（结构性错误重试只会重复失败）。
 public enum AgentRuntime {
     /// 竞速超时：调用与计时器赛跑，超时抛 `TimedOut`（并取消调用任务）。
-    struct TimedOut: Error, Equatable {}
+    public struct TimedOut: Error, Equatable {}
 
-    static func withTimeout<T: Sendable>(
+    /// 真·超时：到点**立即**返回 `TimedOut`，不等待业务任务。
+    ///
+    /// 为什么不能用 TaskGroup 竞争（旧实现）：`cancelAll()` 只是**请求**协作式取消，
+    /// group 作用域退出前仍要等所有子任务结束——底层请求不响应取消时，
+    /// "8 秒超时"实际要到业务任务自然结束才返回（Apple 文档明确此行为，审计抓到）。
+    ///
+    /// 现实现：业务跑在**非结构化孤儿任务**里；调用方轮询其完成状态，
+    /// 超时即 cancel 孤儿并立刻抛 `TimedOut`（孤儿若仍不响应取消，在后台自然结束，
+    /// 其结果被丢弃——URLSession 自身的超时会兜底回收连接）。
+    public static func withTimeout<T: Sendable>(
         _ seconds: Double,
         operation: @escaping @Sendable () async throws -> T
     ) async throws -> T {
-        try await withThrowingTaskGroup(of: T.self) { group in
-            group.addTask { try await operation() }
-            group.addTask {
-                try await Task.sleep(for: .seconds(seconds))
-                throw TimedOut()
-            }
-            guard let result = try await group.next() else { throw TimedOut() }
-            group.cancelAll()
-            return result
+        let box = TimeoutResultBox<T>()
+        let work = Task.detached(priority: .userInitiated) {
+            do { box.set(.success(try await operation())) }
+            catch { box.set(.failure(error)) }
         }
+        defer { work.cancel() }   // 返回后尽快回收孤儿
+        let deadline = Date().addingTimeInterval(seconds)
+        // 轮询间隔 50ms：相对 8s 预算足够精细，CPU 开销可忽略。
+        let pollNanos = UInt64(50_000_000)
+        while Date() < deadline {
+            if let result = box.get() {
+                switch result {
+                case .success(let value): return value
+                case .failure(let error): throw error
+                }
+            }
+            try? await Task.sleep(nanoseconds: pollNanos)
+        }
+        work.cancel()
+        throw TimedOut()
     }
 
     /// 只有"再试一次有意义"的错误才重试。
@@ -422,5 +441,20 @@ public enum AgentRuntime {
                                      elapsedSeconds: clock.now().timeIntervalSince(startedAt),
                                      degradedReason: nil)
         )
+    }
+}
+
+
+/// withTimeout 的完成盒：业务任务写、调用方轮询读（不 await 孤儿任务）。
+/// 嵌在泛型函数里的类会被编译器拒绝——必须是文件层泛型类型。
+private final class TimeoutResultBox<T: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Result<T, Error>?
+    func set(_ result: Result<T, Error>) {
+        lock.lock(); stored = result; lock.unlock()
+    }
+    func get() -> Result<T, Error>? {
+        lock.lock(); defer { lock.unlock() }
+        return stored
     }
 }

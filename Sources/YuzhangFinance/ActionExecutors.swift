@@ -225,27 +225,21 @@ public struct BatchCategorizeExecutor: ActionExecuting {
             }
             resolved.append((transaction, transaction.categoryID))
         }
-        var entries: [UndoEntry] = []
-        do {
-            for (transaction, previous) in resolved {
-                try await metadata.updateTransactionMetadata(
-                    transaction.id, categoryID: targetCategory, note: transaction.note
-                )
-                entries.append(UndoEntry(
-                    transactionID: transaction.id.rawValue.uuidString,
-                    previousCategoryID: previous?.rawValue.uuidString
-                ))
-            }
-        } catch {
-            // 半失败：把已改的恢复回去再抛（执行失败不能留下部分生效）
-            for entry in entries {
-                let id = TransactionID(try parseUUID(entry.transactionID))
-                try? await metadata.updateTransactionMetadata(
-                    id, categoryID: entry.previousCategoryID.flatMap { UUID(uuidString: $0) }.map(CategoryID.init),
-                    note: nil
-                )
-            }
-            throw error
+        // **审计 P0（原子性）**：单次批量端口调用（真实存储 = 单事务，全生效或全不动）。
+        // 旧实现逐条调单条接口、失败后逐笔回滚——回滚传 note:nil 会**清空备注**，
+        // 且回滚失败被 try? 吞掉（半成功 + 丢监督信号，双输）。
+        // note 显式携带原值（nil = 清空，不是"不改"——端口契约写明）。
+        let updates = resolved.map { transaction, _ in
+            TransactionMetadataUpdate(
+                id: transaction.id, categoryID: targetCategory, note: transaction.note
+            )
+        }
+        try await metadata.updateTransactionMetadataBatch(updates)
+        let entries: [UndoEntry] = resolved.map { transaction, previous in
+            UndoEntry(
+                transactionID: transaction.id.rawValue.uuidString,
+                previousCategoryID: previous?.rawValue.uuidString
+            )
         }
         let undo = try encodeJSON(UndoData(entries: entries))
         return .executed(detail: "已改 \(entries.count) 笔的分类", undoJSON: undo)

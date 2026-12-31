@@ -66,7 +66,10 @@ let package = Package(
         ),
         .testTarget(
             name: "YuzhangDataTests",
-            dependencies: ["YuzhangData", "YuzhangFinance", "YuzhangAI", "YuzhangDomain", "YuzhangShared"]
+            dependencies: [
+                "YuzhangData", "YuzhangFinance", "YuzhangAI", "YuzhangDomain", "YuzhangShared",
+                "YuzhangProduct",   // BackupNewFieldFidelityTests 用 @testable import YuzhangProduct 验证备份字段保真
+            ]
         ),
         .testTarget(
             name: "YuzhangProductTests",

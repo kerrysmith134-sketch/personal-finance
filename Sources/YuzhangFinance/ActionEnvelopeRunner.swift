@@ -1,5 +1,6 @@
 import Foundation
 import YuzhangDomain
+import YuzhangShared
 
 // S1 第 4 步（docs/37 §五）：**动作编排器**——把执行器与信封状态机接起来。
 //
@@ -117,16 +118,32 @@ public struct ActionEnvelopeRunner: Sendable {
             )
             return ActionRunStep(envelope: failed, outcome: executed)
         }
+        // **审计 P0**：执行已生效 → 立即把撤销数据附到 executing 态信封上。
+        // 原先 undoJSON 只在 .verified 时写入——进程在"副作用已发生、读回未做"之间
+        // 被杀，撤销数据永远丢失（结果未知且不可恢复 = 违反 Unknown ≠ Failed）。
+        // 附加失败只记日志：verify 通过时 .verified 迁移仍会写入，最坏退回旧窗口。
+        if let undoJSON = executed.undoJSON {
+            do {
+                try await store.attachActionEnvelopeUndoJSON(
+                    id: id, undoJSON: undoJSON, at: now
+                )
+            } catch {
+                YuzhangLog.warning("撤销数据附加失败（\(error)）——继续读回校验")
+            }
+        }
         // 四段分离：executed ≠ verified，必须独立读回。
         let verified: ActionExecutionOutcome
         do {
             verified = try await executor.verify(payloadJSON: envelope.payloadJSON, envelopeID: id)
         } catch {
+            // **审计 P0**：读回异常 = 结果未知，不是失败——如实说明并保留撤销数据
+            // （transitioning 的 `undoJSON ?? self.undoJSON` 会保留刚附加的数据）。
+            let reason = "读回校验异常：结果未知——改动可能已生效，可尝试撤销或手动核对。\(error)"
             let failed = try await store.transitionActionEnvelope(
                 id: id, to: .failed, at: now, actor: actor,
-                failureReason: "校验失败：\(error)", undoJSON: nil
+                failureReason: reason, undoJSON: executed.undoJSON
             )
-            return ActionRunStep(envelope: failed, outcome: .failed(reason: "校验失败：\(error)"))
+            return ActionRunStep(envelope: failed, outcome: .failed(reason: reason))
         }
         if verified.status == .verified {
             let done = try await store.transitionActionEnvelope(
@@ -135,9 +152,12 @@ public struct ActionEnvelopeRunner: Sendable {
             )
             return ActionRunStep(envelope: done, outcome: verified)
         }
+        // 读回不一致（半生效等）：同样保留撤销数据——用户可回退到执行前状态。
         let reason = verified.failureReason ?? "读回校验未通过"
+        // 半生效状态更要保留撤销数据（用户可回退到执行前）。
         let failed = try await store.transitionActionEnvelope(
-            id: id, to: .failed, at: now, actor: actor, failureReason: reason, undoJSON: nil
+            id: id, to: .failed, at: now, actor: actor,
+            failureReason: reason, undoJSON: executed.undoJSON
         )
         return ActionRunStep(envelope: failed, outcome: verified)
     }
@@ -194,7 +214,11 @@ public struct ActionEnvelopeRunner: Sendable {
         guard let envelope = try await store.fetchActionEnvelope(id: id) else {
             throw ActionRunnerError.notFound(id)
         }
-        guard envelope.state == .verified else {
+        // **审计 P0**：结果未知（.failed 但带撤销数据）的动作必须有对账通道——
+        // 否则"执行可能已生效、读回又失败"的动作永远无法恢复到执行前。
+        // 守卫顺序：先认 .failed 态合法、再查撤销数据——这样"无撤销数据"报
+        // missingUndoData（可行动），而不是笼统的 notVerified。
+        guard envelope.state == .verified || envelope.state == .failed else {
             throw ActionRunnerError.notVerified(currentState: envelope.state)
         }
         guard let undoJSON = envelope.undoJSON else {

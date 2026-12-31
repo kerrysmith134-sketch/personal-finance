@@ -262,13 +262,14 @@ public struct ActionEnvelope: Hashable, Codable, Sendable {
 /// 信封状态机：**唯一**允许的迁移表（非法迁移抛错）。
 public enum ActionEnvelopeMachine {
     /// 允许的迁移：proposed→authorized/expired；authorized→executing/expired；
-    /// executing→verified/failed；verified→revoked。终态不再迁移。
+    /// executing→verified/failed；verified→revoked；failed→revoked（撤销"结果未知
+    /// 但可能已生效"的动作——前提是 undoJSON 存在，runner 守卫）。终态不再迁移。
     public static func canTransition(from: EnvelopeState, to next: EnvelopeState) -> Bool {
         switch (from, next) {
         case (.proposed, .authorized), (.proposed, .expired): return true
         case (.authorized, .executing), (.authorized, .expired): return true
         case (.executing, .verified), (.executing, .failed): return true
-        case (.verified, .revoked): return true
+        case (.verified, .revoked), (.failed, .revoked): return true
         default: return false
         }
     }
@@ -328,4 +329,9 @@ public protocol ActionEnvelopeStoring: Sendable {
     @discardableResult
     func expireStaleActionEnvelopes(olderThan seconds: TimeInterval, now: Date) async throws -> Int
     func fetchActionAudit(envelopeID: ActionEnvelopeID) async throws -> [ActionAuditEntry]
+    /// execute 成功后**立即**把撤销数据附到 executing 态信封上（无状态迁移）。
+    /// 崩溃恢复的依据：executing + undoJSON = 副作用大概率已生效。
+    func attachActionEnvelopeUndoJSON(
+        id: ActionEnvelopeID, undoJSON: String, at now: Date
+    ) async throws
 }

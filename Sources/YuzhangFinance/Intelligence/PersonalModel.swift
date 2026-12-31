@@ -91,16 +91,22 @@ public struct PersonalModel: Hashable, Sendable {
     public let preferences: [Preference]
     public let decisionModel: DecisionModelLayer
     public let predictive: PredictiveLayer
+    /// 这份模型依据的**账本版本**（审计：每个行为判断必须可回答"依据哪版账本"）。
+    /// 此前 build() 收到却忽略（`_ = ledgerVersion`）——模型无法追溯、账本变化后
+    /// 也无从判断哪些结论需要重算。
+    public let ledgerVersion: Int64
 
     public init(
         facts: PersonalFacts, patterns: [BehavioralPattern], preferences: [Preference],
-        decisionModel: DecisionModelLayer, predictive: PredictiveLayer
+        decisionModel: DecisionModelLayer, predictive: PredictiveLayer,
+        ledgerVersion: Int64
     ) {
         self.facts = facts
         self.patterns = patterns
         self.preferences = preferences
         self.decisionModel = decisionModel
         self.predictive = predictive
+        self.ledgerVersion = ledgerVersion
     }
 
     /// 显式偏好（AI 不得覆盖）。
@@ -119,6 +125,13 @@ public struct PersonalModel: Hashable, Sendable {
 }
 
 public enum PersonalModelEngine {
+    /// 周末 = 周六/周日（按注入时区）。
+    static func isWeekend(_ date: Date, timeZone: TimeZone) -> Bool {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        return calendar.isDateInWeekend(date)
+    }
+
     public static let modelVersion = "personal-model-v1"
 
     /// 组装六层模型。全部输入为确定性产物（Ledger / RecurringEngine / IncomeModel / ForecastEngine / 画像）。
@@ -154,19 +167,30 @@ public enum PersonalModelEngine {
         var patterns: [BehavioralPattern] = []
         if let profile {
             if let weekend = profile.weekendIntensity, weekend >= 1.3 {
+                // 证据数 = 窗口内**真实**的周末支出笔数（不是 observedDays/7 的推导值——
+                // 观察天数长但有效交易少时，旧公式会给出虚高的"证据"）。
+                let weekendEvidence = confirmed.filter {
+                    $0.type == .expense && Self.isWeekend($0.occurredAt, timeZone: timeZone)
+                }.count
                 patterns.append(BehavioralPattern(
                     key: "pattern.spending.weekend",
                     statement: String(format: "周末日均消费是工作日的 %.1f 倍", weekend),
-                    evidenceCount: max(2, observedDays / 7),
+                    evidenceCount: weekendEvidence,
                     confidence: min(0.95, 0.5 + Double(observedDays) / 180.0),
                     scopeDays: 90, lastObservedAt: reference
                 ))
             }
             if let post = profile.postPayday7dSharePercent, post >= 50 {
+                // 证据数 = 窗口内支出的**真实笔数**（发薪日精确定位需要逐笔收入日期，
+                // 这里以窗口支出总数作为该模式的有效样本下界——诚实但不虚构）。
+                let windowEvidence = confirmed.filter {
+                    $0.type == .expense
+                        && reference.timeIntervalSince($0.occurredAt) <= 90 * 86_400
+                }.count
                 patterns.append(BehavioralPattern(
                     key: "pattern.spending.postPayday",
                     statement: String(format: "发薪后 7 天花掉当月 %.0f%% 的支出", post),
-                    evidenceCount: max(2, observedDays / 30),
+                    evidenceCount: windowEvidence,
                     confidence: min(0.9, 0.4 + Double(observedDays) / 180.0),
                     scopeDays: 90, lastObservedAt: reference
                 ))
@@ -236,10 +260,10 @@ public enum PersonalModelEngine {
             modelVersion: modelVersion
         )
 
-        _ = ledgerVersion
         return PersonalModel(
             facts: facts, patterns: patterns, preferences: preferences,
-            decisionModel: decisionModel, predictive: predictive
+            decisionModel: decisionModel, predictive: predictive,
+            ledgerVersion: ledgerVersion
         )
     }
 }

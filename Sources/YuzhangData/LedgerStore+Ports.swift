@@ -428,6 +428,36 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory, Benefic
 
     /// 单笔交易元数据修正（分类/备注——金额与方向不可就地改：改金额 = 删除重记，
     /// 保持 Ledger 不变量；Correction 对象属 Sprint 97 缺环的后续实现）。
+    /// **单事务**批量更新（审计 P0：批量操作不允许半成功）。
+    /// 原先执行器逐条调单条接口、失败后手动回滚——回滚本身可能失败且被 try? 吞掉。
+    /// 现在一个 BEGIN IMMEDIATE 里全部生效或全部不动；分析版本同样只推进一次。
+    public func updateTransactionMetadataBatch(
+        _ updates: [TransactionMetadataUpdate]
+    ) async throws {
+        guard !updates.isEmpty else { return }
+        try db.execute("BEGIN IMMEDIATE")
+        do {
+            var changed = 0
+            for update in updates {
+                try db.run(
+                    "UPDATE transactions SET category_id = ?, note = ?, updated_at = ? WHERE id = ?",
+                    [
+                        update.categoryID.map { .text($0.rawValue.uuidString) } ?? .null,
+                        update.note.map { .text($0) } ?? .null,
+                        .text(ISO8601.string(from: Date())),
+                        .text(update.id.rawValue.uuidString),
+                    ]
+                )
+                changed += db.changes
+            }
+            if changed > 0 { _ = try advanceAnalysisVersionLocked() }
+            try db.execute("COMMIT")
+        } catch {
+            try? db.execute("ROLLBACK")
+            throw error
+        }
+    }
+
     public func updateTransactionMetadata(_ id: TransactionID, categoryID: CategoryID?, note: String?) async throws {
         try db.execute("BEGIN IMMEDIATE")
         do {

@@ -294,3 +294,73 @@ extension LedgerStore: ActionEnvelopeStoring {
         )
     }
 }
+
+
+// MARK: - 执行恢复（审计 P0：executing 态不能永久悬挂）
+
+extension LedgerStore {
+    /// execute 成功后**立即**把撤销数据附到 executing 态信封上。
+    ///
+    /// 为什么必须在 verify 之前落库：原先 undoJSON 只在 .verified 时写入——
+    /// 进程在"执行已生效、读回未做"之间被杀，撤销数据就永远丢了。
+    /// 附加是**无状态迁移**的写（executing 不变），只标记"副作用已发生"。
+    public func attachActionEnvelopeUndoJSON(
+        id: ActionEnvelopeID, undoJSON: String, at now: Date
+    ) async throws {
+        try db.execute("BEGIN IMMEDIATE")
+        do {
+            try db.run(
+                "UPDATE action_envelopes SET undo_json = ?, updated_at = ? WHERE id = ? AND state = 'executing'",
+                [.text(undoJSON), .text(ISO8601.string(from: now)), .text(id.rawValue.uuidString)]
+            )
+            try db.execute("COMMIT")
+        } catch {
+            try? db.execute("ROLLBACK")
+            throw error
+        }
+    }
+
+    /// 启动清扫：把卡在 .executing 的信封（进程被杀）恢复到可对账的 .failed。
+    ///   · 带 undoJSON → 副作用大概率已生效：如实说"结果未知，可尝试撤销"；
+    ///   · 不带 → 结果未知且无撤销数据：如实说"请手动核对"。
+    /// 返回恢复条数。0 恢复不抛错（没有悬挂是常态）。
+    public func sweepStaleExecutingActionEnvelopes(
+        now: Date, actor: String = "runtime"
+    ) async throws -> Int {
+        let rows = try db.rows(
+            "SELECT id, undo_json FROM action_envelopes WHERE state = 'executing'"
+        )
+        var recovered = 0
+        for row in rows {
+            guard let idText = row["id"]?.text, let id = UUID(uuidString: idText) else { continue }
+            let hasUndo = row["undo_json"]?.text != nil
+            let reason = hasUndo
+                ? "执行被中断（进程退出）：结果未知——改动可能已生效，可尝试撤销或手动核对"
+                : "执行被中断（进程退出）：结果未知且无撤销数据——请手动核对相关数据"
+            let envelope = try fetchEnvelopeLocked(id: ActionEnvelopeID(id))
+            _ = try ActionEnvelopeMachine.transition(
+                envelope!, to: .failed, at: now,
+                failureReason: reason, undoJSON: envelope!.undoJSON
+            )
+            try db.execute("BEGIN IMMEDIATE")
+            do {
+                try db.run(
+                    "UPDATE action_envelopes SET state = 'failed', failure_reason = ?, updated_at = ? WHERE id = ? AND state = 'executing'",
+                    [.text(reason), .text(ISO8601.string(from: now)), .text(idText)]
+                )
+                try db.execute("COMMIT")
+                recovered += 1
+                try insertAuditLocked(
+                    envelopeID: ActionEnvelopeID(id), event: "sweep-recovered",
+                    actor: actor,
+                    detail: hasUndo ? "中断恢复：结果未知（带撤销数据）" : "中断恢复：结果未知（无撤销数据）",
+                    at: now
+                )
+            } catch {
+                try? db.execute("ROLLBACK")
+                throw error
+            }
+        }
+        return recovered
+    }
+}

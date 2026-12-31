@@ -1607,6 +1607,12 @@ final class AppModel: RecordOrchestrationHost {
             startStoreKitUpdatesObservation()
             entitlement = await subscriptions?.currentEntitlement() ?? .free
             _ = try? await store.abandonStaleAIRuns()   // 审计收尾：清掉进程被杀留下的孤儿 running
+            // **审计 P0**：执行恢复——把卡在 executing 的动作信封恢复到可对账的 failed。
+            // 带撤销数据的可尝试撤销；不带的说"结果未知且无撤销数据，请手动核对"。
+            // 数量不为零时必须让用户看见（首页注意力候选由 ControlTower 消费失败原因）。
+            if let recovered = try? await store.sweepStaleExecutingActionEnvelopes(now: clock.now()), recovered > 0 {
+                YuzhangLog.warning("动作信封中断恢复：\(recovered) 条进入待核对")
+            }
 
             // **账本终局自检**（C-40）：跨行不一致（幽灵账/悬空关系/形状非法）不是启动阻塞项，
             // 但必须让用户与日志知道——"看起来能用、其实账不齐"是最坏的形态。

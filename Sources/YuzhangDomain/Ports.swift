@@ -141,6 +141,43 @@ public extension LedgerPort {
 /// 与记账写入是两类语义。混在一个协议里会让"记账写入"的 mock 被迫实现元数据改写。
 public protocol TransactionMetadataUpdating: Sendable {
     func updateTransactionMetadata(_ id: TransactionID, categoryID: CategoryID?, note: String?) async throws
+    /// **单事务**批量更新：要么全部生效，要么全部不动（审计 P0 原子性）。
+    /// 必须是协议要求——只在扩展里给默认实现的话，`any` 存在类型会静态派发到
+    /// 默认逐条循环，具体类型的原子覆写永远不被调用（Swift 派发陷阱，测试抓到过）。
+    func updateTransactionMetadataBatch(_ updates: [TransactionMetadataUpdate]) async throws
+}
+
+/// 批量元数据更新的**单行载荷**。`note` 是显式的：nil = 清空备注（不是"不改"）——
+/// 调用方必须带上要保留的备注原值。
+public struct TransactionMetadataUpdate: Sendable, Hashable {
+    public let id: TransactionID
+    public let categoryID: CategoryID?
+    public let note: String?
+
+    public init(id: TransactionID, categoryID: CategoryID?, note: String?) {
+        self.id = id
+        self.categoryID = categoryID
+        self.note = note
+    }
+}
+
+public enum MetadataBatchError: Error, Sendable {
+    /// 该存储未实现批量接口（降级可用，但**非原子**——执行器会如实上报）。
+    case batchUnsupported
+}
+
+extension TransactionMetadataUpdating {
+    /// 默认实现逐条走单条接口（**非原子**）——真实存储（LedgerStore）覆写为单事务。
+    /// 注意：协议已声明 batch 为 requirement，concrete 类型 override 会被派发到；
+    /// 这个默认只给测试替身/最小 conformer 兜底。
+    public func updateTransactionMetadataBatch(
+        _ updates: [TransactionMetadataUpdate]
+    ) async throws {
+        guard !updates.isEmpty else { return }
+        for update in updates {
+            try await updateTransactionMetadata(update.id, categoryID: update.categoryID, note: update.note)
+        }
+    }
 }
 
 /// 目标删除端口（S1「建目标」动作的撤销需要它，INV-22）。
