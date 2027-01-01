@@ -212,12 +212,27 @@ public struct AgentRuntimeTrace: Sendable {
     public let planningRetries: Int
     public let elapsedSeconds: Double
     public let degradedReason: String?
+    /// 多轮编排（AgentOrchestrator）实际跑了几轮；单轮路径恒为 1。
+    public let rounds: Int
+
+    public init(resumed: Bool, planningRetries: Int, elapsedSeconds: Double, degradedReason: String?, rounds: Int = 1) {
+        self.resumed = resumed
+        self.planningRetries = planningRetries
+        self.elapsedSeconds = elapsedSeconds
+        self.degradedReason = degradedReason
+        self.rounds = rounds
+    }
 }
 
 /// 运行时执行结果：AgentTurn + 观测。
 public struct AgentRunOutcome: Sendable {
     public let turn: AgentTurn
     public let trace: AgentRuntimeTrace
+
+    public init(turn: AgentTurn, trace: AgentRuntimeTrace) {
+        self.turn = turn
+        self.trace = trace
+    }
 }
 
 /// 瞬时故障判定：只有这类错误值得重试（结构性错误重试只会重复失败）。

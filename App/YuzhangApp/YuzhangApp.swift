@@ -6378,7 +6378,9 @@ final class AppModel: RecordOrchestrationHost {
                 let agentRunID = UUID()
                 currentAgentRunID.withLock { $0 = agentRunID }
                 defer { currentAgentRunID.withLock { $0 = nil } }
-                let outcome = await AgentRuntime.run(
+                // 统一编排器（审计 P2-2）：有边界的多轮循环——拿到第一轮证据后，模型可以
+                // 决定再补查（最多 2 轮 / 6 次工具调用 / 12 秒墙钟），每轮后落检查点。
+                let orchestrated = await AgentOrchestrator.run(
                     question: question,
                     availableTools: AgentTools.registry(for: snapshot),
                     // 上下文预算按**实际作答的模型**给：
@@ -6386,10 +6388,14 @@ final class AppModel: RecordOrchestrationHost {
                     //   · 端侧模型在 OS 26 / M1-M2 上只有 4,096 token → 必须收紧。
                     // 两者的共同意义不是省钱，而是**不超窗**：超窗的表现是"AI 没回答"，用户看不到原因。
                     planner: LLMAgentPlanner(gateway: gateway, contextTokens: Self.plannerContextTokens(), ledgerVersion: ledgerVersion),
-                    config: AgentRuntimeConfig(maxTotalSeconds: 12, maxPlanningRetries: 1),
+                    config: AgentOrchestratorConfig(
+                        maxRounds: 2, maxToolCalls: 6, perRoundMaxCalls: 4,
+                        maxElapsedSeconds: 12, perCallTimeoutSeconds: 8, maxPlanningRetries: 1
+                    ),
                     checkpointKey: "ask-\(question.hashValue)",
                     checkpointStore: agentCheckpoints
                 )
+                let outcome = AgentRunOutcome(turn: orchestrated.turn, trace: orchestrated.trace)
                 let turn = outcome.turn
                 // **运行留痕**（P1-4）：检查点已落盘，这里补"AI 查了什么、拿到什么"。
                 // 出问题时能复现"模型看到了什么"，而不是只剩一句最终文本。
