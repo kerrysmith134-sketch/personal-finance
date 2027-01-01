@@ -204,12 +204,16 @@ final class EvidenceBindingTests: XCTestCase {
         XCTAssertEqual(outcome.turn.toolResults.count, 1)
     }
 
+    /// 规划永远失败的 planner（**文件/类型层**，不定义在测试函数体内：
+    /// 局部类型被 `Task.detached` 闭包捕获时在 Swift 6.3 debug 运行时会触发
+    /// "freed pointer was not the last allocation" 中止——CI 实测，与业务代码无关）。
+    private struct AlwaysFailingPlanner: AgentPlanner {
+        func planTools(question: String, availableTools: [AgentTool]) async throws -> [ToolCall] { throw LLMGatewayError.providerUnavailable }
+        func composeAnswer(question: String, toolResults: [ToolResult]) async throws -> String { "" }
+    }
+
     // 第 206 轮：规划失败（还没跑工具）→ toolResults 为空仍是对的；已有的检查点结果会被带出。
     func testRuntimeKeepsResumedResultsWhenPlanningFails() async {
-        struct FailPlanner: AgentPlanner {
-            func planTools(question: String, availableTools: [AgentTool]) async throws -> [ToolCall] { throw LLMGatewayError.providerUnavailable }
-            func composeAnswer(question: String, toolResults: [ToolResult]) async throws -> String { "" }
-        }
         let store = InMemoryCheckpointStore()
         let saved = ToolResult(call: ToolCall(tool: "echo", arguments: ["v": "1"]), output: "{\"v\":1}", isError: false)
         await store.save(
@@ -217,7 +221,8 @@ final class EvidenceBindingTests: XCTestCase {
             forKey: "e3"
         )
         let outcome = await AgentRuntime.run(
-            question: "q", availableTools: tools(), planner: FailPlanner(),
+            question: "q", availableTools: tools(), planner: AlwaysFailingPlanner(),
+            config: AgentRuntimeConfig(maxTotalSeconds: 5, maxPlanningRetries: 0),
             checkpointKey: "e3", checkpointStore: store
         )
         XCTAssertFalse(outcome.turn.usedAI)
