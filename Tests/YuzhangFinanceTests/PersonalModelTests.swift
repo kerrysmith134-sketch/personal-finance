@@ -65,7 +65,7 @@ final class PersonalModelTests: XCTestCase {
         // L5
         XCTAssertEqual(model.predictive.incomeStability, 0.9, "发薪规律 → 高稳定性")
         XCTAssertNotNil(model.predictive.expenseVolatility)
-        XCTAssertEqual(model.predictive.modelVersion, "personal-model-v1")
+        XCTAssertEqual(model.predictive.modelVersion, "personal-model-v2")
     }
 
     func testInsufficientDataYieldsNoPatterns() {

@@ -203,11 +203,11 @@ public enum PersonalProfileEngine {
         let observedDays = expenseDates.first.map { max(1.0, reference.timeIntervalSince($0) / 86_400) } ?? 0
         let sufficiency = observedDays >= 90 ? "D4" : observedDays >= 60 ? "D3" : observedDays >= 14 ? "D2" : "D1"
 
-        // 固定支出（周期序列中位额）
+        // 固定支出（周期序列中位额，**摊到月**：年付订阅不能按全价计入"每月固定"）
         let fixed: Int64 = recurring.filter { $0.currency == currency && $0.kind == .recurringBill }
-            .reduce(0) { $0 + $1.medianAmountMinor }
+            .reduce(0) { SafeInt64.adding($0, PersonalModelEngine.monthlyNormalized($1)) }
         let subscriptions: Int64 = recurring.filter { $0.currency == currency && $0.kind == .subscription }
-            .reduce(0) { $0 + $1.medianAmountMinor }
+            .reduce(0) { SafeInt64.adding($0, PersonalModelEngine.monthlyNormalized($1)) }
 
         // 月均支出（按实际观察天数折算，最少 7 天）
         let totalExpense = expenses.reduce(Int64(0)) { $0 + $1.amount.minorUnits }

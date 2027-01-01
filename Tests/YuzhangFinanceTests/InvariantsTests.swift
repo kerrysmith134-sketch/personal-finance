@@ -192,7 +192,7 @@ final class InvariantsTests: XCTestCase {
         )
         XCTAssertEqual(prediction.modelVersion, "forecast-v1")
         XCTAssertEqual(prediction.snapshotID, "ledger-v3")
-        XCTAssertEqual(PersonalModelEngine.modelVersion, "personal-model-v1")
+        XCTAssertEqual(PersonalModelEngine.modelVersion, "personal-model-v2")
     }
 
     // MARK: INV-18 AI 不可用时核心记账仍可用

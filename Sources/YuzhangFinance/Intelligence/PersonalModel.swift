@@ -132,7 +132,78 @@ public enum PersonalModelEngine {
         return calendar.isDateInWeekend(date)
     }
 
-    public static let modelVersion = "personal-model-v1"
+    public static let modelVersion = "personal-model-v2"
+
+    // MARK: 置信度的统计口径（审计 §二.3：置信度必须来自统计证据）
+
+    /// 标准正态 CDF。Welch t / 单边比例检验都用它的正态近似——小样本下偏乐观，
+    /// 所以再乘一个样本量因子兜底（见 `sampleFactor`）。
+    static func normalCDF(_ x: Double) -> Double {
+        0.5 * (1 + erf(x / 2.0.squareRoot()))
+    }
+
+    /// 样本量因子 n/(n+k)：k 个样本时 0.5；样本越多越接近 1。没有它，3 个样本也能拿到 0.99。
+    static func sampleFactor(_ n: Int, half: Double = 8) -> Double {
+        Double(max(0, n)) / (Double(max(0, n)) + half)
+    }
+
+    /// 周末模式的置信度：窗口内按日汇总支出，周末日 vs 工作日做 Welch t（单边）。
+    /// 返回 nil = 证据不足（窗口内周末日 < 3 个、工作日 < 5 个，或总样本 < 10）。
+    static func weekendConfidence(
+        expenses: [Transaction], window: DateInterval, timeZone: TimeZone
+    ) -> (confidence: Double, weekendSamples: Int)? {
+        var calendar = Calendar(identifier: .gregorian); calendar.timeZone = timeZone
+        // 同一天多笔合并成"日总额"（否则一天刷 5 笔会被当成 5 个独立样本，置信度虚高）。
+        var weekendByDay: [Date: Double] = [:], weekdayByDay: [Date: Double] = [:]
+        var weekendSamples = 0
+        for t in expenses where window.contains(t.occurredAt) {
+            let day = calendar.startOfDay(for: t.occurredAt)
+            let minor = Double(t.amount.minorUnits)
+            if calendar.isDateInWeekend(day) {
+                weekendByDay[day, default: 0] += minor; weekendSamples += 1
+            } else {
+                weekdayByDay[day, default: 0] += minor
+            }
+        }
+        let weekendTotals = Array(weekendByDay.values), weekdayTotals = Array(weekdayByDay.values)
+        guard weekendTotals.count >= 3, weekdayTotals.count >= 5,
+              weekendTotals.count + weekdayTotals.count >= 10 else { return nil }
+        func stats(_ xs: [Double]) -> (mean: Double, variance: Double) {
+            let n = Double(xs.count)
+            let mean = xs.reduce(0, +) / n
+            let variance = xs.reduce(0) { $0 + ($1 - mean) * ($1 - mean) } / max(1, n - 1)
+            return (mean, variance)
+        }
+        let w = stats(weekendTotals), d = stats(weekdayTotals)
+        let seSquared = w.variance / Double(weekendTotals.count) + d.variance / Double(weekdayTotals.count)
+        let t = seSquared <= 0 ? 8 : (w.mean - d.mean) / seSquared.squareRoot()
+        let p = t <= 0 ? 0 : normalCDF(t)
+        let n = weekendTotals.count + weekdayTotals.count
+        return (min(0.95, p * sampleFactor(n)), weekendSamples)
+    }
+
+    /// 发薪后 7 天支出占比的置信度：观测占比 vs "明显偏高"的基准 35%（均匀分布下 7 天只占 ~23%）。
+    /// 返回 nil = 窗口内支出不足 10 笔。
+    static func postPaydayConfidence(sharePercent: Double, samples: Int) -> Double? {
+        guard samples >= 10 else { return nil }
+        let p = sharePercent / 100, p0 = 0.35
+        let se = (p0 * (1 - p0) / Double(samples)).squareRoot()
+        let z = se <= 0 ? 0 : (p - p0) / se
+        let cdf = z <= 0 ? 0 : normalCDF(z)
+        return min(0.9, cdf * sampleFactor(samples))
+    }
+
+    /// 收入规律置信度：按到账次数递增（3 次 ≈ 0.75，12 次 ≈ 0.9），半稳定收入打八折。
+    static func incomeRegularityConfidence(occurrences: Int, reliability: IncomeModel.Reliability) -> Double {
+        let n = Double(max(2, occurrences))
+        let base = 0.5 + 0.5 * n / (n + 3)
+        return min(0.95, base * (reliability == .salary ? 1 : 0.8))
+    }
+
+    /// 周期序列的**月均**金额（年付摊到月；此前直接把中位额相加，年付订阅被按全价计入）。
+    public static func monthlyNormalized(_ series: RecurringSeries) -> Int64 {
+        SafeInt64.convertingSaturating(Double(series.medianAmountMinor) * 30.0 / Double(max(1, series.intervalDays)))
+    }
 
     /// 组装六层模型。全部输入为确定性产物（Ledger / RecurringEngine / IncomeModel / ForecastEngine / 画像）。
     public static func build(
@@ -163,54 +234,58 @@ public enum PersonalModelEngine {
             currency: currency
         )
 
-        // L2 行为模式：来自画像引擎的确定性结论，逐条带证据数与置信度
+        // L2 行为模式：每条都带**窗口内**真实样本数与统计置信度。
+        // 用户否决过（撤销）的 key 不再重新断言——同一组证据不能把用户收回的结论学回来。
+        let revokedKeys = Set(memories.filter(\.isRevoked).map(\.key))
+        let scope = 90
+        let window = DateInterval(
+            start: reference.addingTimeInterval(-Double(scope) * 86_400), end: reference
+        )
+        let windowExpenses = confirmed.filter {
+            $0.type == .expense && $0.amount.currency == currency && window.contains($0.occurredAt)
+        }
         var patterns: [BehavioralPattern] = []
         if let profile {
-            if let weekend = profile.weekendIntensity, weekend >= 1.3 {
-                // 证据数 = 窗口内**真实**的周末支出笔数（不是 observedDays/7 的推导值——
-                // 观察天数长但有效交易少时，旧公式会给出虚高的"证据"）。
-                let weekendEvidence = confirmed.filter {
-                    $0.type == .expense && Self.isWeekend($0.occurredAt, timeZone: timeZone)
-                }.count
+            if let weekend = profile.weekendIntensity, weekend >= 1.3, !revokedKeys.contains("pattern.spending.weekend"),
+               let stat = weekendConfidence(expenses: windowExpenses, window: window, timeZone: timeZone) {
                 patterns.append(BehavioralPattern(
                     key: "pattern.spending.weekend",
-                    statement: String(format: "周末日均消费是工作日的 %.1f 倍", weekend),
-                    evidenceCount: weekendEvidence,
-                    confidence: min(0.95, 0.5 + Double(observedDays) / 180.0),
-                    scopeDays: 90, lastObservedAt: reference
+                    statement: String(format: "周末日均消费是工作日的 %.1f 倍（近 %d 天 %d 笔周末支出）", weekend, scope, stat.weekendSamples),
+                    evidenceCount: stat.weekendSamples,
+                    confidence: stat.confidence,
+                    scopeDays: scope, lastObservedAt: reference
                 ))
             }
-            if let post = profile.postPayday7dSharePercent, post >= 50 {
-                // 证据数 = 窗口内支出的**真实笔数**（发薪日精确定位需要逐笔收入日期，
-                // 这里以窗口支出总数作为该模式的有效样本下界——诚实但不虚构）。
-                let windowEvidence = confirmed.filter {
-                    $0.type == .expense
-                        && reference.timeIntervalSince($0.occurredAt) <= 90 * 86_400
-                }.count
+            if let post = profile.postPayday7dSharePercent, post >= 50,
+               !revokedKeys.contains("pattern.spending.postPayday"),
+               let confidence = postPaydayConfidence(sharePercent: post, samples: windowExpenses.count) {
                 patterns.append(BehavioralPattern(
                     key: "pattern.spending.postPayday",
-                    statement: String(format: "发薪后 7 天花掉当月 %.0f%% 的支出", post),
-                    evidenceCount: windowEvidence,
-                    confidence: min(0.9, 0.4 + Double(observedDays) / 180.0),
-                    scopeDays: 90, lastObservedAt: reference
+                    statement: String(format: "发薪后 7 天花掉当月 %.0f%% 的支出（近 %d 天 %d 笔）", post, scope, windowExpenses.count),
+                    evidenceCount: windowExpenses.count,
+                    confidence: confidence,
+                    scopeDays: scope, lastObservedAt: reference
                 ))
             }
-            if let top = profile.topMerchants.first, top.count >= 3 {
+            if let top = profile.topMerchants.first, top.count >= 3, !revokedKeys.contains("pattern.merchant.top") {
+                // 与第二名拉开差距才算"最大"；差距 1 笔时打八五折。
+                let second = profile.topMerchants.dropFirst().first
+                let margin = second.map { top.count - $0.count } ?? Int.max
                 patterns.append(BehavioralPattern(
                     key: "pattern.merchant.top",
-                    statement: "最大支出商户：\(top.name)（\(top.count) 笔）",
+                    statement: "最大支出商户：\(top.name)（近 90 天 \(top.count) 笔）",
                     evidenceCount: top.count,
-                    confidence: min(0.95, 0.4 + Double(top.count) / 20.0),
-                    scopeDays: 90, lastObservedAt: reference
+                    confidence: min(0.95, 0.4 + Double(top.count) / 20.0) * (margin >= 2 ? 1 : 0.85),
+                    scopeDays: scope, lastObservedAt: reference
                 ))
             }
         }
-        if let income = incomeModel, income.reliability != .irregular {
+        if let income = incomeModel, income.reliability != .irregular, !revokedKeys.contains("pattern.income.regular") {
             patterns.append(BehavioralPattern(
                 key: "pattern.income.regular",
-                statement: "收入按约 \(income.medianIntervalDays) 天周期规律到账",
+                statement: String(format: "收入按约 %d 天周期规律到账（已观察到 %d 次）", income.medianIntervalDays, max(2, income.occurrences)),
                 evidenceCount: max(2, income.occurrences),
-                confidence: income.reliability == .salary ? 0.9 : 0.65,
+                confidence: incomeRegularityConfidence(occurrences: income.occurrences, reliability: income.reliability),
                 scopeDays: 180, lastObservedAt: income.nextExpectedAt
             ))
         }
@@ -243,8 +318,9 @@ public enum PersonalModelEngine {
             guard let forecast, forecast.p50Minor > 0 else { return nil }
             return Double(forecast.p90Minor - forecast.p10Minor) / Double(forecast.p50Minor)
         }()
+        // **月均**口径：年付订阅摊到月（此前直接相加，¥1,200/年 被当成每月 ¥1,200）。
         let recurringTotal = recurring.filter { $0.currency == currency }
-            .reduce(Int64(0)) { $0 + $1.medianAmountMinor }
+            .reduce(Int64(0)) { SafeInt64.adding($0, monthlyNormalized($1)) }
         let goalMonthly = goals.reduce(Int64(0)) { sum, goal in
             sum + (GoalEngine.progress(goal: goal, transactions: transactions, reference: reference)
                 .requiredMonthlyMinor ?? 0)
