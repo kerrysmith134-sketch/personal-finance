@@ -141,6 +141,24 @@ struct LiabilityScreen: View {
                     .font(YZTypography.micro)
                     .foregroundStyle(.secondary)
             }
+            // 债务优化对比（审计 P1-9）：同样的额外月供，雪崩/雪球 vs 只还最低差多少
+            if case .plans(let plans) = model.debtOptimization, plans.interestSavedMinor > 0 {
+                VStack(alignment: .leading, spacing: 4) {
+                    YZSectionHeader("同样多的钱，这样还更省", systemImage: "arrow.triangle.branch", subtitle: "按你登记的余额、利率、最低还款逐月推演")
+                    Text("推荐：\(plans.recommended.title)——比只还最低省 \(YZMoney.format(minor: plans.interestSavedMinor)) 利息、早 \(plans.monthsSaved) 个月还清")
+                        .font(YZTypography.meta)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("雪崩 \(plans.avalanche.monthsToDebtFree) 个月 / 利息 \(YZMoney.format(minor: plans.avalanche.totalInterestMinor)) · 雪球 \(plans.snowball.monthsToDebtFree) 个月 / 利息 \(YZMoney.format(minor: plans.snowball.totalInterestMinor)) · 只还最低 \(plans.baseline.monthsToDebtFree) 个月 / 利息 \(YZMoney.format(minor: plans.baseline.totalInterestMinor))")
+                        .font(YZTypography.micro)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } else if case .neverPaysOff(let debt, let shortfall) = model.debtOptimization {
+                YZRiskIndicator(
+                    level: .risk, title: "这样还永远还不清：\(debt)",
+                    detail: "每月最低还款加起来还不够付利息（每月差 \(YZMoney.format(minor: shortfall))）"
+                )
+            }
         } header: {
             Text("还债规划")
         } footer: {

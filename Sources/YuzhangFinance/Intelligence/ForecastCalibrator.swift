@@ -60,6 +60,21 @@ public struct CalibratedForecast: Hashable, Sendable {
     public let reliability: ForecastScorecard.Reliability?
     /// 给用户看的一句话（含置信度）。
     public let label: String
+
+    public init(
+        p10Minor: Int64, p50Minor: Int64, p90Minor: Int64, rawP50Minor: Int64,
+        intervalFactor: Double, biasAppliedPercent: Double,
+        reliability: ForecastScorecard.Reliability?, label: String
+    ) {
+        self.p10Minor = p10Minor
+        self.p50Minor = p50Minor
+        self.p90Minor = p90Minor
+        self.rawP50Minor = rawP50Minor
+        self.intervalFactor = intervalFactor
+        self.biasAppliedPercent = biasAppliedPercent
+        self.reliability = reliability
+        self.label = label
+    }
 }
 
 public enum ForecastCalibrator {

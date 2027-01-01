@@ -2938,10 +2938,90 @@ final class AppModel: RecordOrchestrationHost {
         learnedMappings = await readLedger("学到的分类映射", fallback: []) { try await store.fetchLearnedMappings() }
         didCompleteFirstRefresh = true
 
+        // 统一财务智能快照 + 预测校准（审计 P1-1/P1-10）：财务页四层读这一份。
+        rebuildIntelligenceSnapshot()
+        await recordAndEvaluateForecast()
+
         // U5 秘书语气：云端可用时把「今天」前 3 条的措辞升级为贴心口吻。
         // 数字全部来自引擎（Numeric Firewall 验证，出现新数字即退回原文）；
         // 无 Key / 离线用户拿原文——措辞朴素但数字一样准（INV-18）。
         await upgradeSecretaryVoiceIfCloud()
+    }
+
+    // MARK: - 统一智能快照 + 预测校准（审计 P1-1 / P1-10）
+
+    /// 由当前账本状态重建统一快照（纯确定性；不读库）。
+    @MainActor
+    private func rebuildIntelligenceSnapshot() {
+        let now = Date()
+        let aggregates = LedgerAggregates(transactions: transactions, currency: .cny, calendar: calendar)
+        let context = LedgerIntelligenceSnapshot.Context(
+            categories: categories,
+            plans: recurringPlans,
+            goals: goalProgress.map(\.progress),
+            liabilities: liabilityPortfolio?.liabilities ?? [],
+            liquidMinor: sheet?.liquidAssetsMinor
+                ?? financialSnapshot.flatMap { ($0.ledgerVersion == ledgerVersion && $0.ledgerGeneration == ledgerGeneration) ? $0.cashTotalMinor : nil }
+                ?? financialSnapshot?.cashTotalMinor ?? 0,
+            bufferMinor: bufferMinor,
+            merchantNames: merchantNames,
+            horizonDays: 90
+        )
+        intelligenceSnapshot = LedgerIntelligenceSnapshot.build(
+            aggregates: aggregates, context: context, ledgerVersion: ledgerVersion,
+            ledgerGeneration: ledgerGeneration, integrity: integritySummary, reference: now, now: now
+        )
+        forecastScorecard = ForecastCalibrator.scorecard(records: forecastRecords)
+        if let forecast {
+            calibratedForecast = ForecastCalibrator.calibrate(
+                p10Minor: forecast.p10Minor, p50Minor: forecast.p50Minor, p90Minor: forecast.p90Minor,
+                scorecard: forecastScorecard
+            )
+        } else {
+            calibratedForecast = nil
+        }
+    }
+
+    /// 预测留痕生命周期：先回填到期记录（实际净支出，与预测同一口径），再记今天第一条。
+    @MainActor
+    private func recordAndEvaluateForecast() async {
+        guard let store = readyStore() else { return }
+        let now = Date()
+        let existing = await readLedger("预测留痕", fallback: forecastRecords) { try await store.fetchForecastRecords(limit: 180) }
+        for record in existing where !record.isEvaluated && record.isMatured(at: now) {
+            let period = DateInterval(start: record.madeAt, duration: Double(record.horizonDays) * 86_400)
+            let actual = ForecastEngine.actualNetExpense(transactions: transactions, currency: .cny, period: period)
+            do {
+                _ = try await store.markForecastEvaluated(id: record.id, actualMinor: actual, at: now)
+            } catch {
+                YuzhangLog.warning("预测回填失败（下次刷新重试）：\(error)")
+            }
+        }
+        if let forecast, ledgerVersion > 0, let first = transactions.map(\.occurredAt).min() {
+            let ageDays = Int(max(0, now.timeIntervalSince(first) / 86_400))
+            let perDay = ageDays > 0 ? Double(transactions.count) / Double(ageDays) : Double(transactions.count)
+            let segment = ForecastCalibrator.segmentKey(
+                incomeRegularity: intelligenceSnapshot?.income.regularity,
+                transactionsPerDay: perDay, ledgerAgeDays: ageDays
+            )
+            let prior = DateInterval(start: now.addingTimeInterval(-Double(forecast.days) * 86_400), duration: Double(forecast.days) * 86_400)
+            let baseline = ForecastEngine.actualNetExpense(transactions: transactions, currency: .cny, period: prior)
+            let record = ForecastRecord(
+                id: ForecastRecordDay.key(for: now, calendar: calendar), madeAt: now,
+                horizonDays: forecast.days, currency: "CNY",
+                p10Minor: forecast.p10Minor, p50Minor: forecast.p50Minor, p90Minor: forecast.p90Minor,
+                baselineMinor: baseline > 0 ? baseline : nil,
+                ledgerVersion: ledgerVersion, inputSnapshot: forecast.inputSnapshot,
+                modelVersion: forecast.modelVersion, segment: segment
+            )
+            do {
+                _ = try await store.recordForecastIfAbsent(record)
+            } catch {
+                YuzhangLog.warning("预测留痕写入失败（下次刷新重试）：\(error)")
+            }
+        }
+        forecastRecords = await readLedger("预测留痕", fallback: existing) { try await store.fetchForecastRecords(limit: 180) }
+        forecastScorecard = ForecastCalibrator.scorecard(records: forecastRecords)
     }
 
     /// U5 秘书语气：重述「今天」队列条目（只动 title/detail 的说法，不动数字与身份字段）。
@@ -3874,6 +3954,17 @@ final class AppModel: RecordOrchestrationHost {
     private(set) var verifiedSavings: [VerifiedSaving] = []
     /// 收入建模（IncomeModelEngine）
     private(set) var incomeModel: IncomeModel?
+    /// 统一财务智能快照（审计 P1-1）：财务页四层只读这一份（收入 / 支出结构 / 承诺 /
+    /// 三条现金路径 / 风险 / 多目标），绑定账本版本与完整性。
+    private(set) var intelligenceSnapshot: LedgerIntelligenceSnapshot?
+    /// 预测校准记分卡（审计 P1-10）：只吃**已到期并回填**的留痕。
+    private(set) var forecastScorecard: ForecastScorecard?
+    /// 校准后的支出预测（区间按覆盖率放宽、中位数按偏差收缩）。
+    private(set) var calibratedForecast: CalibratedForecast?
+    /// 预测留痕（最近 180 条）。
+    private(set) var forecastRecords: [ForecastRecord] = []
+    /// 债务优化对比（审计 P1-9）：雪崩 / 雪球 / 只还最低，省多少利息、早几个月。
+    private(set) var debtOptimization: DebtEngine.DebtOptimizationOutcome?
     /// 本周回顾（WeeklyReviewEngine，按需拉取）
     ///
     /// 返回 nil = **账本不完整**，不给周报（周报里有真金额，和情景/时间线一样
@@ -4413,24 +4504,44 @@ final class AppModel: RecordOrchestrationHost {
         }
         liabilityStatements = statementsByAccount
         await scheduleLiabilityReminders()
-        guard debtBudgetMinor > 0 else {
-            debtPayoffPlan = nil
-            return
-        }
         let aprByAccount = Dictionary(
             terms.map { ($0.accountID, $0.aprBps) }, uniquingKeysWith: { first, _ in first }
         )
-        let inputs = portfolio.liabilities.map { snapshot in
-            DebtPayoffInput(
-                accountID: snapshot.accountID,
-                outstandingMinor: snapshot.outstandingMinor,
-                aprBps: aprByAccount[snapshot.accountID] ?? 0,
+        // 债务优化对比（审计 P1-9）：雪崩 / 雪球 / 只还最低——省多少利息、早几个月。
+        // 没有预算也照算（额外还款 0 = 只还最低的基线），只是不显示"省多少"。
+        let obligations = portfolio.liabilities.filter { $0.outstandingMinor > 0 && $0.currency == .cny }.map { snapshot in
+            DebtEngine.DebtObligation(
+                name: accountNameForSnapshot(snapshot.accountID),
+                balanceMinor: snapshot.outstandingMinor,
+                annualRatePercent: Double(aprByAccount[snapshot.accountID] ?? 0) / 100,
                 minimumPaymentMinor: snapshot.minimumPaymentDueMinor
             )
         }
-        debtPayoffPlan = DebtPayoffPlanner.plan(
-            liabilities: inputs, monthlyBudgetMinor: debtBudgetMinor, strategy: debtStrategy
+        let minimums = obligations.reduce(Int64(0)) { $0 + max(0, $1.minimumPaymentMinor) }
+        debtOptimization = obligations.isEmpty ? nil : DebtEngine.optimize(
+            debts: obligations, extraMonthlyMinor: max(0, debtBudgetMinor - minimums)
         )
+        if debtBudgetMinor > 0 {
+            let inputs = portfolio.liabilities.map { snapshot in
+                DebtPayoffInput(
+                    accountID: snapshot.accountID,
+                    outstandingMinor: snapshot.outstandingMinor,
+                    aprBps: aprByAccount[snapshot.accountID] ?? 0,
+                    minimumPaymentMinor: snapshot.minimumPaymentDueMinor
+                )
+            }
+            debtPayoffPlan = DebtPayoffPlanner.plan(
+                liabilities: inputs, monthlyBudgetMinor: debtBudgetMinor, strategy: debtStrategy
+            )
+        } else {
+            debtPayoffPlan = nil
+        }
+        rebuildIntelligenceSnapshot()
+    }
+
+    /// 负债账户显示名（用于优化方案的"先还哪笔"）。
+    private func accountNameForSnapshot(_ accountID: AccountID) -> String {
+        accounts.first { $0.id == accountID }?.name ?? "负债账户"
     }
 
     @MainActor
@@ -7188,6 +7299,12 @@ struct RootView: View {
                     .buttonStyle(.plain)
                     .padding(.horizontal, YZSpacing.large)
 
+                    // 第一层：整体财务健康状况（审计 P4：层级清楚，先回答"我现在怎么样"）
+                    intelligenceHealthCard
+                    // 第二层：未来 90 天的关键风险（每条带数字证据；健康账本不出声）
+                    intelligenceRiskSection
+                    // 第三层：事件驱动现金流（基准/压力/上行）+ 资产负债
+                    eventCashflowCard
                     financialStateCard
                     NavigationLink {
                         LiabilityScreen()
@@ -8738,6 +8855,149 @@ struct RootView: View {
         }
     }
 
+    // MARK: - 财务页四层（审计 P4 / P1-f）：统一快照驱动
+
+    /// 第一层：财务健康（确定性分级 + 逐条理由，不是黑箱分数）。
+    @ViewBuilder
+    private var intelligenceHealthCard: some View {
+        if let snapshot = model.intelligenceSnapshot {
+            let level: YZSemanticLevel = {
+                switch snapshot.health.level {
+                case .strong, .healthy: return .healthy
+                case .attention: return .attention
+                case .atRisk: return .risk
+                case .unknownLevel: return .neutral
+                }
+            }()
+            VStack(alignment: .leading, spacing: YZSpacing.medium) {
+                YZSectionHeader(
+                    "财务健康：\(snapshot.health.level.rawValue)",
+                    systemImage: level.systemImage,
+                    subtitle: snapshot.health.reasons.joined(separator: "；"),
+                    tint: YZSemanticColor.foreground(level)
+                )
+                // 指标格：月均可存 / 收入规律 / 固定承诺 / 可变支出
+                HStack(alignment: .top, spacing: YZSpacing.large) {
+                    YZFinancialMetric(
+                        title: "每月能存",
+                        amount: snapshot.expense.hasEnoughData && snapshot.income.regularity != .insufficientData
+                            ? YZMoney.format(minor: max(0, (snapshot.income.monthlyAverageMinor ?? 0) - (snapshot.expense.monthlyExpenseMinor ?? 0)))
+                            : "还看不出来",
+                        caption: snapshot.income.regularity == .irregular ? "收入不规律，不按月均编数" : "规律收入月均 − 月均支出",
+                        level: .healthy
+                    )
+                    YZFinancialMetric(
+                        title: "月均支出",
+                        amount: snapshot.expense.monthlyExpenseMinor.map { YZMoney.format(minor: (($0 / 100) * 100)) } ?? "记录中",
+                        caption: snapshot.expense.monthlyExpenseMinor == nil ? "记账不满一个月" : "固定 \(YZMoney.format(minor: snapshot.expense.committedMonthlyMinor)) · 可变 \(YZMoney.format(minor: (snapshot.expense.variableMonthlyMinor ?? 0) / 100 * 100))",
+                        level: .neutral
+                    )
+                }
+                if !snapshot.income.evidence.isEmpty || !snapshot.expense.evidence.isEmpty {
+                    YZEvidencePanel(rows: snapshot.income.evidence + snapshot.expense.evidence, title: "这些数字怎么来的")
+                }
+            }
+            .padding(YZSpacing.large)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.background.secondary, in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
+            .padding(.horizontal, YZSpacing.large)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("finance-health-card")
+            .accessibilityLabel("财务健康 \(snapshot.health.level.rawValue)")
+        }
+    }
+
+    /// 第二层：未来 90 天风险（有限条目；每条数字证据；健康账本不出声或只留信息级提示）。
+    @ViewBuilder
+    private var intelligenceRiskSection: some View {
+        if let snapshot = model.intelligenceSnapshot, !snapshot.risks.isEmpty {
+            VStack(alignment: .leading, spacing: YZSpacing.small) {
+                YZSectionHeader("未来 90 天要留意的事", systemImage: "exclamationmark.shield", subtitle: "每条都带数字依据")
+                ForEach(Array(snapshot.risks.prefix(4).enumerated()), id: \.offset) { _, risk in
+                    YZRiskIndicator(level: Self.semanticLevel(for: risk.severity), title: risk.title, detail: risk.detail)
+                }
+            }
+            .padding(YZSpacing.large)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.background.secondary, in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
+            .padding(.horizontal, YZSpacing.large)
+            .accessibilityIdentifier("finance-risk-section")
+        }
+    }
+
+    /// 第三层：事件驱动现金流（基准 / 压力 / 上行）——按日期推演，露出"发薪前那几天"。
+    @ViewBuilder
+    private var eventCashflowCard: some View {
+        if let snapshot = model.intelligenceSnapshot, !snapshot.scenarios.isEmpty {
+            let base = snapshot.scenarios.first { $0.kind == .base }
+            let stress = snapshot.scenarios.first { $0.kind == .stress }
+            let upside = snapshot.scenarios.first { $0.kind == .upside }
+            VStack(alignment: .leading, spacing: YZSpacing.medium) {
+                YZSectionHeader(
+                    "未来 90 天现金流：按日期推演",
+                    systemImage: "calendar.badge.clock",
+                    subtitle: "工资哪天到、房贷哪天扣——按事件走，不是把净额平摊到每天"
+                )
+                HStack(alignment: .top, spacing: YZSpacing.large) {
+                    scenarioMetric("基准", base)
+                    scenarioMetric("压力", stress)
+                    scenarioMetric("上行", upside)
+                }
+                if let stress, let first = stress.simulation.firstBreachDate {
+                    YZRiskIndicator(
+                        level: .risk, title: "压力情景下会在 \(Self.shortDateLabel(first)) 透支",
+                        detail: "最低 \(YZMoney.format(minor: stress.simulation.minimum.balanceMinor))；假设：\(stress.assumptions.explanation)"
+                    )
+                } else if let base, !base.simulation.riskDates.isEmpty {
+                    YZRiskIndicator(
+                        level: .attention, title: "有 \(base.simulation.riskDates.count) 天余额低于安全底线",
+                        detail: "最低 \(YZMoney.format(minor: base.simulation.minimum.balanceMinor))（\(Self.shortDateLabel(base.simulation.minimum.date))）"
+                    )
+                }
+                if let base, !base.simulation.evidence.isEmpty {
+                    YZEvidencePanel(rows: base.simulation.evidence, title: "最近的日期化事件")
+                }
+                if let plan = snapshot.goalPlan {
+                    Divider()
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(plan.feasible ? "目标一起看：都来得及" : "目标一起看：有 \(plan.allocations.filter { !$0.feasible }.count) 个来不及")
+                            .font(YZTypography.meta.weight(.semibold))
+                        Text(plan.conclusion)
+                            .font(YZTypography.micro)
+                            .foregroundStyle(plan.feasible ? Color.secondary : YZSemanticColor.foreground(.attention))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            .padding(YZSpacing.large)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.background.secondary, in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
+            .padding(.horizontal, YZSpacing.large)
+            .accessibilityIdentifier("finance-cashflow-card")
+        }
+    }
+
+    @ViewBuilder
+    private func scenarioMetric(_ title: String, _ scenario: CashflowScenario?) -> some View {
+        if let scenario {
+            let min = scenario.simulation.minimum.balanceMinor
+            YZFinancialMetric(
+                title: title,
+                amount: YZMoney.format(minor: min),
+                caption: "最低（\(Self.shortDateLabel(scenario.simulation.minimum.date))）",
+                level: min < 0 ? .risk : (scenario.kind == .stress ? .attention : .neutral)
+            )
+        }
+    }
+
+    nonisolated static func semanticLevel(for severity: FinancialRisk.Severity) -> YZSemanticLevel {
+        switch severity {
+        case .high: return .risk
+        case .medium: return .attention
+        case .info: return .info
+        }
+    }
+
     /// 第四层：趋势与目标。预测与目标是同一类「往后看」的信息，合并为一张卡。
     @ViewBuilder
     private var trendAndGoalsSection: some View {
@@ -8762,17 +9022,23 @@ struct RootView: View {
                 ProLockedCard(feature: .advancedAnalysis)
             } else if let forecast = model.forecast {
                 let flow = model.cashflow(for: .month)
-                let projectedNet = flow.incomeMinor - forecast.p50Minor
+                let calibrated = model.calibratedForecast
+                let shown = calibrated ?? CalibratedForecast(
+                    p10Minor: forecast.p10Minor, p50Minor: forecast.p50Minor, p90Minor: forecast.p90Minor,
+                    rawP50Minor: forecast.p50Minor, intervalFactor: 1, biasAppliedPercent: 0,
+                    reliability: nil, label: ""
+                )
+                let projectedNet = flow.incomeMinor - shown.p50Minor
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text("约 " + YZMoney.format(minor: forecast.p50Minor, approximate: true))
+                        Text("约 " + YZMoney.format(minor: shown.p50Minor, approximate: true))
                             .font(.title3.weight(.semibold)).monospacedDigit()
                         Text("本月预计支出").font(YZTypography.meta).foregroundStyle(.secondary)
                     }
                     // 区间可信度门槛：p10 过低（数据稀疏、波动过大）时只报 P50，不展示荒诞区间
-                    if forecast.p10Minor >= forecast.p50Minor * 2 / 5 {
-                        Text("区间 " + YZMoney.format(minor: forecast.p10Minor, approximate: true)
-                             + "–" + YZMoney.format(minor: forecast.p90Minor, approximate: true)
+                    if shown.p10Minor >= shown.p50Minor * 2 / 5 {
+                        Text("区间 " + YZMoney.format(minor: shown.p10Minor, approximate: true)
+                             + "–" + YZMoney.format(minor: shown.p90Minor, approximate: true)
                              + " · 预计结余 约 " + YZMoney.format(minor: projectedNet, approximate: true))
                             .font(YZTypography.meta).foregroundStyle(.secondary)
                     } else {
@@ -8780,7 +9046,23 @@ struct RootView: View {
                              + " · 记账天数越多，区间越准")
                             .font(YZTypography.meta).foregroundStyle(.secondary)
                     }
+                    // 校准闭环（审计 P1-10）：预测可靠不可靠，用"到期对账"的结果说话
+                    if !shown.label.isEmpty {
+                        let level: YZSemanticLevel = {
+                            switch shown.reliability {
+                            case .reliable?: return .healthy
+                            case .biased?, .underCovered?: return .attention
+                            case .unreliable?: return .risk
+                            default: return .info
+                            }
+                        }()
+                        Label(shown.label, systemImage: level.systemImage)
+                            .font(YZTypography.micro)
+                            .foregroundStyle(YZSemanticColor.foreground(level))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
+                .accessibilityIdentifier("finance-forecast-card")
                 .padding(YZSpacing.large)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(.background.secondary, in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))

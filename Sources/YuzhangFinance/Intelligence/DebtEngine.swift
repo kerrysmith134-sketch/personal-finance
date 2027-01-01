@@ -168,7 +168,7 @@ public enum DebtEngine {
     }
 
     /// 一条完整的还款路径：月供怎么分、几个月还清、总共付多少利息。
-    public struct DebtPayoffPlan: Hashable, Sendable {
+    public struct PayoffPath: Hashable, Sendable {
         public let strategy: PayoffStrategy?
         /// nil = 只还最低（基线）。
         public let extraMonthlyMinor: Int64
@@ -181,9 +181,9 @@ public enum DebtEngine {
 
     public enum DebtOptimizationOutcome: Hashable, Sendable {
         public struct Plans: Hashable, Sendable {
-            public let baseline: DebtPayoffPlan
-            public let avalanche: DebtPayoffPlan
-            public let snowball: DebtPayoffPlan
+            public let baseline: PayoffPath
+            public let avalanche: PayoffPath
+            public let snowball: PayoffPath
             /// 数学上省利息更多的那个（相等时取还清更快的）。
             public let recommended: PayoffStrategy
             public let interestSavedMinor: Int64
@@ -234,7 +234,7 @@ public enum DebtEngine {
     /// 已还清债务的最低月供从**下个月**起滚入额外池（雪球效应）。
     static func simulate(
         _ debts: [DebtObligation], extra: Int64, strategy: PayoffStrategy?, maxMonths: Int
-    ) -> DebtPayoffPlan? {
+    ) -> PayoffPath? {
         guard debts.count <= 50,
               debts.allSatisfy({ $0.annualRatePercent.isFinite && $0.annualRatePercent >= 0 && $0.annualRatePercent <= 1_000 })
         else { return nil }
@@ -287,7 +287,7 @@ public enum DebtEngine {
         let interestMinor = SafeInt64.convertingSaturating(totalInterest.rounded())
         let steps = debts.indices.compactMap { i in paidOff[i].map { DebtPayoffStep(name: debts[i].name, paidOffAtMonth: $0) } }
             .sorted { $0.paidOffAtMonth < $1.paidOffAtMonth }
-        return DebtPayoffPlan(
+        return PayoffPath(
             strategy: strategy, extraMonthlyMinor: extra, monthsToDebtFree: month,
             totalInterestMinor: interestMinor, totalPaidMinor: SafeInt64.adding(principal, interestMinor),
             order: order, paidOffAt: steps
