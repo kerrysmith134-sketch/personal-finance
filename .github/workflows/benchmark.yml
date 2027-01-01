@@ -35,4 +35,4 @@ jobs:
         # 管道的退出码取 `tail` 的 0 —— 基准挂了也会报绿。
         shell: bash -o pipefail {0}
         # tail 留够：失败时要能看到 swift 编译错误或断言行，而不只是最后 20 行测试摘要。
-        run: swift test --filter LongBenchmark 2>&1 | tail -80
+        run: swift test --disable-swift-testing --filter LongBenchmark 2>&1 | tail -80

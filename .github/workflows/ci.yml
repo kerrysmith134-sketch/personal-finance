@@ -34,7 +34,9 @@ jobs:
         run: swift build -v
 
       - name: Test
-        run: swift test -v
+        # 项目只用 XCTest；CI runner 上 Swift Testing 的入口进程（0 条用例）会偶发
+        # "freed pointer was not the last allocation" + signal 6（工具链/runner 问题）→ 关掉它。
+        run: swift test --disable-swift-testing -v
 
       - name: Strict concurrency check
         run: swift build -Xswiftc -strict-concurrency=complete
@@ -156,7 +158,7 @@ jobs:
       # 自包含包：不进主 workspace，单独构建测试（部署形态见 Services/Relay/README.md）
       - name: Test
         working-directory: Services/Relay
-        run: swift test
+        run: swift test --disable-swift-testing
 
 
   gate:

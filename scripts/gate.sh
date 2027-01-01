@@ -35,7 +35,9 @@ tail -1 "$LOG_DIR/build.log"
 
 # ---------- 测试 ----------
 step "测试"
-if ! swift test > "$LOG_DIR/test.log" 2>&1; then
+# --disable-swift-testing：项目只用 XCTest；CI runner 上 Swift Testing 入口进程会偶发
+# "freed pointer was not the last allocation" + signal 6（与代码无关的工具链/runner 问题）。
+if ! swift test --disable-swift-testing > "$LOG_DIR/test.log" 2>&1; then
   grep -E "error: -\[|Executed [0-9]+ tests, with [1-9]" "$LOG_DIR/test.log" | tail -20
   fail "测试失败（见上）"
 fi

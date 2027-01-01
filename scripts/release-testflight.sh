@@ -45,7 +45,7 @@ if [[ -z "${ASC_KEY_ID:-}" ]]; then
 fi
 
 step "全量测试（发布门禁）"
-swift test 2>&1 | tail -3
+swift test --disable-swift-testing 2>&1 | tail -3
 
 step "重新生成 Xcode 工程"
 (cd App && "$XCODEGEN" generate)
