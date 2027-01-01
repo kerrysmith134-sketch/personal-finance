@@ -52,7 +52,10 @@ public enum ErrorCopy {
         //   英文："The operation couldn't be completed. (Module.Type error 0.)"
         //   中文："未能完成操作。（Module.Type错误0。）"
         // 两种都带模块名/类型名，绝不能漏给用户（测试不赌机器 locale，见 ErrorCopyTests）。
-        if described.contains("couldn't be completed")
+        // 注意英文串里的撇号可能是弯引号（’ U+2019，"couldn’t"）——CI 的英文环境就是它，
+        // 只比对直引号会漏判并把类型名漏给用户 → 先归一化撇号再判。
+        let normalized = described.replacingOccurrences(of: "\u{2019}", with: "'")
+        if normalized.contains("couldn't be completed")
             || described.contains("未能完成操作") {
             return "操作没完成，请重试；如果一直这样，把日志发给我们"
         }

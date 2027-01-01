@@ -61,6 +61,19 @@ final class ErrorCopyTests: XCTestCase {
         XCTAssertTrue(text.contains(where: { $0.isCJK }), text)
     }
 
+    /// 英文桥接串用弯撇号（"couldn’t"，U+2019）时同样要拦下——CI 的英文环境就是这个形态，
+    /// 只比对直撇号会把 "(Module.Type error 1.)" 漏给用户。
+    func testBridgePlaceholderWithCurlyApostropheIsReplaced() {
+        let error = NSError(
+            domain: "yuzhang.test", code: 1,
+            userInfo: [NSLocalizedDescriptionKey: "The operation couldn\u{2019}t be completed. (YuzhangProduct.OpaqueFixture error 1.)"]
+        )
+        let text = ErrorCopy.message(for: error)
+        XCTAssertFalse(text.contains("OpaqueFixture"), text)
+        XCTAssertFalse(text.contains("couldn\u{2019}t be completed"), text)
+        XCTAssertTrue(text.contains("操作没完成"), text)
+    }
+
     /// 带自定义中文描述的 NSError：尊重它（不要把所有错误都吞成兜底话术）。
     func testCustomNSErrorDescriptionIsRespected() {
         let error = NSError(
