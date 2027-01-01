@@ -51,7 +51,10 @@ public final class PCCModelsProvider: LLMGateway, @unchecked Sendable {
     // MARK: 探测
 
     public static func systemAvailability() -> PCCAvailability {
-        #if canImport(FoundationModels)
+        // PCC（PrivateCloudComputeLanguageModel）是 iOS 27 SDK 才有的类型：
+        // 旧工具链（如 CI 的 Xcode 26.3）里 `canImport(FoundationModels)` 为真、但该类型不存在，
+        // 编译会直接失败 → 用编译器版本守卫；旧工具链一律如实回"系统太旧"。
+        #if canImport(FoundationModels) && swift(>=6.4)
         if #available(iOS 27.0, macOS 27.0, *) {
             let model = PrivateCloudComputeLanguageModel()
             switch model.availability {
@@ -92,7 +95,7 @@ public final class PCCModelsProvider: LLMGateway, @unchecked Sendable {
         guard availabilityProbe().isAvailable else {
             throw LLMGatewayError.providerUnavailable
         }
-        #if canImport(FoundationModels)
+        #if canImport(FoundationModels) && swift(>=6.4)
         if #available(iOS 27.0, macOS 27.0, *) {
             return try await generateWithPCC(request: request)
         }
@@ -100,7 +103,7 @@ public final class PCCModelsProvider: LLMGateway, @unchecked Sendable {
         throw LLMGatewayError.providerUnavailable
     }
 
-    #if canImport(FoundationModels)
+    #if canImport(FoundationModels) && swift(>=6.4)
     /// 与端侧 `FoundationModelsProvider` 相同的 Schema-first 形态：
     /// 提示词要求 JSON，模型产出后解码成目标 `T`（解码失败 → `schemaViolation`，由上层决定降级）。
     @available(iOS 27.0, macOS 27.0, *)
@@ -127,7 +130,7 @@ public final class PCCModelsProvider: LLMGateway, @unchecked Sendable {
     #endif
 }
 
-#if canImport(FoundationModels)
+#if canImport(FoundationModels) && swift(>=6.4)
 /// 让 PCC 直接产出**一段 JSON 文本**：我们自己在外面解码成目标 `T`，
 /// 这样同一个 Provider 能服务多种载荷（规划、作答、抽取），不必为每种载荷写一个 @Generable 结构。
 @available(iOS 27.0, macOS 27.0, *)

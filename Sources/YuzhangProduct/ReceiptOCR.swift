@@ -95,7 +95,7 @@ public enum ReceiptOCR {
             // 关键：**重试必须重建 request**——失败发生在 request 内部的预编译算子上，
             // 复用同一个 request 对象重试只会原样再失败一次（我第一版就栽在这）。
             // 仍失败才如实上报；对用户而言这与"识别失败"一致，但概率大幅降低。
-            func performOnce() throws {
+            @Sendable func performOnce() throws {
                 let request = VNRecognizeTextRequest { request, error in
                     if let error {
                         continuation.resume(throwing: OCRError.recognitionFailed(String(describing: error)))

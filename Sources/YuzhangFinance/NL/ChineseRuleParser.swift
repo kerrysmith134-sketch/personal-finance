@@ -624,7 +624,20 @@ public enum ChineseRuleParser {
 
         // M3：剔除金额/时间/类型词/账户线索后的残余名词段（取第一个非空段）
         var residual = text
-        for pattern in [Knowledge.quantityPattern] + Knowledge.timePatterns + Knowledge.transferKeywords + Knowledge.incomeKeywords + Knowledge.expenseKeywords + Knowledge.activityMerchants + [Knowledge.accountPattern, Knowledge.walletPattern, "[¥￥$＄]?\\s*\\d+(?:\\.\\d+)?\\s*(?:万)?\\s*(?:美元|美金|日元|日圆|円|港币|港元|欧元|英镑|韩元|块钱|块|元)?", "一笔", "AA", "平摊", "分摊"] {
+        // 逐段拼接而不是写成一个超长 `+` 表达式：旧工具链（CI 的 Xcode 26.3 / Swift 6.3）
+        // 对那个表达式报 "unable to type-check this expression in reasonable time"。
+        var scrubPatterns: [String] = [Knowledge.quantityPattern]
+        scrubPatterns.append(contentsOf: Knowledge.timePatterns)
+        scrubPatterns.append(contentsOf: Knowledge.transferKeywords)
+        scrubPatterns.append(contentsOf: Knowledge.incomeKeywords)
+        scrubPatterns.append(contentsOf: Knowledge.expenseKeywords)
+        scrubPatterns.append(contentsOf: Knowledge.activityMerchants)
+        scrubPatterns.append(Knowledge.accountPattern)
+        scrubPatterns.append(Knowledge.walletPattern)
+        // 金额/币种残片（如 "¥35"、"12000 日元"）
+        scrubPatterns.append("[¥￥$＄]?\\s*\\d+(?:\\.\\d+)?\\s*(?:万)?\\s*(?:美元|美金|日元|日圆|円|港币|港元|欧元|英镑|韩元|块钱|块|元)?")
+        scrubPatterns.append(contentsOf: ["一笔", "AA", "平摊", "分摊"])
+        for pattern in scrubPatterns {
             residual = residual.replacingOccurrences(of: pattern, with: " ", options: .regularExpression)
         }
         let trimSet = CharacterSet(charactersIn: "和跟与在到给就也都很有的")

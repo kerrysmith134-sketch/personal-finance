@@ -584,7 +584,7 @@ private struct LiabilityTermsEditor: View {
         let limit = minorValue(limitText)
         let aprPercent = Double(aprText.replacingOccurrences(of: ",", with: "")) ?? 0
         let aprBps = max(0, Int((aprPercent * 100).rounded()))
-        let minPercent = Double(minimumPercentText.replacingOccurrences(of: ",", with: "") ?? "")
+        let minPercent = Double(minimumPercentText.replacingOccurrences(of: ",", with: ""))
         let minBps = minPercent.map { max(0, Int(($0 * 100).rounded())) }
         let floor = minorValue(minimumFloorText)
         let originalPrincipal = minorValue(originalPrincipalText)

@@ -20,7 +20,10 @@ public final class FoundationModelsProvider: LLMGateway, @unchecked Sendable {
     /// OS 27 + M3 以后 + 12GB 才 8,192。读不到就返回 nil，由 `AgentContextBudget`
     /// 按最保守的窗口兜底——绝不用一个乐观的常数把窗口撑爆。
     public static func contextTokens() -> Int? {
-        #if canImport(FoundationModels)
+        // `contextSize` 是较新 SDK 才有的属性：CI 的 Xcode 26.3 工具链（Swift 6.3 及更早）
+        // 里不存在 → 用编译器版本守卫。读不到就是 nil，由 `AgentContextBudget`
+        // 按最保守窗口（4,096）兜底，行为不变。
+        #if canImport(FoundationModels) && swift(>=6.4)
         if #available(iOS 26, macOS 26, *) {
             return SystemLanguageModel.default.contextSize
         }

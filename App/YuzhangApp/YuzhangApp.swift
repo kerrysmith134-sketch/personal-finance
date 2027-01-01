@@ -2457,7 +2457,7 @@ final class AppModel: RecordOrchestrationHost {
         // 目标读失败同样不能静默当"没有目标"（会让目标进度与"每月需存"整体消失）。
         // 读不到就保留上一轮的目标进度，不清空。
         let goals: [GoalDefinition]
-        if let loaded = await readLedgerOptional("目标") { try await store.fetchGoals() } {
+        if let loaded = await readLedgerOptional("目标", { try await store.fetchGoals() }) {
             goals = loaded
         } else {
             goals = goalProgress.map(\.0)
@@ -2505,7 +2505,7 @@ final class AppModel: RecordOrchestrationHost {
         // 分类预算（账本页进度 + 控制塔候选 + Ask 的 get_budgets 工具共用一份输出）
         // 读取失败**保留上一次成功值**：伪装成"没有预算"会让预算卡片整片消失（B-39）。
         let budgetRecords: [CategoryBudget]
-        if let loaded = await readLedgerOptional("预算") { try await store.fetchCategoryBudgets() } {
+        if let loaded = await readLedgerOptional("预算", { try await store.fetchCategoryBudgets() }) {
             budgetRecords = loaded
             categoryBudgets = loaded
         } else {
@@ -3508,7 +3508,7 @@ final class AppModel: RecordOrchestrationHost {
         guard let amount = parsed.extraction.amount else { return "没识别到金额，试试「存 3 万旅行基金」" }
         // 目标名用**意图专用**提取（去掉触发词/金额/日期的残余），商户抽取会把钱的事情说成店铺
         let name = Knowledge.goalName(from: text) ?? "储蓄目标"
-        guard let store else { return "存储未就绪" }
+        guard store != nil else { return "存储未就绪" }
         // **统一走执行信封**（INV-21）：用户的明确指令也算一次"代理动作"，
         // 必须有证据、有审计、可撤销——不再直接调 ActionKernel 绕过台账。
         guard let actionRunner else { return "动作执行器还没准备好，请稍后再试" }
@@ -4981,9 +4981,9 @@ final class AppModel: RecordOrchestrationHost {
             let proposed = try await actionRunner.propose(try finalCandidate.envelope(at: clock.now()))
             // S2：若该动作在用户授权范围内（如「分类」被显式设为自动）→ 无人确认直接执行。
             // 自动执行同样留审计、可撤销；不推通知（不新增打扰）。
-            if let autoStep = try? await actionRunner.autoExecuteIfAllowed(
+            if (try? await actionRunner.autoExecuteIfAllowed(
                 id: proposed.envelope.id, at: clock.now(), stats: actionOutcomeStats
-            ), autoStep != nil {
+            )) != nil {
                 YuzhangLog.info("动作已按授权自动完成：\(proposed.envelope.previewText)")
             }
             let refreshed = try await store.fetchActionEnvelopes(limit: 100)
@@ -7113,7 +7113,7 @@ struct RootView: View {
                                 await modelRef.submitReceipt(imageData: data)
                             } catch {
                                 // 读不出图片不能"点了没反应"。
-                                await modelRef.notice("读取这张图片失败，换一张试试。", isError: true)
+                                modelRef.notice("读取这张图片失败，换一张试试。", isError: true)
                             }
                             receiptPickerItem = nil
                         }
