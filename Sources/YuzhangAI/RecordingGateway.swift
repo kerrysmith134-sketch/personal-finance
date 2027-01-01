@@ -57,7 +57,7 @@ public final class RecordingLLMGateway: LLMGateway, @unchecked Sendable {
             startedAt: startedAt,
             agentRunID: agentRunIDProvider()
         )
-        try? await recorder.recordAIRun(run)
+        await Self.record(run, recorder: recorder)
         do {
             let result = try await inner.generate(request: request)
             run = AIRun(
@@ -67,7 +67,7 @@ public final class RecordingLLMGateway: LLMGateway, @unchecked Sendable {
                 status: .completed, startedAt: startedAt, completedAt: Date(),
                 agentRunID: agentRunIDProvider()
             )
-            try? await recorder.recordAIRun(run)
+            await Self.record(run, recorder: recorder)
             return result
         } catch {
             run = AIRun(
@@ -80,7 +80,7 @@ public final class RecordingLLMGateway: LLMGateway, @unchecked Sendable {
                 startedAt: startedAt, completedAt: Date(),
                 agentRunID: agentRunIDProvider()
             )
-            try? await recorder.recordAIRun(run)
+            await Self.record(run, recorder: recorder)
             throw error
         }
     }
@@ -89,4 +89,14 @@ public final class RecordingLLMGateway: LLMGateway, @unchecked Sendable {
         "sha256:" + SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
+
+    /// 运行记录落库：失败不能打断 AI 调用，但**必须留痕**——「AI 运行记录」页少一条，
+    /// 表现为"这次调用没发生过"，排查时无从下手（此前 try? 静默）。
+    private static func record(_ run: AIRun, recorder: any AIRunRecordingPort) async {
+        do {
+            try await recorder.recordAIRun(run)
+        } catch {
+            YuzhangLog.warning("AI 运行记录落库失败（\(run.agent) \(run.status)，本次调用将不在运行记录里）：\(error)")
+        }
+    }
 }

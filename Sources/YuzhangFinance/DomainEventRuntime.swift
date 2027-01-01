@@ -1,5 +1,6 @@
 import Foundation
 import YuzhangDomain
+import YuzhangShared
 
 // YuZhang 2.0 / S6：**常驻事件运行时的消费侧**（纯逻辑，存储无关）。
 //
@@ -115,9 +116,14 @@ public struct DomainEventRuntime: Sendable {
                 } catch {
                     let message = error.localizedDescription
                     lastError = message
-                    try? await queue.markDomainEventFailed(
-                        id: item.event.id, error: message, at: item.event.occurredAt
-                    )
+                    do {
+                        try await queue.markDomainEventFailed(
+                            id: item.event.id, error: message, at: item.event.occurredAt
+                        )
+                    } catch {
+                        // 标失败都失败：事件会留在待处理、下次再试——必须留痕，否则表现为"反复处理同一条"。
+                        YuzhangLog.warning("领域事件 \(item.event.id) 标记失败状态时出错（将留在队列重试）：\(error)")
+                    }
                     failed += 1
                 }
             }

@@ -1,4 +1,5 @@
 import Foundation
+import YuzhangShared
 
 // 迁移规范（docs/03 §4）：版本化、单向、Fail Closed —— invariant 不过就拒绝启动写入。
 // 001 基线对应 Migrations/001_initial.sql；两处必须同步维护（测试校验一致性）。
@@ -562,7 +563,7 @@ enum Migrations {
             try db.execute("PRAGMA user_version = \(v)")
             try db.execute("COMMIT")
         } catch {
-            try? db.execute("ROLLBACK")
+            db.rollbackLoggingFailure()
             throw error
         }
     }
@@ -576,7 +577,12 @@ enum Migrations {
     /// 而且这个 PRAGMA **在事务内会被静默忽略**，所以必须在 BEGIN 之前设置。
     private static func applyTableRebuild(_ db: SQLiteDatabase, _ sql: String, toVersion v: Int64) throws {
         try db.execute("PRAGMA foreign_keys=OFF")
-        defer { try? db.execute("PRAGMA foreign_keys=ON") }
+        // 兜底：任何出口都尝试把外键打开。失败在这里只能留痕（错误路径已有原始错误在传播）；
+        // 成功路径由下面的**显式**重开负责——重开失败 = 连接此后没有外键保护，必须让升级失败而不是静默。
+        defer {
+            do { try db.execute("PRAGMA foreign_keys=ON") }
+            catch { YuzhangLog.warning("恢复外键约束失败（连接可能没有外键保护）：\(error)") }
+        }
 
         try db.execute("BEGIN IMMEDIATE")
         do {
@@ -592,9 +598,11 @@ enum Migrations {
             try db.execute("PRAGMA user_version = \(v)")
             try db.execute("COMMIT")
         } catch {
-            try? db.execute("ROLLBACK")
+            db.rollbackLoggingFailure()
             throw error
         }
+        // 成功路径：显式重开外键——失败就抛（不能让连接在"没有外键保护"的状态下继续工作）。
+        try db.execute("PRAGMA foreign_keys=ON")
     }
 
     /// 011：账目保留**原始输入**与**小票图片路径**。

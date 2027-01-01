@@ -213,6 +213,12 @@ public enum BeneficiaryMatcher {
     /// "给/为/帮 X" 结构里的 X。
     static let patterns = ["给", "为", "帮", "替"]
 
+    /// 这句话**有没有可能**在说"为谁花的"（出现 给/为/帮/替 任一字）。
+    /// 没有 → 调用方不必读标签清单（读失败也就不会误伤普通记账）。
+    public static func mayMentionBeneficiary(in text: String) -> Bool {
+        patterns.contains { text.contains($0) }
+    }
+
     /// 从 `text` 里找出匹配的标签（在 `tags` 里已有同名/近名标签时）。
     /// 找不到匹配的标签就返回抽取到的**候选名字**，由调用方决定要不要建。
     public static func match(

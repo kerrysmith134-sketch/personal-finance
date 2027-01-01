@@ -311,7 +311,7 @@ public actor LedgerStore {
             try db.execute("COMMIT")
             return (transaction, true)
         } catch {
-            try? db.execute("ROLLBACK")
+            db.rollbackLoggingFailure()
             throw error
         }
     }

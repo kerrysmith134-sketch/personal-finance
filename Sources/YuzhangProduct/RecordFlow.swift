@@ -328,6 +328,9 @@ public enum RecordErrorMessage {
             case .ledgerIncomplete(let reason):
                 // 对账要基于完整余额：坏数据没修好之前算出来的差额会把错账写进账本。
                 return "账本里还有没修好的数据（\(reason)），先别对账——修好后再试，数字才准。"
+            case .sideWriteFailed(let what):
+                // 如实：账已经记下了，没存上的是附加意图；重试走幂等键不会重复记账。
+                return "账已经记下了，但\(what)。再试一次即可（不会重复记账）。"
             }
         }
         return "没能记下这一笔：\(error.localizedDescription)"

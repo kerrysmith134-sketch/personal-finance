@@ -20,6 +20,9 @@ public enum RecordPipelineError: Error, Equatable, Sendable {
     case notReady
     /// 账本有被隔离的坏数据（重放不完整）。校准会基于错误余额算差额，必须拒绝。
     case ledgerIncomplete(reason: String)
+    /// 账**已经记下**，但用户话里带的附加意图（要报销 / 给谁花的）没存上。
+    /// 必须让用户知道并重试——重试走幂等键，不会重复记账（审计：写失败不得变成看似正常）。
+    case sideWriteFailed(String)
 }
 
 /// FX 供给协议（Phase 3 接公开汇率源 + 本地缓存；INV-17：写入时快照汇率，保证可重放）。
@@ -101,7 +104,14 @@ public final class RecordPipeline: Sendable {
     /// **每次解析都带上"学到的词"**：用户刚纠正过的词必须**立刻**对下一句生效
     /// （否则"我改了它却没记住"就是最刺眼的体验缺口）。量级只有几十~几百行，不值得缓存。
     public func draft(from rawInput: String) async throws -> TransactionDraft {
-        let learned = (try? await merchants.fetchLearnedClassKeywords()) ?? []
+        let learned: [(category: String, keyword: String)]
+        do {
+            learned = try await merchants.fetchLearnedClassKeywords()
+        } catch {
+            // 解析不该因此失败，但"学到的词没读出来"必须留痕（否则表现为"它怎么没学会"）。
+            YuzhangLog.warning("读取学到的关键词失败（本次按未学习处理）：\(error)")
+            learned = []
+        }
         let parsed = ChineseRuleParser.parse(rawInput, config: parserConfig.withLearned(learned))
         return try await draft(
             fromResolved: parsed.extraction, rawInput: rawInput,
@@ -572,10 +582,14 @@ public final class RecordPipeline: Sendable {
         //      —— 它们只能按购买内容归类（「京东买键盘」→数码，「京东买书」→教育）
         if resolvedMerchantID != nil, let categoryID = resolvedCategoryID,
            Self.isLearnableMerchant(draft: draft, type: command.type) {
-            _ = try? await merchants.upsertMerchant(
-                name: draft.extraction.merchant ?? "",
-                categoryID: categoryID
-            )
+            do {
+                _ = try await merchants.upsertMerchant(
+                    name: draft.extraction.merchant ?? "",
+                    categoryID: categoryID
+                )
+            } catch {
+                YuzhangLog.warning("商户→分类学习写入失败（账已记，学习未更新）：\(error)")
+            }
             // **关键词级学习**（跨商户泛化）：商户级只覆盖同一个商户字符串，
             // 而真实痛点是同类不同商户——「共享单车」学到交通后，「哈啰单车」也该认。
             // 分类名从 id 反查（解析器只认名字，与内置词典同构）。
@@ -590,10 +604,15 @@ public final class RecordPipeline: Sendable {
         // 「报销到账」是钱回来，走下面的冲抵路径，**不能**被标成"要报销"。
         var result = transaction
         if command.type == .expense, ReimbursementContext.isReimbursable(rawInput) {
-            try? await ledger.setReimbursement(transactionID: transaction.id, status: .pending)
+            // 用户的意图（"要报销"）不能静默丢：写失败 → 抛 sideWriteFailed，App 提示重试（幂等，不会重复记账）。
+            do {
+                try await ledger.setReimbursement(transactionID: transaction.id, status: .pending)
+            } catch {
+                throw RecordPipelineError.sideWriteFailed("「要报销」标记没存上：\(error)")
+            }
             // 重新读回：状态是**后置更新**的，直接把原对象返回会让调用方看到旧值
             // （测试实测踩到：`confirm(...)` 返回的交易 reimbursement 还是 notApplicable）
-            if let refreshed = try? await ledger.fetchTransaction(transaction.id) {
+            if let refreshed = try? await ledger.fetchTransaction(transaction.id) {   // 读不回就返回已知对象（写已成功）
                 result = refreshed
             }
         }
@@ -605,13 +624,26 @@ public final class RecordPipeline: Sendable {
         // 用户在确认卡上手动选的也走这里）。**先于**"从话里认"——
         // 自动生成的账没有可认的原话，但它有明确的计划归属。
         if command.type == .expense, !skipAutoBeneficiary, let presetTagID = draft.beneficiaryTagID {
-            try? await beneficiaries.setBeneficiary(transactionID: transaction.id, tagID: presetTagID)
-            if let refreshed = try? await ledger.fetchTransaction(transaction.id) {
+            do {
+                try await beneficiaries.setBeneficiary(transactionID: transaction.id, tagID: presetTagID)
+            } catch {
+                throw RecordPipelineError.sideWriteFailed("「这笔是为谁花的」归属没存上：\(error)")
+            }
+            if let refreshed = try? await ledger.fetchTransaction(transaction.id) {   // 读不回就返回已知对象（写已成功）
                 result = refreshed
             }
-        } else if command.type == .expense, !skipAutoBeneficiary, let tagID = await resolveBeneficiaryTag(rawInput) {
-            try? await beneficiaries.setBeneficiary(transactionID: transaction.id, tagID: tagID)
-            if let refreshed = try? await ledger.fetchTransaction(transaction.id) {
+        } else if command.type == .expense, !skipAutoBeneficiary {
+            do {
+                if let tagID = try await resolveBeneficiaryTag(rawInput) {
+                    try await beneficiaries.setBeneficiary(transactionID: transaction.id, tagID: tagID)
+                    if let refreshed = try? await ledger.fetchTransaction(transaction.id) {   // 读不回就返回已知对象（写已成功）
+                        result = refreshed
+                    }
+                }
+            } catch {
+                throw RecordPipelineError.sideWriteFailed("「这笔是为谁花的」归属没存上：\(error)")
+            }
+            if let refreshed = try? await ledger.fetchTransaction(transaction.id) {   // 读不回就返回已知对象（写已成功）
                 result = refreshed
             }
         }
@@ -629,10 +661,14 @@ public final class RecordPipeline: Sendable {
         // 一律 `try?`：观察是旁路，丢一条最多学得慢，绝不能让记账失败（INV-18）。
         // 用户改成了哪一类：查一次名字（同时覆盖"AI 猜对了"与"用户改成了别的"两种情况）
         var confirmedCategoryName = draft.extraction.category
-        if let categoryID = command.categoryID,
-           let all = try? await categories.fetchCategories(),
-           let record = all.first(where: { $0.id == categoryID }) {
-            confirmedCategoryName = record.name
+        if let categoryID = command.categoryID {
+            do {
+                if let record = try await categories.fetchCategories().first(where: { $0.id == categoryID }) {
+                    confirmedCategoryName = record.name
+                }
+            } catch {
+                YuzhangLog.warning("读取分类名失败（本次纠正观察缺分类名）：\(error)")
+            }
         }
         let observation = CorrectionSensor.observe(
             predicted: draft.extraction,
@@ -665,7 +701,11 @@ public final class RecordPipeline: Sendable {
             modality: CorrectionSensor.modality(for: source),
             subject: .transaction(transaction.id.rawValue)
         )
-        try? await learning.recordLearningEvent(observation)
+        do {
+            try await learning.recordLearningEvent(observation)
+        } catch {
+            YuzhangLog.warning("纠正观察写入学习事件失败（这次纠正没进入学习）：\(error)")
+        }
         return result
     }
 
@@ -674,12 +714,16 @@ public final class RecordPipeline: Sendable {
     /// **为什么"按名建"是安全的**：用户说的是「给儿子买书」——"儿子"是他自己讲出来的词，
     /// 不是系统猜的。加上标签是可选的（建错了不用、不影响任何总额），代价很低。
     /// 而如果这里不建，用户就得先去「我的」里手建一个标签，识别才有用——那太绕。
-    private func resolveBeneficiaryTag(_ rawInput: String) async -> BeneficiaryTagID? {
-        let existing = (try? await beneficiaries.fetchBeneficiaryTags()) ?? []
+    /// 从话里认"这笔是为谁花的"。读/写失败都**抛**：这是用户的意图，不能静默变成"未归属"
+    /// （与学习旁路不同——旁路丢了只是学得慢，INV-18；归属丢了是用户要的事实没记上）。
+    private func resolveBeneficiaryTag(_ rawInput: String) async throws -> BeneficiaryTagID? {
+        // 没有身份词的句子不读清单：目录坏掉也不能让一句"午饭 35"记不了账。
+        guard BeneficiaryMatcher.mayMentionBeneficiary(in: rawInput) else { return nil }
+        let existing = try await beneficiaries.fetchBeneficiaryTags()
         let matched = BeneficiaryMatcher.match(text: rawInput, tags: existing)
         if let tag = matched.tag { return tag.id }
         guard let candidate = matched.candidateName else { return nil }
-        return try? await beneficiaries.ensureBeneficiaryTag(named: candidate).id
+        return try await beneficiaries.ensureBeneficiaryTag(named: candidate).id
     }
 
     /// 把一笔"报销到账"挂到它最可能冲抵的那笔待报销支出上。
@@ -688,7 +732,9 @@ public final class RecordPipeline: Sendable {
     /// 失败不影响记账：退款本身已经记下了，支出也已经被冲减
     /// （`CashflowEngine` 里 `expense -= refund`），关联只是**追溯信息**，所以 `try?` 是有意的。
     private func offsetReimbursement(refund: Transaction, rawInput: String) async {
-        _ = try? await ledger.linkReimbursement(
+        // 关联只是追溯信息，失败不记账失败——但要留痕（此前 try? 静默）。
+        do {
+            _ = try await ledger.linkReimbursement(
             refundTransactionID: refund.id,
             amountMinor: refund.amount.minorUnits,
             currency: refund.amount.currency,
@@ -696,6 +742,9 @@ public final class RecordPipeline: Sendable {
             subjectKeywords: ReimbursementContext.subjectKeywords(in: rawInput),
             reason: "报销到账（\(rawInput.prefix(24))）冲抵"
         )
+        } catch {
+            YuzhangLog.warning("报销到账关联垫款失败（追溯信息缺失，金额已正确冲减）：\(error)")
+        }
     }
 
     /// 把这次确认的「商户 → 分类」泛化成若干「词 → 分类」条目。
@@ -710,15 +759,24 @@ public final class RecordPipeline: Sendable {
         let candidates = LearnedKeywordExtractor.candidates(from: merchantText)
         guard !candidates.isEmpty else { return }
         for keyword in candidates {
-            try? await merchants.memorizeClass(
-                keyword: keyword, categoryName: name, sourceMerchant: merchantText
-            )
+            do {
+                try await merchants.memorizeClass(
+                    keyword: keyword, categoryName: name, sourceMerchant: merchantText
+                )
+            } catch {
+                YuzhangLog.warning("关键词「\(keyword)」学习写入失败：\(error)")
+            }
         }
     }
 
     /// id → name（`fetchCategories` 反查，失败安全：宁可判 novel 也不编造历史分类名）。
     private func categoryName(of id: CategoryID) async -> String? {
-        (try? await categories.fetchCategories())?.first { $0.id == id }?.name
+        do {
+            return try await categories.fetchCategories().first { $0.id == id }?.name
+        } catch {
+            YuzhangLog.warning("读取分类名失败（本次跳过关键词学习）：\(error)")
+            return nil
+        }
     }
 
     /// 该商户/该笔交易是否适合沉淀为「商户 → 分类」默认映射。

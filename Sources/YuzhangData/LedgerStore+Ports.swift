@@ -367,7 +367,7 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory, Benefic
             _ = try advanceAnalysisVersionLocked()
             try db.execute("COMMIT")
         } catch {
-            try? db.execute("ROLLBACK")
+            db.rollbackLoggingFailure()
             throw error
         }
         return CategoryDeletionReport(transactionsMoved: movedBefore, budgetRemoved: hadBudget)
@@ -384,7 +384,7 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory, Benefic
             _ = try advanceAnalysisVersionLocked()
             try db.execute("COMMIT")
         } catch {
-            try? db.execute("ROLLBACK")
+            db.rollbackLoggingFailure()
             throw error
         }
     }
@@ -401,7 +401,7 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory, Benefic
             }
             try db.execute("COMMIT")
         } catch {
-            try? db.execute("ROLLBACK")
+            db.rollbackLoggingFailure()
             throw error
         }
     }
@@ -421,7 +421,7 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory, Benefic
             }
             try db.execute("COMMIT")
         } catch {
-            try? db.execute("ROLLBACK")
+            db.rollbackLoggingFailure()
             throw error
         }
     }
@@ -453,7 +453,7 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory, Benefic
             if changed > 0 { _ = try advanceAnalysisVersionLocked() }
             try db.execute("COMMIT")
         } catch {
-            try? db.execute("ROLLBACK")
+            db.rollbackLoggingFailure()
             throw error
         }
     }
@@ -477,7 +477,7 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory, Benefic
             if db.changes > 0 { _ = try advanceAnalysisVersionLocked() }
             try db.execute("COMMIT")
         } catch {
-            try? db.execute("ROLLBACK")
+            db.rollbackLoggingFailure()
             throw error
         }
     }
@@ -501,7 +501,7 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory, Benefic
             if db.changes > 0 { _ = try advanceAnalysisVersionLocked() }
             try db.execute("COMMIT")
         } catch {
-            try? db.execute("ROLLBACK")
+            db.rollbackLoggingFailure()
             throw error
         }
     }
@@ -552,7 +552,7 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory, Benefic
             ))
             try db.execute("COMMIT")
         } catch {
-            try? db.execute("ROLLBACK")
+            db.rollbackLoggingFailure()
             throw error
         }
     }
@@ -637,7 +637,7 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory, Benefic
             try db.execute("COMMIT")
             return lockedTarget.id
         } catch {
-            try? db.execute("ROLLBACK")
+            db.rollbackLoggingFailure()
             throw error
         }
     }
@@ -676,7 +676,7 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory, Benefic
                 analysisVersion: analysisVersion
             )
         } catch {
-            try? db.execute("ROLLBACK")
+            db.rollbackLoggingFailure()
             throw error
         }
     }
@@ -745,7 +745,7 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory, Benefic
             }
             try db.execute("COMMIT")
         } catch {
-            try? db.execute("ROLLBACK")
+            db.rollbackLoggingFailure()
             throw error
         }
     }
@@ -972,7 +972,7 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory, Benefic
             try db.execute("DELETE FROM learning_applications")
             try db.execute("COMMIT")
         } catch {
-            try? db.execute("ROLLBACK")
+            db.rollbackLoggingFailure()
             throw error
         }
     }
@@ -1058,7 +1058,7 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory, Benefic
             _ = try advanceAnalysisVersionLocked()
             try db.execute("COMMIT")
         } catch {
-            try? db.execute("ROLLBACK")
+            db.rollbackLoggingFailure()
             throw error
         }
         return before != (try? await fetchBeneficiaryTags().count)
@@ -1106,7 +1106,7 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory, Benefic
             }
             try db.execute("COMMIT")
         } catch {
-            try? db.execute("ROLLBACK")
+            db.rollbackLoggingFailure()
             throw error
         }
     }
@@ -1327,7 +1327,7 @@ extension LedgerStore: LedgerPort, MerchantDirectory, CategoryDirectory, Benefic
             }
             try db.execute("COMMIT")
         } catch {
-            try? db.execute("ROLLBACK")
+            db.rollbackLoggingFailure()
             throw error
         }
     }
@@ -1455,7 +1455,7 @@ extension LedgerStore {
     /// （实测：2MB WAL → 启动时 store-open 达 2.5s）。在 App 退到后台时做一次，
     /// 既缩短下次启动，也让强杀/崩溃后的恢复成本可控。
     public func checkpoint() {
-        try? db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        db.executeLoggingFailure("PRAGMA wal_checkpoint(TRUNCATE)", what: "WAL 收缩")
     }
 
     /// 数据库文件与 WAL 的字节数（诊断用）。
@@ -1972,7 +1972,7 @@ extension LedgerStore {
             }
             try db.execute("COMMIT")
         } catch {
-            try? db.execute("ROLLBACK")
+            db.rollbackLoggingFailure()
             throw error
         }
 
@@ -2260,7 +2260,7 @@ extension LedgerStore {
                 mode: mode, transactionID: transactionID, relation: relation, newLedgerVersion: version
             )
         } catch {
-            try? db.execute("ROLLBACK")
+            db.rollbackLoggingFailure()
             throw error
         }
     }
@@ -2649,7 +2649,7 @@ extension LedgerStore {
             replacementForLearning = replacement
             try db.execute("COMMIT")
         } catch {
-            try? db.execute("ROLLBACK")
+            db.rollbackLoggingFailure()
             throw error
         }
         // **事后纠正也要学**（事务提交之后做，失败不影响账目）。
@@ -2778,9 +2778,13 @@ extension LedgerStore {
         // 学到的词：只有确实改了分类、且商户文本够长时才沉淀（与确认路径同源）。
         guard oldCategory != newCategory, let newCategory, merchantText.count >= 2 else { return }
         for keyword in LearnedKeywordExtractor.candidates(from: merchantText) {
-            try? await memorizeClass(
-                keyword: keyword, categoryName: newCategory, sourceMerchant: merchantText
-            )
+            do {
+                try await memorizeClass(
+                    keyword: keyword, categoryName: newCategory, sourceMerchant: merchantText
+                )
+            } catch {
+                YuzhangLog.warning("关键词「\(keyword)」学习写入失败：\(error)")
+            }
         }
     }
 
@@ -2909,7 +2913,7 @@ extension LedgerStore: RecurringPlanPort {
             )
             try db.execute("COMMIT")
         } catch {
-            try? db.execute("ROLLBACK")
+            db.rollbackLoggingFailure()
             throw error
         }
     }
@@ -3042,12 +3046,12 @@ extension LedgerStore: DataWipingPort {
             try db.execute("COMMIT")
             report = WipeReport(deletedRows: deleted, ledgerGeneration: generation)
         } catch {
-            try? db.execute("ROLLBACK")
+            db.rollbackLoggingFailure()
             throw error
         }
         // WAL 收缩：清空后让文件也真正变小（否则磁盘占用不变，用户会觉得"没删掉"）
-        try? db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        try? db.execute("VACUUM")
+        db.executeLoggingFailure("PRAGMA wal_checkpoint(TRUNCATE)", what: "WAL 收缩")
+        db.executeLoggingFailure("VACUUM", what: "清空后压缩数据库文件")
         return report
     }
 }

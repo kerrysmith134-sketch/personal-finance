@@ -1,5 +1,6 @@
 import XCTest
 import YuzhangDomain
+import YuzhangFinance
 import YuzhangProduct
 
 /// 「待核对」卡片的文案与按钮（纯展示逻辑）。
@@ -58,5 +59,19 @@ final class ActionReviewPresentationTests: XCTestCase {
     func testMissingReasonFallsBackToHonestText() {
         let card = ActionReviewCardModel.make(from: envelope(state: .needsReview, undoJSON: "{}", reason: nil))!
         XCTAssertEqual(card.reason, "结果未知")
+    }
+}
+
+
+/// 审计特别要求的用户侧文案：附加意图没存上时，必须如实说"账已记下"。
+final class SideWriteFailureCopyTests: XCTestCase {
+    // 第 124 轮：文案要点：① 账已记下（事实）② 没存上的是什么 ③ 重试安全。
+    func testCopyIsHonestAboutPartialSuccess() {
+        let message = RecordErrorCopy.message(
+            for: RecordPipelineError.sideWriteFailed("「要报销」标记没存上：模拟")
+        )
+        XCTAssertTrue(message.contains("账已经记下"), message)
+        XCTAssertTrue(message.contains("要报销"), message)
+        XCTAssertTrue(message.contains("不会重复记账"), message)
     }
 }

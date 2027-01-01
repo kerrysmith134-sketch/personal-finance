@@ -113,15 +113,18 @@ final class AppServices: @unchecked Sendable {
 
         // 与 App 同一口径：余额来自账本重放快照，而不是"期初 + 本月净流"。
         // 读不到事件/构建失败 → 快照为 nil → 引擎拒绝给数（宁可不答，也不给错数）。
-        let snapshotEvents = try? await store.fetchEvents()
-        let snapshotVersion = try? await store.currentLedgerVersion()
         var snapshot: FinancialSnapshot?
-        if let snapshotEvents, let snapshotVersion {
+        do {
+            let snapshotEvents = try await store.fetchEvents()
+            let snapshotVersion = try await store.currentLedgerVersion()
             let integrity = await store.integrityReport().summary
-            snapshot = try? FinancialSnapshotBuilder.build(
+            snapshot = try FinancialSnapshotBuilder.build(
                 accounts: accounts, events: snapshotEvents,
                 ledgerVersion: snapshotVersion, integrity: integrity
             )
+        } catch {
+            // 读不到/建不成 → 快照为 nil → 引擎拒绝给数（宁可不答，也不给错数）——但要留痕。
+            YuzhangLog.warning("Siri 快照构建失败（本次不给数）：\(error)")
         }
 
         // **与 App 同一口径**（C-45/M）：优先用已验证账本视图——Siri 这条路径

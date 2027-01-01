@@ -23,6 +23,61 @@ final class SourceHygieneTests: XCTestCase {
         return enumerator.compactMap { $0 as? URL }.filter { $0.pathExtension == "swift" }
     }
 
+    /// 审计特别要求：**所有写操作都必须有明确结果**——不能通过 `try?` 把数据读取失败、
+    /// 写入失败或回滚失败变成看似正常的状态。
+    ///
+    /// 形态：`try? await store.recordX(...)`、`(try? await store.fetchGoals()) ?? []`。
+    /// 后者更隐蔽：读失败被当成"没有目标/没有预算"显示给用户，看起来一切正常。
+    /// 规则：`try?` 不得直接包住**账本/智能层端口**的读写调用（按方法名前缀识别）。
+    /// 确实可以吞的（纯优化、丢了不影响正确性）必须进 allowlist 并写明理由。
+    func testTryDoesNotSwallowLedgerPortResults() throws {
+        // 方法名前缀：写（record/update/…）与读（fetch/load/check/…）。
+        let prefixes = ["record", "update", "insert", "delete", "save", "transition", "attach", "sweep",
+                        "drain", "abandon", "upsert", "set", "mark", "memorize", "persist", "fetch", "load",
+                        "check", "apply", "confirm", "commit", "write",
+                        // 动作编排器（授权/执行/撤销/不做）——吞掉等于"用户点了没反应还显示成功"。
+                        "dismiss", "authorize", "execute", "undo", "resolve", "expire"]
+        // 纯本地、非账本的调用（系统框架/文件/偏好）——它们另有错误语义，不在此规则内。
+        let benignReceivers = ["UserDefaults", "FileManager", "AVAudioSession", "Data", "String", "JSONDecoder",
+                               "JSONEncoder", "ISO8601", "Task", "Process", "FileHandle", "URL", "NSRegularExpression"]
+        let pattern = try NSRegularExpression(pattern: #"try\?\s*(await\s+)?([A-Za-z_][\w]*)?(\.[a-zA-Z_]\w*)?\.([a-zA-Z_]\w*)\("#)
+        // 允许清单：文件名 → 行内片段 → 理由。新增条目必须写理由。
+        let allowed: [String: [String: String]] = [
+            // 写成功后的读回：读不回就返回已知对象（写已成功，结果明确）。
+            "RecordPipeline.swift": [
+                "if let refreshed = try? await ledger.fetchTransaction(transaction.id)": "写已成功后的读回，读不回返回已知对象",
+            ],
+            "FinancialAPI.swift": [
+                "let refreshed = (try? await pipeline.ledger.fetchTransaction(transaction.id)) ?? transaction": "写已成功后的读回，读不回返回已知对象",
+            ],
+        ]
+        var offenders: [String] = []
+        for file in swiftFiles(under: "Sources") + swiftFiles(under: "App") {
+            let relative = file.path.replacingOccurrences(of: repositoryRoot.path + "/", with: "")
+            let text = try String(contentsOf: file, encoding: String.Encoding.utf8)
+            for (index, line) in text.components(separatedBy: .newlines).enumerated() {
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.hasPrefix("//") || !line.contains("try?") { continue }
+                let range = NSRange(line.startIndex..., in: line)
+                guard let match = pattern.firstMatch(in: line, range: range) else { continue }
+                func group(_ i: Int) -> String {
+                    Range(match.range(at: i), in: line).map { String(line[$0]) } ?? ""
+                }
+                let receiver = group(2), member = group(3), method = group(4)
+                let receiverName = receiver.isEmpty ? String(member.dropFirst()) : receiver
+                if benignReceivers.contains(receiverName) { continue }
+                guard prefixes.contains(where: { method.hasPrefix($0) }) else { continue }
+                let fileAllow = allowed[URL(fileURLWithPath: relative).lastPathComponent] ?? [:]
+                let isAllowed = fileAllow.keys.contains { $0.isEmpty ? false : line.contains($0) }
+                if isAllowed { continue }
+                offenders.append("\(relative):\(index + 1)  \(trimmed)")
+            }
+        }
+        XCTAssertTrue(offenders.isEmpty,
+                      "`try?` 吞掉了账本/智能层端口的读写结果（审计：失败必须有明确结果）。请改为 do/catch 并处理/上报；确属可吞的进 allowlist 并写理由：\n"
+                      + offenders.joined(separator: "\n"))
+    }
+
     /// 「这笔账算不算数」只能由 `Transaction.countsTowardTotals` 定义。
     /// 别处再写一遍两条件判定 → 漂移风险，直接让测试失败。
     func testCountedPredicateIsDefinedOnce() throws {

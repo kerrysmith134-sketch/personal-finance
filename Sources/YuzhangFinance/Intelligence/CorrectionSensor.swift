@@ -1,5 +1,6 @@
 import Foundation
 import YuzhangDomain
+import YuzhangShared
 
 // **修正传感器**：把"AI 猜了什么 / 用户改成了什么"变成一条 `LearningEvent`。
 //
@@ -209,8 +210,22 @@ public enum SelfEvolutionEngine {
         observer: any LearningObserver,
         now: Date = Date()
     ) async -> SelfEvolutionReport {
-        let events = (try? await observer.fetchLearningEvents(since: nil, limit: 20_000)) ?? []
-        let applications = (try? await observer.fetchLearningApplications()) ?? []
+        // 读失败不能假装"没有学习记录"（那会得出"没什么可学的"的假结论）——留痕后按空处理，
+        // 调用方据日志/诊断可知这份报告不完整。
+        let events: [LearningEvent]
+        let applications: [LearningApplication]
+        do {
+            events = try await observer.fetchLearningEvents(since: nil, limit: 20_000)
+        } catch {
+            YuzhangLog.warning("读取学习事件失败（本次自进化报告不完整）：\(error)")
+            events = []
+        }
+        do {
+            applications = try await observer.fetchLearningApplications()
+        } catch {
+            YuzhangLog.warning("读取学习应用记录失败（本次自进化报告不完整）：\(error)")
+            applications = []
+        }
         // 生效中的改动 → 交给挖矿层做窗口切分（否则"已经修好的弱点"会被当成"没问题"）。
         // 一个洞见 id 出现多次时取**最近**一次生效时刻（应用—撤销—再应用 的情形）。
         var appliedAt: [String: Date] = [:]

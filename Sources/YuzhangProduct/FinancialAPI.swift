@@ -298,6 +298,9 @@ public enum RecordErrorCopy {
                 return "还在启动中，稍等一下再记这一笔（不要重复输入）。"
             case .ledgerIncomplete(let reason):
                 return "账本里还有没修好的数据（\(reason)），先别对账——修好后再试，数字才准。"
+            case .sideWriteFailed(let what):
+                // 如实：账已经记下了（这是事实），没存上的是附加意图；重试走幂等键不会重复记账。
+                return "账已经记下了，但\(what)。再试一次即可（不会重复记账）。"
             }
         }
         // 账本层的错误也是**类型化**的：直接按 case 翻，别靠字符串匹配

@@ -66,7 +66,7 @@ extension LedgerStore: ActionEnvelopeStoring {
             try db.execute("COMMIT")
             return (envelope, true)
         } catch {
-            try? db.execute("ROLLBACK")
+            db.rollbackLoggingFailure()
             throw error
         }
     }
@@ -113,7 +113,7 @@ extension LedgerStore: ActionEnvelopeStoring {
             try db.execute("COMMIT")
             return updated
         } catch {
-            try? db.execute("ROLLBACK")
+            db.rollbackLoggingFailure()
             throw error
         }
     }
@@ -156,7 +156,7 @@ extension LedgerStore: ActionEnvelopeStoring {
             try db.execute("COMMIT")
             return expired
         } catch {
-            try? db.execute("ROLLBACK")
+            db.rollbackLoggingFailure()
             throw error
         }
     }
@@ -315,7 +315,7 @@ extension LedgerStore {
             )
             try db.execute("COMMIT")
         } catch {
-            try? db.execute("ROLLBACK")
+            db.rollbackLoggingFailure()
             throw error
         }
     }
@@ -359,7 +359,7 @@ extension LedgerStore {
                     at: now
                 )
             } catch {
-                try? db.execute("ROLLBACK")
+                db.rollbackLoggingFailure()
                 throw error
             }
         }

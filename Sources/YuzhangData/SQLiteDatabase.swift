@@ -41,6 +41,26 @@ final class SQLiteDatabase: @unchecked Sendable {
         }
     }
 
+    /// 出错路径上的回滚：原始错误由调用方继续抛出，这里只负责不留半截事务。
+    /// ROLLBACK 自身失败**不能 try? 吞掉**（审计：回滚失败不得变成看似正常）——留痕；
+    /// 连接若残留在事务里，后续写入会悄悄并入这个失败的事务。
+    func rollbackLoggingFailure(context: String = #function) {
+        do {
+            try execute("ROLLBACK")
+        } catch {
+            YuzhangLog.warning("ROLLBACK 失败（\(context)）——连接可能残留未结束的事务：\(error)")
+        }
+    }
+
+    /// 优化类语句（WAL checkpoint / VACUUM：防文件无限增长）：失败不影响正确性，但必须留痕。
+    func executeLoggingFailure(_ sql: String, what: String, context: String = #function) {
+        do {
+            try execute(sql)
+        } catch {
+            YuzhangLog.warning("\(what)失败（\(context)）：\(error)")
+        }
+    }
+
     /// 返回查询结果的第一行（若有多列，按列名取值）。
     func queryRow(_ sql: String) throws -> [String: SQLiteValue]? {
         let statement = try prepare(sql)

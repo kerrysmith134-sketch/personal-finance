@@ -96,7 +96,12 @@ public final class FileAgentCheckpointStore: AgentCheckpointStore, @unchecked Se
         encoder.dateEncodingStrategy = .iso8601
         guard let data = try? encoder.encode(Stored(checkpoint: checkpoint, savedAt: now())) else { return }
         // .atomic：要么旧文件、要么新文件，不会出现"半个 JSON"。
-        try? data.write(to: url, options: .atomic)
+        // 检查点是恢复优化：写失败只是这次不能断点续跑，不影响正确性——但要留痕。
+        do {
+            try data.write(to: url, options: .atomic)
+        } catch {
+            YuzhangLog.warning("Agent 检查点写入失败（本次中断后需重跑）：\(error)")
+        }
     }
 
     public func load(forKey key: String) async -> AgentCheckpoint? {

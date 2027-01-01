@@ -440,12 +440,13 @@ final class AppModel: RecordOrchestrationHost {
 
     func loadDecisionTransparency() async {
         guard let store else { return }
-        recentEpisodes = (try? await store.fetchEpisodes(limit: 50)) ?? []
-        recentPriorityDecisions = ((try? await store.fetchPriorityDecisions(limit: 50)) ?? []).map {
+        recentEpisodes = await readLedger("事件记录", fallback: []) { try await store.fetchEpisodes(limit: 50) }
+        let decisions = await readLedger("优先级决策", fallback: []) { try await store.fetchPriorityDecisions(limit: 50) }
+        recentPriorityDecisions = decisions.map {
             PriorityDecisionRow(id: $0.candidateID, episodeKey: $0.episodeKey, rank: $0.rank,
                                 score: $0.score, competing: $0.competing, reason: $0.reason, at: $0.at)
         }
-        recentInterventions = (try? await store.fetchInterventions(limit: 50)) ?? []
+        recentInterventions = await readLedger("干预记录", fallback: []) { try await store.fetchInterventions(limit: 50) }
     }
 
     /// 采纳率（口径与 `LedgerStore.interventionPrecision` 一致）：
@@ -666,13 +667,14 @@ final class AppModel: RecordOrchestrationHost {
             return SelfEvolutionReport(insights: [], backtests: [], appliedCount: 0)
         }
         let report = await SelfEvolutionEngine.report(observer: store)
+        let applications = await readLedger("学习应用", fallback: []) { try await store.fetchLearningApplications() }
         appliedInsightIDs = Set(
-            ((try? await store.fetchLearningApplications()) ?? [])
+            applications
                 .filter { $0.revertedAt == nil }
                 .map(\.insightID)
         )
         // 进料口诊断：先确认"观察确实在记、且记的不是垃圾"，再谈结论
-        let events = (try? await store.fetchLearningEvents(since: nil, limit: 5_000)) ?? []
+        let events = await readLedger("学习事件", fallback: []) { try await store.fetchLearningEvents(since: nil, limit: 5_000) }
         learningDataQuality = LearningDataQuality.review(events: events)
         recentLearningEvents = Array(events.prefix(8))
         return report
@@ -853,7 +855,7 @@ final class AppModel: RecordOrchestrationHost {
     func loadAIRuns() async {
         guard let store else { return }
         // 100 条：AI 运行记录页的近 7 天模板回落率摘要需要足够样本（10 条不够算一周）。
-        recentAIRuns = (try? await store.fetchRecentAIRuns(limit: 100)) ?? []
+        recentAIRuns = await readLedger("AI 运行记录", fallback: []) { try await store.fetchRecentAIRuns(limit: 100) }
     }
 
     /// 分类名查表（refresh 时重建一次）。
@@ -921,12 +923,16 @@ final class AppModel: RecordOrchestrationHost {
     /// 优先用**每次刷新重建**的隔离计数（比启动时的一次性自检更新），
     /// 其次才用启动自检的跨行检查结论（幽灵账/悬空关系那些，不一定会隔离行）。
     var integrityStatusText: String {
-        integritySummary.degradationDescription ?? integrityIssueSummary ?? "未发现问题"
+        if !dataReadFailures.isEmpty {
+            let items = dataReadFailures.sorted().joined(separator: "、")
+            return "有 \(dataReadFailures.count) 项数据这次没读出来（\(items)）——显示的是上次的结果或留空，不是「没有」。刷新或重启可重试。"
+        }
+        return integritySummary.degradationDescription ?? integrityIssueSummary ?? "未发现问题"
     }
 
     /// 自检是否有需要用户知道的问题。
     var integrityHasIssues: Bool {
-        !integritySummary.isClean || integrityIssueSummary != nil
+        !integritySummary.isClean || integrityIssueSummary != nil || !dataReadFailures.isEmpty
     }
 
     /// 「可放心使用」链路的一行诊断（设置 → 关于）。
@@ -1548,9 +1554,14 @@ final class AppModel: RecordOrchestrationHost {
 
             // 学习 Outbox 补写：把上次写失败的学习事件重试一次（审计 P1-3）。
             // 放在启动后台做、失败不影响启动：学习是派生数据，不能拖累账本可用性。
-            if let pending = try? await store.pendingLearningOutboxCount(), pending > 0 {
-                let applied = (try? await store.drainLearningOutbox()) ?? 0
-                YuzhangLog.info("学习 outbox 补写：待 \(pending) 条，成功 \(applied) 条")
+            do {
+                let pending = try await store.pendingLearningOutboxCount()
+                if pending > 0 {
+                    let applied = try await store.drainLearningOutbox()
+                    YuzhangLog.info("学习 outbox 补写：待 \(pending) 条，成功 \(applied) 条")
+                }
+            } catch {
+                YuzhangLog.warning("学习 outbox 补写失败（下次启动再试）：\(error)")
             }
 
             // 冷启动只问主币种一个问题的第一版：若无账户，自动建默认账户（人民币现金）
@@ -1607,7 +1618,11 @@ final class AppModel: RecordOrchestrationHost {
             subscriptions = StoreKitSubscriptionStore()
             startStoreKitUpdatesObservation()
             entitlement = await subscriptions?.currentEntitlement() ?? .free
-            _ = try? await store.abandonStaleAIRuns()   // 审计收尾：清掉进程被杀留下的孤儿 running
+            do {
+                _ = try await store.abandonStaleAIRuns()   // 审计收尾：清掉进程被杀留下的孤儿 running
+            } catch {
+                YuzhangLog.warning("清理孤儿 AI 运行记录失败：\(error)")
+            }
             // **审计 P0**：执行恢复——把卡在 executing 的动作信封恢复到**待核对**。
             // 带撤销数据的可撤销；不带的只能手动核对。恢复出的信封由首页「待核对」卡结案。
             // 清扫本身失败**不能 try? 吞掉**（审计：写/读失败不得变成看似正常）：
@@ -1626,7 +1641,17 @@ final class AppModel: RecordOrchestrationHost {
 
             // **账本终局自检**（C-40）：跨行不一致（幽灵账/悬空关系/形状非法）不是启动阻塞项，
             // 但必须让用户与日志知道——"看起来能用、其实账不齐"是最坏的形态。
-            if let report = try? await store.checkIntegrity() {
+            let integrityReport: LedgerIntegrityReport?
+            do {
+                integrityReport = try await store.checkIntegrity()
+            } catch {
+                YuzhangLog.warning("账本自检本身失败：\(error)")
+                if integrityIssueSummary == nil {
+                    integrityIssueSummary = "账本自检没能完成（\(ErrorCopy.message(for: error)))，请稍后重启再查"
+                }
+                integrityReport = nil
+            }
+            if let report = integrityReport {
                 // 落一条历史（C-44）：下次启动/诊断页能回答"上次自检发现了什么"。
                 // 写失败不阻断启动，但必须留日志（不能用 try? 静默）。
                 do {
@@ -1639,7 +1664,11 @@ final class AppModel: RecordOrchestrationHost {
                     integrityIssueSummary = report.summary
                 }
             }
-            _ = try? await store.abandonStaleImportBatches()   // 导入批次同理（B-35）
+            do {
+                _ = try await store.abandonStaleImportBatches()   // 导入批次同理（B-35）
+            } catch {
+                YuzhangLog.warning("收尾被中断的导入批次失败：\(error)")
+            }
             LaunchMetrics.mark("bootstrap-done")
             await refresh()
             // 重复计划到期 → 生成待确认草稿（只生成草稿，不动账本；幂等靠 period_key 唯一约束）
@@ -2309,6 +2338,7 @@ final class AppModel: RecordOrchestrationHost {
     @MainActor
     func refresh() async {
         guard let store else { return }
+        dataReadFailures = []   // 每次刷新重算；读失败由 readLedger 登记
         // **先全部读到，再一次性发布**：任何一类核心数据读失败，都保留上一份成功快照，
         // 并把状态标为 failed（界面据此提示"这是上次的数据"）。
         // 绝不把"读取失败"翻译成"空账本"——那会静默生成一份看起来完整的错误结论。
@@ -2427,7 +2457,7 @@ final class AppModel: RecordOrchestrationHost {
         // 目标读失败同样不能静默当"没有目标"（会让目标进度与"每月需存"整体消失）。
         // 读不到就保留上一轮的目标进度，不清空。
         let goals: [GoalDefinition]
-        if let loaded = try? await store.fetchGoals() {
+        if let loaded = await readLedgerOptional("目标") { try await store.fetchGoals() } {
             goals = loaded
         } else {
             goals = goalProgress.map(\.0)
@@ -2475,7 +2505,7 @@ final class AppModel: RecordOrchestrationHost {
         // 分类预算（账本页进度 + 控制塔候选 + Ask 的 get_budgets 工具共用一份输出）
         // 读取失败**保留上一次成功值**：伪装成"没有预算"会让预算卡片整片消失（B-39）。
         let budgetRecords: [CategoryBudget]
-        if let loaded = try? await store.fetchCategoryBudgets() {
+        if let loaded = await readLedgerOptional("预算") { try await store.fetchCategoryBudgets() } {
             budgetRecords = loaded
             categoryBudgets = loaded
         } else {
@@ -2517,7 +2547,7 @@ final class AppModel: RecordOrchestrationHost {
         await refreshWeeklySummaryContentIfNeeded()
 
         // 个人财务画像（收入结构/固定支出/储蓄率/行为特征）——后续多个环节依赖它
-        let merchantNames = (try? await store.fetchMerchantNames()) ?? [:]
+        let merchantNames = await readLedger("商户名", fallback: [:]) { try await store.fetchMerchantNames() }
         self.merchantNames = merchantNames
         profile = PersonalProfileEngine.build(
             transactions: transactions, merchantNames: merchantNames, recurring: recurring,
@@ -2632,9 +2662,9 @@ final class AppModel: RecordOrchestrationHost {
         // 此前决策卡在首页独立渲染，绕过了注意力预算：同一天可能同时出现
         // "一张决策卡 + N 条洞察"，"1 主 + 2 次"形同虚设。现在信封先进塔，
         // 由塔决定今天说不说；首页只渲染塔的决定。
-        let proposedEnvelopes = (try? await store.fetchActionEnvelopes(limit: 20, state: .proposed)) ?? []
+        let proposedEnvelopes = await readLedger("动作信封", fallback: []) { try await store.fetchActionEnvelopes(limit: 20, state: .proposed) }
         // S3 结果回流：用历史结果给候选降权/降级（撤销/失败多的能力往后排）
-        let allEnvelopesForStats = (try? await store.fetchActionEnvelopes(limit: 200)) ?? []
+        let allEnvelopesForStats = await readLedger("动作信封", fallback: []) { try await store.fetchActionEnvelopes(limit: 200) }
         let stats = ActionOutcomeStats.compute(from: allEnvelopesForStats)
         actionOutcomeStats = stats
         var envelopeMap: [String: ActionEnvelope] = [:]
@@ -2649,12 +2679,12 @@ final class AppModel: RecordOrchestrationHost {
         actionInbox = proposedEnvelopes
 
         // 仲裁（优先级 + 注意力预算 + 通知门槛）+ 留档
-        let pastInterventions = (try? await store.fetchInterventions(limit: 50)) ?? []
+        let pastInterventions = await readLedger("干预记录", fallback: []) { try await store.fetchInterventions(limit: 50) }
         // U2 收编：nudge（环比/习惯/已验证节省）全部转成塔候选，
         // 与预算/目标/现金流候选同台过注意力预算——不再有三条并行体系。
         candidates.append(contentsOf: ProactiveNudgeEngine.candidates(from: proactiveNudges))
         // C12-B v5：还款日提醒——走同一个注意力入口（不另开第二通道）。
-        let liabilityTermsForAttention = (try? await store.fetchLiabilityTerms()) ?? []
+        let liabilityTermsForAttention = await readLedger("负债条款", fallback: []) { try await store.fetchLiabilityTerms() }
         if !liabilityTermsForAttention.isEmpty {
             let balances = financialSnapshot?.balances ?? [:]
             let names = Dictionary(
@@ -2726,27 +2756,34 @@ final class AppModel: RecordOrchestrationHost {
                 cooldownHours: PolicyRegistry.default.int(.notificationCooldownHours)
             )
             if let decision, !seenRecently {
-                try? await store.recordPriorityDecision(
-                    candidateID: plan.candidate.id, episodeKey: plan.candidate.episodeKey,
-                    rank: decision.rank, score: decision.score,
-                    competingCount: decision.competingCandidates.count,
-                    reason: decision.selectedReason, policyVersion: decision.policyVersion, at: Date()
-                )
-                let id = try? await store.recordIntervention(
-                    episodeKey: plan.candidate.episodeKey, title: plan.candidate.title,
-                    channel: plan.channel.rawValue, priority: plan.priority.rawValue,
-                    reason: plan.reason, at: Date()
-                )
-                interventionIDs[plan.candidate.episodeKey] = id
+                // 留档失败不阻断提醒本身，但要留痕（否则"它说过什么"的历史会悄悄缺一条）。
+                do {
+                    try await store.recordPriorityDecision(
+                        candidateID: plan.candidate.id, episodeKey: plan.candidate.episodeKey,
+                        rank: decision.rank, score: decision.score,
+                        competingCount: decision.competingCandidates.count,
+                        reason: decision.selectedReason, policyVersion: decision.policyVersion, at: Date()
+                    )
+                    let id = try await store.recordIntervention(
+                        episodeKey: plan.candidate.episodeKey, title: plan.candidate.title,
+                        channel: plan.channel.rawValue, priority: plan.priority.rawValue,
+                        reason: plan.reason, at: Date()
+                    )
+                    interventionIDs[plan.candidate.episodeKey] = id
+                } catch {
+                    YuzhangLog.warning("注意力决策留档失败（提醒照常发出，历史会缺这一条）：\(error)")
+                }
                 // Episode 生命周期（A3 写侧）：有计划 = 已浮出水面，仅留档 = 还在评估。
                 // 按 key 合并（store 层保证），状态不回退——重新浮现不会把状态机倒回去。
-                try? await store.upsertEpisode(EpisodeRecord(
+                do { try await store.upsertEpisode(EpisodeRecord(
                     id: UUID().uuidString, key: plan.candidate.episodeKey,
                     title: plan.candidate.title,
                     state: plan.channel == .silent ? "evaluating" : "surfaced",
                     priority: plan.priority.rawValue, updates: 1,
                     openedAt: Date(), lastTransitionAt: Date()
-                ))
+                )) } catch {
+                    YuzhangLog.warning("Episode 留档失败（\(plan.candidate.episodeKey)）：\(error)")
+                }
             }
         }
         // Silent 候选也要落 Episode 留档（"该说的话没说"同样是决策透明要展示
@@ -2754,12 +2791,14 @@ final class AppModel: RecordOrchestrationHost {
         // 打扰，见 recordIntervention 文档），消费侧（预算/推送门槛）由
         // AttentionHistory 排除 silent；此处只补 Episode 状态机的 evaluating 态。
         for plan in tower.plans where plan.channel == .silent {
-            try? await store.upsertEpisode(EpisodeRecord(
+            do { try await store.upsertEpisode(EpisodeRecord(
                 id: UUID().uuidString, key: plan.candidate.episodeKey,
                 title: plan.candidate.title, state: "evaluating",
                 priority: plan.priority.rawValue, updates: 1,
                 openedAt: Date(), lastTransitionAt: Date()
-            ))
+            )) } catch {
+                YuzhangLog.warning("Episode 留档失败（\(plan.candidate.episodeKey)）：\(error)")
+            }
         }
         for record in pastInterventions where interventionIDs[record.episodeKey] == nil {
             interventionIDs[record.episodeKey] = record.id
@@ -2799,7 +2838,7 @@ final class AppModel: RecordOrchestrationHost {
         // 这是"提醒"性质而不只是"统计"性质：所以把它做成首页待关注队列的**一等条目**，
         // 而不是藏在某个报表里。金额与笔数都由账本现算（`ReimbursementEngine`），不额外存状态。
         // 读失败保留上一次的待报销金额/笔数：把它变成 0 会让「不然会忘」这条提醒消失（B-39）。
-        let outstandingReimbursements = (try? await store.fetchOutstandingReimbursements()) ?? nil
+        let outstandingReimbursements = await readLedgerOptional("待报销") { try await store.fetchOutstandingReimbursements() }
         if let outstandingReimbursements {
             reimbursementOutstandingMinor = outstandingReimbursements.reduce(0) { $0 + $1.amount.minorUnits }
             reimbursementOutstandingCount = outstandingReimbursements.count
@@ -2824,7 +2863,7 @@ final class AppModel: RecordOrchestrationHost {
         }
 
         // 长期记忆与个人模型
-        memories = (try? await store.fetchMemoryItems()) ?? []
+        memories = await readLedger("记忆", fallback: []) { try await store.fetchMemoryItems() }
         let personalModelValue = PersonalModelEngine.build(
             transactions: transactions, accounts: accounts, goals: goals, recurring: recurring,
             incomeModel: incomeModel, forecast: forecast, profile: profile,
@@ -2833,12 +2872,16 @@ final class AppModel: RecordOrchestrationHost {
         )
         personalModel = personalModelValue
         if lastSavedMaturity != personalModelValue.maturityStage {
-            try? await store.savePersonalModelSnapshot(
-                modelVersion: personalModelValue.predictive.modelVersion, ledgerVersion: ledgerVersion,
-                maturityStage: personalModelValue.maturityStage,
-                summaryJSON: "{\"patterns\":\(personalModelValue.patterns.count),\"preferences\":\(personalModelValue.preferences.count)}",
-                at: Date()
-            )
+            do {
+                try await store.savePersonalModelSnapshot(
+                    modelVersion: personalModelValue.predictive.modelVersion, ledgerVersion: ledgerVersion,
+                    maturityStage: personalModelValue.maturityStage,
+                    summaryJSON: "{\"patterns\":\(personalModelValue.patterns.count),\"preferences\":\(personalModelValue.preferences.count)}",
+                    at: Date()
+                )
+            } catch {
+                YuzhangLog.warning("个人模型快照落库失败（本次不更新成熟度记录）：\(error)")
+            }
             lastSavedMaturity = personalModelValue.maturityStage
         }
 
@@ -2865,22 +2908,26 @@ final class AppModel: RecordOrchestrationHost {
             reference: Date(), now: Date()
         )
         for evaluation in learningEvaluations {
-            if let memory = evaluation.memory {
-                _ = try? await store.saveMemoryItem(memory)
+            do {
+                if let memory = evaluation.memory {
+                    _ = try await store.saveMemoryItem(memory)
+                }
+                try await store.logLearningVerdict(
+                    key: evaluation.key, value: evaluation.candidate.value,
+                    accepted: evaluation.accepted,
+                    gates: evaluation.decision.results.map { ($0.gate.rawValue, $0.passed, $0.reason) },
+                    confidence: evaluation.decision.confidence, at: Date()
+                )
+            } catch {
+                YuzhangLog.warning("学习裁决（\(evaluation.key)）落库失败：\(error)")
             }
-            try? await store.logLearningVerdict(
-                key: evaluation.key, value: evaluation.candidate.value,
-                accepted: evaluation.accepted,
-                gates: evaluation.decision.results.map { ($0.gate.rawValue, $0.passed, $0.reason) },
-                confidence: evaluation.decision.confidence, at: Date()
-            )
         }
         if !learningEvaluations.isEmpty {
-            memories = (try? await store.fetchMemoryItems()) ?? []
+            memories = await readLedger("记忆", fallback: []) { try await store.fetchMemoryItems() }
         }
 
         // 学习防火墙日志（信任面）+ 账面刷新 + Spotlight 索引 + 学习映射
-        learningLog = (try? await store.fetchLearningLog(limit: 12)) ?? []
+        learningLog = await readLedger("学习日志", fallback: []) { try await store.fetchLearningLog(limit: 12) }
         if eventsLoaded { sheet = balanceSheet() }
         let categoryNames = Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0.name) })
         if spotlightIndexingEnabled {
@@ -2888,7 +2935,7 @@ final class AppModel: RecordOrchestrationHost {
                 transactions: transactions, merchantNames: merchantNames, categoryNames: categoryNames
             )
         }
-        learnedMappings = (try? await store.fetchLearnedMappings()) ?? []
+        learnedMappings = await readLedger("学到的分类映射", fallback: []) { try await store.fetchLearnedMappings() }
         didCompleteFirstRefresh = true
 
         // U5 秘书语气：云端可用时把「今天」前 3 条的措辞升级为贴心口吻。
@@ -3069,12 +3116,17 @@ final class AppModel: RecordOrchestrationHost {
         guard let store, let planID = entry.recurringPlanID else { return }
         let explicitlyChosen = entry.beneficiaryTagID != nil || entry.suppressBeneficiary
         guard explicitlyChosen else { return }
-        guard var plan = try? await store.fetchRecurringPlans().first(where: { $0.id == planID }) else { return }
+        guard var plan = await readLedgerOptional("重复计划", { try await store.fetchRecurringPlans().first(where: { $0.id == planID }) })
+        else { return }
         let target = entry.suppressBeneficiary ? nil : recorded.beneficiaryTagID
         guard plan.beneficiaryTagID != target else { return }
         plan.beneficiaryTagID = target
         do { try await store.upsertRecurringPlan(plan) }
-        catch { return }   // 写回失败不影响账目；下次仍可在计划里设置
+        catch {
+            // 写回失败不影响账目；下次仍可在计划里设置——但要留痕，否则"设了归属没生效"无从解释。
+            YuzhangLog.warning("归属写回重复计划失败：\(error)")
+            return
+        }
         await reloadRecurringPlans()
         if let tagID = target, let name = beneficiaryTags.first(where: { $0.id == tagID })?.name {
             notice("以后「\(plan.name)」都记成给「\(name)」的")
@@ -3197,7 +3249,11 @@ final class AppModel: RecordOrchestrationHost {
             }
             let note = extracted.map { "金额=\($0.amountMinor) 关键词=\($0.keyword) 置信=\($0.confidence.rawValue) 依据=\($0.line)" } ?? "未抽出金额"
             dump += "===== extraction =====\n\(note)\n"
-            try? dump.write(toFile: dumpPath, atomically: true, encoding: .utf8)
+            do {
+                try dump.write(toFile: dumpPath, atomically: true, encoding: .utf8)
+            } catch {
+                YuzhangLog.warning("小票诊断 dump 写入失败（\(dumpPath)）：\(error)")
+            }
         }
         // 文本解析负责商户/分类/日期；金额由上面的抽取结果覆盖（数字以票据为准）。
         // 注意：解析失败不该否掉已经抽到的金额——所以这里是 else 分支，而不是 guard。
@@ -4049,6 +4105,35 @@ final class AppModel: RecordOrchestrationHost {
     /// 启动自检发现的不一致摘要（nil = 干净）。设置页/诊断页可展示。
     private(set) var integrityIssueSummary: String?
 
+    /// **本次刷新里没读出来的数据**（审计：读失败不能变成"看似正常"）。
+    /// 非空时数据质量一栏如实说"有 N 项数据没能读出来"，而不是显示"未发现问题"。
+    private(set) var dataReadFailures: Set<String> = []
+
+    /// 读账本/智能层数据——失败时**不假装为空**：记日志 + 登记（数据质量一栏可见），返回 fallback 只为不崩。
+    /// 与各处原有的"保留上一份成功值"回退（B-39）兼容：回退照旧，但失败不再无声。
+    @MainActor
+    func readLedger<T>(_ what: String, fallback: T, _ body: () async throws -> T) async -> T {
+        do {
+            return try await body()
+        } catch {
+            YuzhangLog.warning("读取「\(what)」失败：\(error)")
+            dataReadFailures.insert(what)
+            return fallback
+        }
+    }
+
+    /// 同上，可选版本（失败 → nil，由调用方决定保留旧值还是跳过）。
+    @MainActor
+    func readLedgerOptional<T>(_ what: String, _ body: () async throws -> T?) async -> T? {
+        do {
+            return try await body()
+        } catch {
+            YuzhangLog.warning("读取「\(what)」失败：\(error)")
+            dataReadFailures.insert(what)
+            return nil
+        }
+    }
+
     /// **仅供 @testable 测试**：强制下次 `loadEventsIfNeeded()` 重新读（模拟"重新进账本页"）。
     /// **不清缓存**：失败路径的契约是"保留上一次成功的事件表"（B-39），
     /// 清空会让"失败后仍是旧数据而不是空"这条无法验证。
@@ -4292,7 +4377,7 @@ final class AppModel: RecordOrchestrationHost {
     @MainActor
     private func refreshLiabilities() async {
         guard let store else { return }
-        let terms = (try? await store.fetchLiabilityTerms()) ?? []
+        let terms = await readLedger("负债条款", fallback: []) { try await store.fetchLiabilityTerms() }
         liabilityTerms = terms
         let balances = financialSnapshot?.balances ?? [:]
         let currencies = Dictionary(
@@ -4306,9 +4391,9 @@ final class AppModel: RecordOrchestrationHost {
         // 账单留档：把最近两个已结束周期落库（只补缺，不覆盖已归档期）
         var statementsByAccount: [AccountID: [LiabilityStatement]] = [:]
         for item in terms where item.statementDay != nil {
-            let existing = (try? await store.fetchLiabilityStatements(
-                accountID: item.accountID, limit: 24
-            )) ?? []
+            let existing = await readLedger("负债账单", fallback: [LiabilityStatement]()) {
+                try await store.fetchLiabilityStatements(accountID: item.accountID, limit: 24)
+            }
             let existingStarts = Set(existing.map(\.periodStart))
             let built = LiabilityStatementArchiver.buildStatements(
                 terms: item, transactions: transactions,
@@ -4322,9 +4407,9 @@ final class AppModel: RecordOrchestrationHost {
                     YuzhangLog.warning("账单留档写入失败（下次刷新重试）：\(error)")
                 }
             }
-            statementsByAccount[item.accountID] = (try? await store.fetchLiabilityStatements(
-                accountID: item.accountID, limit: 6
-            )) ?? existing
+            statementsByAccount[item.accountID] = await readLedger("负债账单", fallback: existing) {
+                try await store.fetchLiabilityStatements(accountID: item.accountID, limit: 6)
+            }
         }
         liabilityStatements = statementsByAccount
         await scheduleLiabilityReminders()
@@ -4459,7 +4544,7 @@ final class AppModel: RecordOrchestrationHost {
     private func seedDebugActionEnvelopeIfNeeded() async {
         #if DEBUG
         guard DebugFlags.bool("yuzhang.debugSeedActionEnvelope"), let store, let runner = actionRunner else { return }
-        let existing = (try? await store.fetchActionEnvelopes(limit: 1, state: .proposed)) ?? []
+        let existing = await readLedger("动作信封", fallback: []) { try await store.fetchActionEnvelopes(limit: 1, state: .proposed) }
         guard existing.isEmpty else { return }
         // 文案带时间戳：多次 QA 运行会累积多封已办信封，文案唯一才能断言"这一封已撤销"。
         let stamp = { () -> String in
@@ -4496,7 +4581,7 @@ final class AppModel: RecordOrchestrationHost {
     private func seedDebugReviewEnvelopeIfNeeded() async {
         #if DEBUG
         guard DebugFlags.bool("yuzhang.debugSeedActionReview"), let store, let runner = actionRunner else { return }
-        let pending = (try? await store.fetchActionEnvelopes(limit: 5, state: .needsReview)) ?? []
+        let pending = await readLedger("动作信封", fallback: []) { try await store.fetchActionEnvelopes(limit: 5, state: .needsReview) }
         guard pending.isEmpty else { return }
         do {
             // 注意：`??` 右侧是 autoclosure，不能 await——分成两段写。
@@ -4669,7 +4754,7 @@ final class AppModel: RecordOrchestrationHost {
         let recent = transactions.filter { $0.occurredAt >= now.addingTimeInterval(-90 * 86_400) }
         let recordedDays = Set(recent.map { calendar.startOfDay(for: $0.occurredAt) }).count
         let categorized = transactions.filter { $0.countsTowardTotals && $0.categoryID != nil }.count
-        let budgets = (try? await store.fetchCategoryBudgets()) ?? []
+        let budgets = await readLedger("预算", fallback: []) { try await store.fetchCategoryBudgets() }
         let expense = profile?.monthlyAverageExpenseMinor
         let liquid = sheet?.liquidAssetsMinor ?? 0
         let debt = sheet?.totalLiabilitiesMinor ?? 0
@@ -4750,7 +4835,7 @@ final class AppModel: RecordOrchestrationHost {
             actionAuditByEnvelope = audits
             actionOutcomeStats = ActionOutcomeStats.compute(from: all)
             // S3：本周运营结算（代理做了什么/省了多少/错在哪）
-            let cancellations = (try? await store.fetchSubscriptionCancellations()) ?? []
+            let cancellations = await readLedger("订阅取消记录", fallback: []) { try await store.fetchSubscriptionCancellations() }
             let week = WeeklyOpsReview.currentWeekInterval(
                 reference: clock.now(), calendar: calendar
             )
@@ -4770,7 +4855,7 @@ final class AppModel: RecordOrchestrationHost {
             let usedKeys = Set(all.map(\.idempotencyKey))
             guard let candidate = await buildNextActionCandidate(excludingKeys: usedKeys) else { return }
             // S3：记忆是一等上下文 —— 相关记忆进证据；用户说过的硬偏好可以否决提议。
-            let memoryItems = (try? await store.fetchMemoryItems()) ?? []
+            let memoryItems = await readLedger("记忆", fallback: []) { try await store.fetchMemoryItems() }
             let memoryContext = ActionMemoryContext(memories: memoryItems, now: clock.now())
             actionExplanations = memoryContext.explanations() + actionOutcomeStats.explanations()
             var finalCandidate = candidate
@@ -4830,9 +4915,8 @@ final class AppModel: RecordOrchestrationHost {
         excludingKeys: Set<String>
     ) async -> ActionCandidate? {
         guard let store else { return nil }
-        let recordedMerchants = Set(
-            ((try? await store.fetchSubscriptionCancellations()) ?? []).map(\.merchantID)
-        )
+        let cancellations = await readLedger("订阅取消记录", fallback: []) { try await store.fetchSubscriptionCancellations() }
+        let recordedMerchants = Set(cancellations.map(\.merchantID))
         let now = clock.now()
         for series in recurring where series.kind == .subscription {
             guard !recordedMerchants.contains(series.merchantID) else { continue }
@@ -4940,7 +5024,8 @@ final class AppModel: RecordOrchestrationHost {
     @MainActor
     func refreshSubscriptionVerifications() async {
         guard let store else { return }
-        guard let records = try? await store.fetchSubscriptionCancellations() else { return }
+        guard let records = await readLedgerOptional("订阅取消记录", { try await store.fetchSubscriptionCancellations() })
+        else { return }
         guard !records.isEmpty else {
             cancellationVerifiedAnnualMinor = 0
             chargedAgainCancellations = []
@@ -4968,8 +5053,8 @@ final class AppModel: RecordOrchestrationHost {
     @MainActor
     private func buildBudgetCandidate(excludingKeys: Set<String>) async -> ActionCandidate? {
         guard let store else { return nil }
-        let budgets = (try? await store.fetchCategoryBudgets()) ?? []
-        let goals = (try? await store.fetchGoals()) ?? []
+        let budgets = await readLedger("预算", fallback: []) { try await store.fetchCategoryBudgets() }
+        let goals = await readLedger("目标", fallback: []) { try await store.fetchGoals() }
         let plan = BudgetSuggestionEngine.plan(
             transactions: transactions, categories: categories, goals: goals,
             incomeModel: incomeModel, now: clock.now(), calendar: calendar, currency: .cny
@@ -5000,15 +5085,10 @@ final class AppModel: RecordOrchestrationHost {
             // 用 refresh()：homeDecisionEnvelope/已办卡由 buildIntelligenceSnapshot 产出，
             // 只调 refreshActionInbox 会让旧决策卡常驻、看不到「已办 → 撤销」。
             await refresh()
-            switch step.envelope.state {
-            case .verified:
-                notice("已办：\(envelope.previewText)（可撤销）")
-            case .needsReview:
-                // 改动可能已生效但没读回——不能说"没能完成"（那是撒谎），要让人去核对。
-                notice("已执行，但结果没能确认——请在首页核对这笔动作", isError: true)
-            default:
-                notice("没能完成：\(step.envelope.failureReason ?? "原因未知")", isError: true)
-            }
+            let n = ActionOutcomeCopy.approve(
+                state: step.envelope.state, preview: envelope.previewText, failureReason: step.envelope.failureReason
+            )
+            notice(n.text, isError: n.isError)
         } catch {
             notice("动作执行失败：\(ErrorCopy.message(for: error))", isError: true)
             await refresh()
@@ -5027,17 +5107,10 @@ final class AppModel: RecordOrchestrationHost {
                 id: envelope.id, decision: decision, at: clock.now(), actor: "user"
             )
             await refresh()
-            if step.envelope.state == .verified {
-                notice("核对无误，已保留：\(envelope.previewText)")
-            } else {
-                notice("已记录：这笔改动未生效")
-            }
+            let n = ActionOutcomeCopy.resolve(state: step.envelope.state, preview: envelope.previewText)
+            notice(n.text, isError: n.isError)
         } catch let error as ActionRunnerError {
-            if case .reconcileReadbackFailed(let reason) = error {
-                notice("没法确认它生效了（\(reason)）——可以稍后再试，或选择撤销", isError: true)
-            } else {
-                notice("核对失败：\(ErrorCopy.message(for: error))", isError: true)
-            }
+            notice(ActionOutcomeCopy.resolveFailure(error, message: ErrorCopy.message(for: error)), isError: true)
         } catch {
             notice("核对失败：\(ErrorCopy.message(for: error))", isError: true)
         }
@@ -5050,7 +5123,12 @@ final class AppModel: RecordOrchestrationHost {
             notice("动作执行器还没准备好，请稍后再试。", isError: true)
             return
         }
-        _ = try? await actionRunner.dismiss(id: envelope.id, at: clock.now())
+        do {
+            _ = try await actionRunner.dismiss(id: envelope.id, at: clock.now())
+        } catch {
+            // "不做"没留档 = 同一提议下次还会再来打扰——要如实说，不能静默。
+            notice("没能记下「不做」：\(ErrorCopy.message(for: error))", isError: true)
+        }
         await refresh()
     }
 
@@ -5064,7 +5142,8 @@ final class AppModel: RecordOrchestrationHost {
         do {
             let step = try await actionRunner.undo(id: envelope.id, at: clock.now(), actor: "user")
             await refresh()
-            notice(step.envelope.state == .revoked ? "已撤销：\(envelope.previewText)" : "撤销未完成，请稍后重试")
+            let n = ActionOutcomeCopy.undo(revoked: step.envelope.state == .revoked, preview: envelope.previewText)
+            notice(n.text, isError: n.isError)
         } catch {
             notice("撤销失败：\(ErrorCopy.message(for: error))", isError: true)
         }
@@ -5273,7 +5352,7 @@ final class AppModel: RecordOrchestrationHost {
     @MainActor
     func loadImportHistory() async {
         guard let store else { return }
-        importHistory = (try? await store.fetchImportBatches(limit: 5)) ?? []
+        importHistory = await readLedger("导入记录", fallback: [ImportBatch]()) { try await store.fetchImportBatches(limit: 5) }
     }
 
     /// 账单文件导入（升级 2：支付宝/微信账单自动探测解析）。
@@ -5290,7 +5369,13 @@ final class AppModel: RecordOrchestrationHost {
         }
         // **导入批次留痕**（B-35）：先落一行 running，进程被杀时启动流程会诚实收尾。
         // 用户之后能查到"上次导入进了多少、失败多少"，而不必整份重导去猜。
-        var batch = try? await store.beginImportBatch(sourceKind: platform ?? "unknown", startedAt: Date())
+        // 批次记录写失败不阻断导入，但必须留痕（"上次导入进了多少"会缺这一条）。
+        var batch: ImportBatch?
+        do {
+            batch = try await store.beginImportBatch(sourceKind: platform ?? "unknown", startedAt: Date())
+        } catch {
+            YuzhangLog.warning("导入批次留痕写入失败（本次导入将不出现在导入记录里）：\(error)")
+        }
         do {
             let result = try await CSVImporter.confirm(rows: rows, ledger: store, merchants: store, categories: store)
             if var recorded = batch {
@@ -5302,7 +5387,11 @@ final class AppModel: RecordOrchestrationHost {
                 recorded.categoriesCreated = result.categoriesCreated
                 recorded.accountsCreated = result.accountsCreated
                 recorded.status = .completed
-                try? await store.finishImportBatch(recorded)
+                do {
+                    try await store.finishImportBatch(recorded)
+                } catch {
+                    YuzhangLog.warning("导入批次收尾写入失败（导入记录可能显示为进行中）：\(error)")
+                }
                 batch = recorded
             }
             await refresh()
@@ -5325,7 +5414,11 @@ final class AppModel: RecordOrchestrationHost {
                 failedBatch.finishedAt = Date()
                 failedBatch.totalRows = rows.count + errors.count
                 failedBatch.status = .failed
-                try? await store.finishImportBatch(failedBatch)
+                do {
+                    try await store.finishImportBatch(failedBatch)
+                } catch {
+                    YuzhangLog.warning("失败批次收尾写入失败：\(error)")
+                }
             }
             await loadImportHistory()   // 失败批次也要在记录里可见（含"整批失败"标记）
             return "导入失败：\(error)"
@@ -5505,7 +5598,13 @@ final class AppModel: RecordOrchestrationHost {
     private func applyCloudCategorization(
         _ result: SmartCategorization, to draft: TransactionDraft
     ) -> TransactionDraft {
-        (try? SmartCategorizer.apply(result, to: draft, categories: categories)) ?? draft
+        do {
+            return try SmartCategorizer.apply(result, to: draft, categories: categories)
+        } catch {
+            // 应用不了（如模型给了不存在的分类名）→ 保留原草稿，但要留痕：否则表现为"AI 时灵时不灵"。
+            YuzhangLog.warning("云端分类应用失败（保留原分类）：\(error)")
+            return draft
+        }
     }
 
     func categoryReason(forDraftAt index: Int, total: Int) -> String? {
@@ -5563,12 +5662,16 @@ final class AppModel: RecordOrchestrationHost {
 
     /// 把归属写回重复计划（含给用户一句话）。
     private func writeBeneficiaryBackToPlan(planID: RecurringPlanID, tagID: BeneficiaryTagID?) async {
-        guard let store, var plan = try? await store.fetchRecurringPlans().first(where: { $0.id == planID })
+        guard let store,
+              var plan = await readLedgerOptional("重复计划", { try await store.fetchRecurringPlans().first(where: { $0.id == planID }) })
         else { return }
         guard plan.beneficiaryTagID != tagID else { return }
         plan.beneficiaryTagID = tagID
         do { try await store.upsertRecurringPlan(plan) }
-        catch { return }   // 写回失败不影响账目；下次仍可在计划里设置
+        catch {
+            YuzhangLog.warning("归属写回重复计划失败：\(error)")
+            return   // 写回失败不影响账目；下次仍可在计划里设置
+        }
         await reloadRecurringPlans()
         if let tagID, let name = beneficiaryTags.first(where: { $0.id == tagID })?.name {
             notice("以后「\(plan.name)」都记成给「\(name)」的")
@@ -5954,7 +6057,7 @@ final class AppModel: RecordOrchestrationHost {
     @MainActor
     func reloadRecurringPlans() async {
         guard let store else { return }
-        recurringPlans = (try? await store.fetchRecurringPlans()) ?? []
+        recurringPlans = await readLedger("重复计划", fallback: []) { try await store.fetchRecurringPlans() }
     }
 
     /// 到期生成待确认草稿。**只生成草稿，不动账本**（Draft ≠ Transaction）。
@@ -5962,10 +6065,10 @@ final class AppModel: RecordOrchestrationHost {
     @MainActor
     func materializeRecurringPlans() async {
         guard let store = readyStore() else { return }
-        let plans = (try? await store.fetchRecurringPlans()) ?? []
+        let plans = await readLedger("重复计划", fallback: []) { try await store.fetchRecurringPlans() }
         recurringPlans = plans
         guard !plans.isEmpty else { return }
-        let existing = (try? await store.generatedPeriodKeys()) ?? []
+        let existing = await readLedger("已生成的周期", fallback: Set<String>()) { try await store.generatedPeriodKeys() }
         let materialization = RecurringPlanEngine.materialize(
             plans: plans, now: clock.now(), existingPeriodKeys: existing, calendar: appCalendar,
             periodKeyFor: { RecurringPlanEngine.periodKey(planID: $0, dueDate: $1, calendar: self.appCalendar) }
@@ -6042,21 +6145,9 @@ final class AppModel: RecordOrchestrationHost {
         let trustSnapshot = financialSnapshot.flatMap {
             ($0.ledgerVersion == ledgerVersion && $0.ledgerGeneration == ledgerGeneration) ? $0 : nil
         }
-        if DecisionEngine.isDecisionQuestion(question) {
-            let answer = DecisionEngine.evaluate(
-                question: question, transactions: transactions, accounts: accounts,
-                recurring: recurring, constitutionBufferMinor: bufferMinorValue(),
-                reference: Date(), currency: .cny, timeZone: timeZone,
-                availableCashMinor: trustSnapshot?.cashTotalMinor,
-                dataCompleteness: trustSnapshot?.completeness ?? .unknown
-            )
-            lastAskResult = .decision(answer)
-            askHistory.append(AskExchange(question: question, result: .decision(answer), grounded: nil, at: Date()))
-            return
-        }
-        // what-if 路由已下沉 Product（AskWhatIf，可测——App target 没有测试入口）
-        if let (delta, horizon) = AskWhatIf.parse(question), let view = verifiedLedgerView {
-            let questionModel = ScenarioQuestion(monthlyExpenseDeltaMinor: delta, horizonDays: horizon)
+        // 路由下沉 Product（AskRouter，可测——App target 没有测试入口）：决策 > 假设 > 债务 > 分析。
+        var route = AskRouter.route(question: question, hasVerifiedLedger: verifiedLedgerView != nil)
+        if case .scenario(let questionModel) = route, let view = verifiedLedgerView {
             let result = ScenarioEngine.simulate(
                 question: questionModel, view: view,
                 goals: goalProgress.map(\.goal), bufferMinor: bufferMinorValue() ?? 0,
@@ -6068,9 +6159,23 @@ final class AppModel: RecordOrchestrationHost {
                 askHistory.append(AskExchange(question: question, result: .scenario(result, questionModel), grounded: nil, at: Date()))
                 return
             }
+            // 假设问题没算出结果（数据不足）→ 往下走到债务/分析（与旧行为一致）
+            route = AskRouter.route(question: question, hasVerifiedLedger: false)
+        }
+        if route == .decision {
+            let answer = DecisionEngine.evaluate(
+                question: question, transactions: transactions, accounts: accounts,
+                recurring: recurring, constitutionBufferMinor: bufferMinorValue(),
+                reference: Date(), currency: .cny, timeZone: timeZone,
+                availableCashMinor: trustSnapshot?.cashTotalMinor,
+                dataCompleteness: trustSnapshot?.completeness ?? .unknown
+            )
+            lastAskResult = .decision(answer)
+            askHistory.append(AskExchange(question: question, result: .decision(answer), grounded: nil, at: Date()))
+            return
         }
         // 贷款/债务问题：确定性引擎直接答（离线可用；云端开启时 Agent 还会用 calculate_debt 工具复核）
-        if let debtAnswer = AskEngine.debtAnswer(question: question) {
+        if route == .debt, let debtAnswer = AskEngine.debtAnswer(question: question) {
             lastGrounded = AnswerGrounding.ground(
                 debtAnswer, ledgerVersion: ledgerVersion, transactions: transactions, reference: Date(),
                 engine: "DebtEngine"
@@ -6197,19 +6302,19 @@ final class AppModel: RecordOrchestrationHost {
                         YuzhangLog.warning("读取模型调用失败：\(error)")
                     }
                 }
-                if turn.usedAI {
-                    exchange.explanation = turn.answer
+                // 结果应用下沉 Product（AgentOutcomeApplication，可测）：内核答案 / 被拦 / 降级 三分。
+                switch AgentOutcomeApplication.presentation(for: turn, trace: outcome.trace) {
+                case .kernelAnswer(let text, let toolNames):
+                    exchange.explanation = text
                     exchange.explanationIsAI = true
-                    exchange.agentTools = turn.toolCalls.map(\.tool)
-                } else if turn.toolCalls.isEmpty == false {
+                    exchange.agentTools = toolNames
+                case .blocked(let toolNames):
                     // 走了编排但被防火墙拦下：如实告知，证据链仍在
-                    exchange.agentTools = turn.toolCalls.map(\.tool)
-                } else {
+                    exchange.agentTools = toolNames
+                case .degraded(let reason):
                     // Agentic 没答上来：如实记录原因（区分"连不上/超时"与"问法没学会"）。
-                    // 优先用 `fallbackReason`：它比 trace 的机器标识更具体
-                    //（例如"运行时限 12s 已到"、"规划失败：…"），用户能看懂发生了什么。
-                    // 两个都可能是英文常量（"deadline"），显示前统一走 degradedReasonText 转写。
-                    exchange.degradedReason = turn.fallbackReason ?? outcome.trace.degradedReason
+                    // 原因可能是英文常量（"deadline"），显示前统一走 degradedReasonText 转写。
+                    exchange.degradedReason = reason
                     let explained = await ExplanationAgent(gateway: gateway).explain(answer)
                     if explained != answer.headline {
                         exchange.explanation = explained
@@ -6884,8 +6989,14 @@ struct RootView: View {
                         // 选中图片后自动识别（task(id:) 语义比 onChange 更贴切：一次选择 = 一次处理）
                         .task(id: receiptPickerItem) {
                             guard let item = receiptPickerItem else { return }
-                            if let data = try? await item.loadTransferable(type: Data.self) {
+                            do {
+                                guard let data = try await item.loadTransferable(type: Data.self) else {
+                                    throw CocoaError(.fileReadCorruptFile)
+                                }
                                 await modelRef.submitReceipt(imageData: data)
+                            } catch {
+                                // 读不出图片不能"点了没反应"。
+                                await modelRef.notice("读取这张图片失败，换一张试试。", isError: true)
                             }
                             receiptPickerItem = nil
                         }

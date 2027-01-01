@@ -98,7 +98,8 @@ enum BackgroundRefresh {
         do {
             let snapshot = try await store.readLedgerSnapshot()
             let integrity = await store.integrityReport().summary
-            let goals = (try? await store.fetchGoals()) ?? []
+            // 读失败走外层 catch：不拿"没有目标"的假前提去算并推送洞察。
+            let goals = try await store.fetchGoals()
             let calendar = Calendar.current
             let monthStart = calendar.date(
                 from: calendar.dateComponents([.year, .month], from: now)
