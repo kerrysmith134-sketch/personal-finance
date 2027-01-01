@@ -14,14 +14,22 @@ final class SpendingPacePerformanceTests: XCTestCase {
     private let reference = Date(timeIntervalSince1970: 1_760_000_000)
 
     private func corpus(_ count: Int) -> [Transaction] {
-        (0..<count).map { index in
-            Transaction(
-                accountID: AccountID(), type: index % 7 == 0 ? .refund : .expense,
-                amount: Money(unchecked: Int64(100 + index % 5_000), currency: .cny),
-                occurredAt: reference.addingTimeInterval(-Double(index % 30) * 86_400 - 60),
-                source: .manual
-            )
+        // 逐项拆开写：`map` + 三元 + 嵌套算术的单表达式在旧工具链（CI 的 Swift 6.3）
+        // 会报 "unable to type-check this expression in reasonable time"。
+        var result: [Transaction] = []
+        result.reserveCapacity(count)
+        for index in 0..<count {
+            let type: TransactionType = index % 7 == 0 ? .refund : .expense
+            let amountMinor = Int64(100 + index % 5_000)
+            let daysBack = Double(index % 30)
+            let occurredAt = reference.addingTimeInterval(-daysBack * 86_400 - 60)
+            result.append(Transaction(
+                accountID: AccountID(), type: type,
+                amount: Money(unchecked: amountMinor, currency: .cny),
+                occurredAt: occurredAt, source: .manual
+            ))
         }
+        return result
     }
 
     private func seconds(_ duration: Duration) -> Double {
