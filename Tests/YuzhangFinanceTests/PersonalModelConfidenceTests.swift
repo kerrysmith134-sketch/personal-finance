@@ -195,7 +195,8 @@ final class PersonalModelConfidenceTests: XCTestCase {
                                       currency: cny, intervalDays: 30, occurrences: 6,
                                       lastOccurredAt: reference, nextExpectedAt: reference)
         let model = build([], profile: nil, recurring: [yearly, monthly])
-        XCTAssertEqual(model.predictive.recurringCommitmentsMinor, 120_000 * 30 / 365 + 3_000,
+        let expectedRecurring: Int64 = 120_000 * 30 / 365 + 3_000
+        XCTAssertEqual(model.predictive.recurringCommitmentsMinor, expectedRecurring,
                        "年付要摊到月：\(model.predictive.recurringCommitmentsMinor)")
     }
 

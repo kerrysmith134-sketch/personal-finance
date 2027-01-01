@@ -90,7 +90,12 @@ final class EventBasedCashflowTests: XCTestCase {
         XCTAssertEqual(sim.minimum.date, date(4))
         XCTAssertEqual(sim.firstBreachDate, nil)
         XCTAssertEqual(sim.riskDates, [], "全程在缓冲线之上")
-        XCTAssertEqual(sim.endBalanceMinor, 8_000_00 + 20_000_00 - 4_823_00 - 6_000_00 - 30 * 300_00)
+        let opening: Int64 = 8_000_00
+        let oneMonthIncome: Int64 = 20_000_00
+        let fixedOut: Int64 = 4_823_00 + 6_000_00
+        let variableOut: Int64 = 30 * 300_00
+        let expectedEnd: Int64 = opening + oneMonthIncome - fixedOut - variableOut
+        XCTAssertEqual(sim.endBalanceMinor, expectedEnd)
     }
 
     // 第 150 轮：缓冲击穿与透支是两件事——先击穿缓冲线（风险日），再透支（breach）。
@@ -118,11 +123,21 @@ final class EventBasedCashflowTests: XCTestCase {
         )
         XCTAssertEqual(set.map(\.kind), [.base, .stress, .upside])
         // base：第 5 天到账；stress：第 12 天到账且当天还要多付 3000
-        XCTAssertEqual(set[0].simulation.points[5].balanceMinor, 12_000_00 + 10_000_00 - 5 * 300_00)
-        XCTAssertEqual(set[1].simulation.points[5].balanceMinor, 12_000_00 - 5 * 300_00, "stress：收入还没到")
-        XCTAssertEqual(set[1].simulation.points[12].balanceMinor, 12_000_00 + 10_000_00 - 12 * 300_00 - 3_000_00, "第 12 天：到账 − 冲击")
+        let opening: Int64 = 12_000_00
+        let income: Int64 = 10_000_00
+        let baseDaily: Int64 = 300_00
+        let baseDay5: Int64 = opening + income - 5 * baseDaily
+        let stressDay5: Int64 = opening - 5 * baseDaily
+        let shock: Int64 = 3_000_00
+        let stressDay12: Int64 = opening + income - 12 * baseDaily - shock
+        let upsideIncome: Int64 = 10_500_00
+        let upsideDaily: Int64 = 270_00
+        let upsideDay5: Int64 = opening + upsideIncome - 5 * upsideDaily
+        XCTAssertEqual(set[0].simulation.points[5].balanceMinor, baseDay5)
+        XCTAssertEqual(set[1].simulation.points[5].balanceMinor, stressDay5, "stress：收入还没到")
+        XCTAssertEqual(set[1].simulation.points[12].balanceMinor, stressDay12, "第 12 天：到账 − 冲击")
         // upside：收入 ×1.05，可变 ×0.9
-        XCTAssertEqual(set[2].simulation.points[5].balanceMinor, 12_000_00 + 10_500_00 - 5 * 270_00)
+        XCTAssertEqual(set[2].simulation.points[5].balanceMinor, upsideDay5)
         XCTAssertTrue(set[1].assumptions.explanation.contains("7"), "假设要用人话写出来：\(set[1].assumptions.explanation)")
         XCTAssertTrue(set[1].assumptions.explanation.contains("3,000") || set[1].assumptions.explanation.contains("3000"))
     }

@@ -93,9 +93,12 @@ final class IntelligenceTests: XCTestCase {
         )
         XCTAssertNotNil(comparison)
         // 当前 8 天日均 1,250 元，折算 30 天 = 37,500 vs 基线 30,000 → +25%
-        XCTAssertEqual(comparison?.currentMinor ?? 0, 10_000 * 100)
-        XCTAssertEqual(comparison?.normalizedCurrentMinor ?? 0, Int64((10_000.0 * 100) * 30.0 / 8.0))
-        let expectedPercent = Double((10_000 * 100 * 30) / 8 - 30_000 * 100) / (30_000.0 * 100) * 100
+        let dailyMinor: Int64 = 10_000 * 100
+        let baselineTotal: Int64 = 30_000 * 100
+        let normalizedTotal: Int64 = (dailyMinor * 30) / 8
+        let expectedPercent: Double = Double(normalizedTotal - baselineTotal) / Double(baselineTotal) * 100
+        XCTAssertEqual(comparison?.currentMinor ?? 0, dailyMinor)
+        XCTAssertEqual(comparison?.normalizedCurrentMinor ?? 0, normalizedTotal)
         XCTAssertEqual(comparison?.deltaPercent ?? 0, expectedPercent, accuracy: 0.5)
     }
 
@@ -154,7 +157,8 @@ final class IntelligenceTests: XCTestCase {
             minimumCashBufferMinor: 20_000,
             riskAdjustmentMinor: 5_000
         ))
-        XCTAssertEqual(estimate, .exact(100_000 + 50_000 - 30_000 - 10_000 - 20_000 - 5_000))
+        let expectedEstimate: Int64 = 100_000 + 50_000 - 30_000 - 10_000 - 20_000 - 5_000
+        XCTAssertEqual(estimate, .exact(expectedEstimate))
     }
 
     func testSafeToSpendApproximateWhenPartial() {

@@ -153,7 +153,8 @@ final class ForecastCalibrationTests: XCTestCase {
             tx(.expense, 200, day: 5),
             tx(.income, 50_000, day: 6),                                   // 收入不进支出
         ]
-        XCTAssertEqual(ForecastEngine.actualNetExpense(transactions: txs, currency: cny, period: period), 700_00 + 62 + 200_00)
+        let expectedNet: Int64 = 700_00 + 62 + 200_00
+        XCTAssertEqual(ForecastEngine.actualNetExpense(transactions: txs, currency: cny, period: period), expectedNet)
     }
 
     // 第 187 轮：预测窗口里的外币（有快照）也参与预测；退款压低日均。

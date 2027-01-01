@@ -57,6 +57,7 @@ final class DebtOptimizationTests: XCTestCase {
         XCTAssertEqual(plans.interestSavedMinor, plans.baseline.totalInterestMinor - plans.avalanche.totalInterestMinor)
         XCTAssertEqual(plans.monthsSaved, plans.baseline.monthsToDebtFree - plans.avalanche.monthsToDebtFree)
         // 只还最低：月供 10,000，利息逐月递减——总利息必须小于"全程按初始利息 × 月数"的上界
-        XCTAssertLessThan(plans.baseline.totalInterestMinor, Int64(Double(plans.baseline.monthsToDebtFree) * 600_000 * 0.072 / 12))
+        let roughUpperBound: Int64 = Int64(Double(plans.baseline.monthsToDebtFree) * 600_000 * 0.072 / 12)
+        XCTAssertLessThan(plans.baseline.totalInterestMinor, roughUpperBound)
     }
 }
