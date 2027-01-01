@@ -208,6 +208,8 @@ public enum AnswerSlotError: Error, Equatable, CustomStringConvertible {
     case unknownSlot(String)
     /// `{{` 没有闭合（模型写残、或上下文截断切出来的残标记）。
     case unclosedSlot(String)
+    /// 数值的身份被说反（P2-1：收入写成支出之类）——集合级防火墙拦不住，语义检查拦。
+    case semanticMisattribution(claimedAs: String, expected: String, context: String)
 
     public var description: String {
         switch self {
@@ -217,6 +219,8 @@ public enum AnswerSlotError: Error, Equatable, CustomStringConvertible {
             return "引用了不存在的槽位 {{\(token)}}"
         case .unclosedSlot(let tail):
             return "槽位标记没有闭合：\(tail)"
+        case .semanticMisattribution(let claimedAs, let expected, _):
+            return "数字的归属对不上（说法里是「\(claimedAs)」，证据是「\(expected)」），已整条拒绝"
         }
     }
 }

@@ -30,6 +30,16 @@ final class PersonalModelConfidenceTests: XCTestCase {
                     occurredAt: reference.addingTimeInterval(-daysAgo * 86_400), source: .manual)
     }
 
+    /// 确定性伪随机（SplitMix64 风格，按种子取模到区间内）：同输入同输出，跨进程稳定。
+    private func deterministicJitter(_ seed: Int, in range: ClosedRange<Int64>) -> Int64 {
+        var x = UInt64(bitPattern: Int64(seed)) &+ 0x9E37_79B9_7F4A_7C15
+        x = (x ^ (x >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        x = (x ^ (x >> 27)) &* 0x94D0_49BB_1331_11EB
+        x ^= x >> 31
+        let span = range.upperBound - range.lowerBound + 1
+        return range.lowerBound + Int64(x % UInt64(span))
+    }
+
     /// 造 N 周的样本：每个周末日花 weekend 元、每个工作日花 weekday 元（每天一笔，金额可加噪声）。
     /// `historyFrom`：从第几天开始补"更早的历史"（同样模式，每天一笔）——用来拉长 observedDays
     /// 而不增加 90 天窗口内的样本（所以要从 91 天起）。
@@ -41,7 +51,9 @@ final class PersonalModelConfidenceTests: XCTestCase {
             let wd = calendar.component(.weekday, from: date)
             let isWeekend = wd == 1 || wd == 7
             let base = isWeekend ? weekend : weekday
-            let jitter = noise.lowerBound == noise.upperBound ? 0 : Int64.random(in: noise)
+            // **确定性抖动**（不用 Int64.random）：测试必须每次都跑出同一组数——
+            // 用系统随机数会让这条断言间歇性失败（审计「连续 20 次门禁无非确定性失败」）。
+            let jitter = noise.lowerBound == noise.upperBound ? 0 : deterministicJitter(day, in: noise)
             txs.append(expense(base + jitter, daysAgo: Double(day) + 1))
         }
         if historyDays > historyFrom {   // 更早的历史：同样模式，用来拉长 observedDays

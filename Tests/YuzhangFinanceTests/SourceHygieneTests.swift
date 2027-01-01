@@ -1597,4 +1597,29 @@ extension SourceHygieneTests {
         XCTAssertEqual(codeIDs, configIDs,
                        "Products.storekit 与代码的商品 ID 不一致：代码 \(codeIDs.sorted()) / 配置 \(configIDs.sorted())")
     }
+
+    /// 审计验收标准「连续 20 次完整门禁无非确定性失败」：测试里不许用系统随机数。
+    ///
+    /// 真实案例：`PersonalModelConfidenceTests` 用 `Int64.random(in:)` 造噪声，
+    /// 同一份代码时而绿时而红——门禁的"红"失去信息量，人就开始怀疑门禁而不是代码。
+    /// 要造抖动请用确定性伪随机（同输入同输出），否则测试不是测试。
+    func testTestsDoNotUseSystemRandomness() throws {
+        let pattern = try NSRegularExpression(
+            pattern: #"\b(Int|Int8|Int16|Int32|Int64|UInt|UInt32|UInt64|Double|Float|Bool|CGFloat)\.random\s*\(|\.shuffled\s*\("#
+        )
+        var offenders: [String] = []
+        for file in swiftFiles(under: "Tests") {
+            // 守卫自己：它的正则字面量里就写着被禁的调用形态（不是真的在调用）。
+            if file.lastPathComponent == "SourceHygieneTests.swift" { continue }
+            let text = try String(contentsOf: file, encoding: .utf8)
+            let ns = text as NSString
+            for match in pattern.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+                let line = text.prefix(upTo: text.index(text.startIndex, offsetBy: match.range.location))
+                    .filter { $0 == "\n" }.count + 1
+                offenders.append("\(file.lastPathComponent):\(line)")
+            }
+        }
+        // 本测试自身的正则里不含被匹配的调用形态；其余文件一律不许。
+        XCTAssertEqual(offenders, [], "测试里用了系统随机数（结果会时绿时红）：\(offenders)")
+    }
 }

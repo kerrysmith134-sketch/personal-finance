@@ -6385,7 +6385,7 @@ final class AppModel: RecordOrchestrationHost {
                     //   · 云端（用户自填 Key）窗口通常远大于端侧 → 给一个宽裕值，不必为省 token 丢信息；
                     //   · 端侧模型在 OS 26 / M1-M2 上只有 4,096 token → 必须收紧。
                     // 两者的共同意义不是省钱，而是**不超窗**：超窗的表现是"AI 没回答"，用户看不到原因。
-                    planner: LLMAgentPlanner(gateway: gateway, contextTokens: Self.plannerContextTokens()),
+                    planner: LLMAgentPlanner(gateway: gateway, contextTokens: Self.plannerContextTokens(), ledgerVersion: ledgerVersion),
                     config: AgentRuntimeConfig(maxTotalSeconds: 12, maxPlanningRetries: 1),
                     checkpointKey: "ask-\(question.hashValue)",
                     checkpointStore: agentCheckpoints

@@ -291,22 +291,28 @@ public enum AgentRuntime {
         let startedAt = clock.now()
         let deadline = startedAt.addingTimeInterval(config.maxTotalSeconds)
         func deadlineExceeded() -> Bool { clock.now() >= deadline }
+
+        // 0) 断点恢复：同问题的既有进度（未过期）可以续跑
+        var resumed = false
+        var executedCalls: [ToolCall] = []
+        var resumedToolResults: [ToolResult] = []
+        // **先把 results 声明在降级出口之前**（审计 P2-1 修复）：降级路径（取消/超时/
+        // 规划失败/作答失败/防火墙拦截）此前把 toolResults 写成 `[]`——已经跑过的工具
+        // 输出（用户在"它做了什么"里看到的证据）被整条丢掉，留下的只是"调了什么"。
+        // 降级 = 换一条回答路径，**不是**抹掉已经发生的事实。
+        var results: [ToolResult] = []
         func checkCancellation(_ reason: String) -> AgentRunOutcome? {
             if cancellation?.isCancelled == true {
                 return AgentRunOutcome(
-                    turn: AgentTurn(answer: "", toolCalls: [], toolResults: [], usedAI: false, fallbackReason: reason),
-                    trace: AgentRuntimeTrace(resumed: false, planningRetries: 0,
+                    turn: AgentTurn(answer: "", toolCalls: executedCalls, toolResults: results,
+                                    usedAI: false, fallbackReason: reason),
+                    trace: AgentRuntimeTrace(resumed: resumed, planningRetries: 0,
                                              elapsedSeconds: clock.now().timeIntervalSince(startedAt),
                                              degradedReason: reason)
                 )
             }
             return nil
         }
-
-        // 0) 断点恢复：同问题的既有进度（未过期）可以续跑
-        var resumed = false
-        var executedCalls: [ToolCall] = []
-        var resumedToolResults: [ToolResult] = []
         if let store = checkpointStore,
            let checkpoint = await store.load(forKey: checkpointKey),
            checkpoint.question == question,
@@ -315,6 +321,9 @@ public enum AgentRuntime {
             // 检查点里若有上次的真实输出，续跑时直接复用（P1-4）
             resumedToolResults = checkpoint.toolResults
             resumed = !executedCalls.isEmpty
+            // 续跑拿到的真实输出先放进 results：即便下一步规划就失败（降级），
+            // 上次已经发生的工具输出也不能丢（审计 P2-1）。
+            results = resumedToolResults
         }
 
         // 1) 规划（带重试与取消/时限检查）
@@ -326,7 +335,7 @@ public enum AgentRuntime {
             }
             if deadlineExceeded() {
                 return AgentRunOutcome(
-                    turn: AgentTurn(answer: "", toolCalls: executedCalls, toolResults: [], usedAI: false,
+                    turn: AgentTurn(answer: "", toolCalls: executedCalls, toolResults: results, usedAI: false,
                                     fallbackReason: "运行时限 \(Int(config.maxTotalSeconds))s 已到，降级为确定性回答"),
                     trace: AgentRuntimeTrace(resumed: resumed, planningRetries: retries,
                                              elapsedSeconds: clock.now().timeIntervalSince(startedAt),
@@ -346,7 +355,7 @@ public enum AgentRuntime {
                 }
                 await checkpointStore?.clear(forKey: checkpointKey)
                 return AgentRunOutcome(
-                    turn: AgentTurn(answer: "", toolCalls: executedCalls, toolResults: [], usedAI: false,
+                    turn: AgentTurn(answer: "", toolCalls: executedCalls, toolResults: results, usedAI: false,
                                     fallbackReason: "规划失败：\(error)"),
                     trace: AgentRuntimeTrace(resumed: resumed, planningRetries: retries,
                                              elapsedSeconds: clock.now().timeIntervalSince(startedAt),
@@ -360,8 +369,7 @@ public enum AgentRuntime {
         )
 
         // 2) 工具执行：确定性、可重入——已执行过的调用跳过（断点续跑语义）
-        // 续跑时先把检查点里的结果放进来：它们是**上次真实拿到的输出**。
-        var results: [ToolResult] = resumedToolResults
+        // 续跑时检查点里的结果已在恢复阶段预填（results），这里不再重设。
         for call in plannedCalls.prefix(AgentLoop.maxToolCalls) {
             if let outcome = checkCancellation("已取消") { return outcome }
             if executedCalls.contains(call) {
@@ -391,7 +399,7 @@ public enum AgentRuntime {
             )
             if deadlineExceeded() {
                 return AgentRunOutcome(
-                    turn: AgentTurn(answer: "", toolCalls: executedCalls, toolResults: [], usedAI: false,
+                    turn: AgentTurn(answer: "", toolCalls: executedCalls, toolResults: results, usedAI: false,
                                     fallbackReason: "工具执行阶段超出时限，降级为确定性回答"),
                     trace: AgentRuntimeTrace(resumed: resumed, planningRetries: retries,
                                              elapsedSeconds: clock.now().timeIntervalSince(startedAt),
@@ -411,7 +419,7 @@ public enum AgentRuntime {
         } catch {
             await checkpointStore?.clear(forKey: checkpointKey)
             return AgentRunOutcome(
-                turn: AgentTurn(answer: "", toolCalls: executedCalls, toolResults: [], usedAI: false,
+                turn: AgentTurn(answer: "", toolCalls: executedCalls, toolResults: results, usedAI: false,
                                 fallbackReason: "作答失败：\(error)"),
                 trace: AgentRuntimeTrace(resumed: resumed, planningRetries: retries,
                                          elapsedSeconds: clock.now().timeIntervalSince(startedAt),
@@ -424,7 +432,7 @@ public enum AgentRuntime {
         guard !NumericFirewall.introducesNewNumbers(composed, allowed: allowed) else {
             await checkpointStore?.clear(forKey: checkpointKey)
             return AgentRunOutcome(
-                turn: AgentTurn(answer: "", toolCalls: executedCalls, toolResults: [], usedAI: false,
+                turn: AgentTurn(answer: "", toolCalls: executedCalls, toolResults: results, usedAI: false,
                                 fallbackReason: "回答包含工具结果之外的数字（已拦截）"),
                 trace: AgentRuntimeTrace(resumed: resumed, planningRetries: retries,
                                          elapsedSeconds: clock.now().timeIntervalSince(startedAt),

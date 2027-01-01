@@ -285,10 +285,19 @@ public struct LLMAgentPlanner: AgentPlanner {
     private let gateway: any LLMGateway
     /// 当前模型的上下文窗口（token）；nil = 未知 → 按最保守的端侧窗口算。
     private let contextTokens: Int?
+    /// 这次运行看到的账本版本（P2-1：证据卡要能回答"依据哪一版账本"）。
+    private let ledgerVersion: Int64?
+    /// 本位币（证据卡的 currency 字段；账本目前 CNY）。
+    private let currencyCode: String
 
-    public init(gateway: any LLMGateway, contextTokens: Int? = nil) {
+    public init(
+        gateway: any LLMGateway, contextTokens: Int? = nil,
+        ledgerVersion: Int64? = nil, currencyCode: String = "CNY"
+    ) {
         self.gateway = gateway
         self.contextTokens = contextTokens
+        self.ledgerVersion = ledgerVersion
+        self.currencyCode = currencyCode
     }
 
     private struct PlanResponse: Codable, Sendable {
@@ -376,6 +385,21 @@ public struct LLMAgentPlanner: AgentPlanner {
         //    只返回 headline（与 ExplanationAgent.explain 一致：detail 同样渲染校验，
         //    但对外仍是一句话回答）。渲染值全部源自工具输出，之后的 NumericFirewall
         //    （AgentLoop/AgentRuntime）必然通过——那是双保险，不是主防线。
-        return try AnswerSlotRenderer.render(template, slots: visibleSlots).headline
+        let rendered = try AnswerSlotRenderer.render(template, slots: visibleSlots)
+        // 5) 结构化证据绑定 + 语义一致性（审计 P2-1）：每个槽位绑定
+        //    (值/币种/单位/指标类型/来源工具/来源字段/账本版本/计算口径)；
+        //    渲染后的说法若把数值的身份说反（收入写成支出）→ 整条拒绝（Fail Closed）。
+        let claims = EvidenceBinder.claims(
+            from: visibleSlots, ledgerVersion: ledgerVersion, currency: currencyCode
+        )
+        let violations = ClaimConsistencyChecker.violations(
+            in: rendered.headline + "\n" + rendered.detail, claims: claims
+        )
+        if let first = violations.first {
+            throw AnswerSlotError.semanticMisattribution(
+                claimedAs: first.calledAs.title, expected: first.expected.title, context: first.context
+            )
+        }
+        return rendered.headline
     }
 }
