@@ -10,7 +10,7 @@ jobs:
     name: swift build + swift test (macOS)
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Select newest Xcode
         # 为什么不再写死 Xcode_16.*：
@@ -43,7 +43,7 @@ jobs:
     name: iOS App target compiles (xcodebuild)
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Select newest Xcode
         # 为什么不再写死 Xcode_16.*：
@@ -84,7 +84,7 @@ jobs:
     name: App-hosted tests (StoreKit E2E)
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Select newest Xcode
         run: |
@@ -119,11 +119,21 @@ jobs:
             tee /tmp/yz-ios-tests.log |
             grep -E "Test Suite|Executed|error:" | tail -40
 
+      # 失败时日志必须可取：Actions 日志下载需要管理员权限，产物不需要。
+      # （2027-01-01 这个 job 首次真跑 76s 后 exit 65，而谁也拿不到日志。）
+      - name: Upload test log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-tests-log
+          path: /tmp/yz-ios-tests.log
+          if-no-files-found: ignore
+
   relay:
     name: relay server (build + test)
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Select newest Xcode
         # 为什么不再写死 Xcode_16.*：
@@ -156,7 +166,7 @@ jobs:
     name: "Full gate (scripts/gate.sh: build + tests + App + 产物断言)"
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Select newest Xcode
         run: |
@@ -177,4 +187,14 @@ jobs:
       - name: Run full gate
         # 与本地同一份门禁：构建 → 全量测试（含用例数下限）→ App 构建 → 产物断言。
         # 之前 CI 只跑 swift test + App 编译，"设置没进包/测试没跑/Release 配置错"都不会红。
-        run: ./scripts/gate.sh
+        # pipefail：门禁的退出码要穿过 tee；日志落盘供下面的产物上传。
+        shell: bash -o pipefail {0}
+        run: ./scripts/gate.sh 2>&1 | tee /tmp/yz-gate.log
+
+      - name: Upload gate log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gate-log
+          path: /tmp/yz-gate.log
+          if-no-files-found: ignore

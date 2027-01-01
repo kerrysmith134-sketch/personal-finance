@@ -13,7 +13,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Select newest Xcode
         run: |
@@ -58,7 +58,16 @@ jobs:
 
       - name: Run UI tests
         working-directory: App
+        shell: bash -o pipefail {0}
         run: >
           xcodebuild test -project yuzhang.xcodeproj -scheme yuzhangUITests
           -destination "platform=iOS Simulator,id=$SIM_UDID"
-          -derivedDataPath .build/ui-dd
+          -derivedDataPath .build/ui-dd 2>&1 | tee /tmp/yz-ui-tests.log
+
+      - name: Upload UI test log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-tests-log
+          path: /tmp/yz-ui-tests.log
+          if-no-files-found: ignore
