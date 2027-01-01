@@ -7,7 +7,7 @@ import YuzhangShared
 
 // MARK: - What-if
 
-public struct ScenarioQuestion: Sendable {
+public struct ScenarioQuestion: Sendable, Equatable {
     /// 每月日常支出变化（正=多花，负=省下），minor units。
     public var monthlyExpenseDeltaMinor: Int64
     /// 每月收入变化。

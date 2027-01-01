@@ -178,7 +178,13 @@ public enum DebtEngine {
         public let prepayMinor: Int64?
     }
 
+    /// 贷款问题的线索词：**没有这些词就不是在问贷款**。
+    /// 此前只看"有没有金额"——"如果每月少花 500" 也被当成贷款本金 ¥500，答成"请补充期限、年利率"。
+    static let loanCues = ["房贷", "贷款", "利息", "月供", "还款", "利率", "借款", "车贷", "按揭", "提前还",
+                           "负债", "还清", "分期", "每月还", "还多少", "还完", "欠"]
+
     public static func parseLoanQuestion(_ text: String) -> ParsedLoanQuestion? {
+        guard Self.loanCues.contains(where: text.contains) else { return nil }
         // 「提前还」句里有两个真实金额（本金 + 提前还款额），必须按线索词切分分别解析：
         // 只取一个金额会把 100 万本金误当成提前还款额（真实问句踩到过）。
         var principal: Int64?
