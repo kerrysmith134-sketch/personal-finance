@@ -5,7 +5,7 @@ import YuzhangShared
 // 001 基线对应 Migrations/001_initial.sql；两处必须同步维护（测试校验一致性）。
 
 enum Migrations {
-    static let latestVersion: Int64 = 35
+    static let latestVersion: Int64 = 36
 
     static let migration001 = """
     -- 语账 Ledger 基线（Truth 表族 + 版本表）
@@ -328,6 +328,12 @@ enum Migrations {
             ])
         }
 
+        if current < 36 {
+            // 036：预测留痕（审计 P1-10）。每天发布的支出预测落一行，到期后回填实际值——
+            // 校准闭环（发布 → 对账 → 记分 → 校准下一次）的事实基础。
+            try applyStep(db, migration036ForecastRecords, toVersion: 36)
+        }
+
         // **每次打开都对账与校验**（不只升级时）：
         //  · 表重建类迁移会连带丢掉旧索引，而已经升到最新版的库不会重跑迁移——
         //    只靠迁移修不回来（版本号早就是 19 了）。
@@ -475,6 +481,7 @@ enum Migrations {
             "agent_runs", "agent_tool_results",
             "action_envelopes", "action_audit", "subscription_cancellations",
             "domain_events", "liability_accounts", "liability_statements",
+            "forecast_records",
         ]
         for table in tables {
             let rows = try db.rows(
@@ -724,6 +731,27 @@ enum Migrations {
     ALTER TABLE transactions ADD COLUMN fx_rate REAL;
     ALTER TABLE transactions ADD COLUMN effect_amount_minor INTEGER;
     ALTER TABLE transactions ADD COLUMN effect_currency_code TEXT;
+    """
+
+    /// 036：预测留痕。同一自然日一条（id = yyyy-MM-dd），到期后回填 actual_minor。
+    static let migration036ForecastRecords = """
+    CREATE TABLE IF NOT EXISTS forecast_records (
+        id TEXT PRIMARY KEY,
+        made_at TEXT NOT NULL,
+        horizon_days INTEGER NOT NULL,
+        currency_code TEXT NOT NULL,
+        p10_minor INTEGER NOT NULL,
+        p50_minor INTEGER NOT NULL,
+        p90_minor INTEGER NOT NULL,
+        baseline_minor INTEGER,
+        ledger_version INTEGER NOT NULL,
+        input_snapshot TEXT NOT NULL,
+        model_version TEXT NOT NULL,
+        segment TEXT,
+        actual_minor INTEGER,
+        evaluated_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_forecast_records_made ON forecast_records(made_at);
     """
 
     /// 029：单笔汇率校正（U5）。

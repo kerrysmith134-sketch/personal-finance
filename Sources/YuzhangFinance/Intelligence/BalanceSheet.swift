@@ -75,6 +75,11 @@ public struct FinancialHealth: Hashable, Sendable {
 
     public let level: Level
     public let reasons: [String]
+
+    public init(level: Level, reasons: [String]) {
+        self.level = level
+        self.reasons = reasons
+    }
 }
 
 public enum BalanceSheetEngine {

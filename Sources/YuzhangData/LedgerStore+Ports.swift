@@ -3018,6 +3018,7 @@ extension LedgerStore: DataWipingPort {
             "domain_events",                                // 领域事件队列（S6；载荷不含财务事实，但仍是用户数据）
             "liability_accounts",                           // 负债条款（C12-B；额度/利率/账单日属用户数据）
             "liability_statements",                         // 负债账单留档（C12-B v3；派生摘要）
+            "forecast_records",                             // 预测留痕（审计 P1-10；区间里有金额）
             "action_executions", "actions", "goals",
             "agent_tool_results", "agent_runs",             // 先删子表（外键）
             "ai_runs", "import_batches", "calibration_operations",

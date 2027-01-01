@@ -494,11 +494,12 @@ public enum ForecastEngine {
         )
         // 退款要参与（支出口径 = 支出 − 退款，与首页/账本页/趋势图一致）；
         // 只收 `.expense` 会让"退了一笔"完全不影响预测。
+        // 外币按写入时快照汇率折算（与回测的实际值同一口径，此前预测只认同币种、回测却算折算）。
         let windowExpenses = transactions.filter {
             $0.countsTowardTotals
-                && $0.amount.currency == currency
                 && ($0.type == .expense || $0.type == .refund)
                 && interval.contains($0.occurredAt)
+                && settledMinor(for: $0, base: currency) != nil
         }
         // 冷启动守卫：首笔支出距今不足 7 天不出预测
         guard let first = windowExpenses.map(\.occurredAt).min(),
@@ -506,16 +507,22 @@ public enum ForecastEngine {
 
         // **只按"确实记过账的那些天"算日均**：窗口里"还没开始记账的日子"不是零消费，
         // 拿它们去摊会把新用户的预测系统性压低（只记 10 天账 → 摊到 30 天上，低 3 倍）。
-        let observedDays = min(lookbackDays, max(1, Int(reference.timeIntervalSince(first) / 86_400) + 1))
+        // **只算完整的天**：参考时刻所在的"今天"才过了一半，把它当一个整天会白摊一个零，
+        // 每次预测都被系统性压低约 1/观察天数（30 天窗口 ≈ −3%）。
+        let firstDayStart = calendarDayStart(first)
+        let completeDays = min(lookbackDays, max(1, Int(reference.timeIntervalSince(firstDayStart) / 86_400)))
+        let observedDays = completeDays
+        let todayStart = calendarDayStart(reference)
 
         var daily: [Int64] = []
         for dayOffset in 0..<observedDays {
-            let dayStart = reference.addingTimeInterval(-Double(observedDays - 1 - dayOffset) * 86_400 + 0)
-            let dayInterval = DateInterval(start: calendarDayStart(dayStart), duration: 86_400)
+            let dayStart = todayStart.addingTimeInterval(-Double(observedDays - dayOffset) * 86_400)
+            let dayInterval = DateInterval(start: dayStart, duration: 86_400)
             let total = windowExpenses.reduce(Int64(0)) { sum, t in
-                guard containsHalfOpen(t.occurredAt, dayInterval) else { return sum }
+                guard containsHalfOpen(t.occurredAt, dayInterval),
+                      let settled = settledMinor(for: t, base: currency) else { return sum }
                 // 单日净值截断到 ≥0：模拟的是"每天花多少"，负数没有意义
-                return sum + (t.type == .refund ? -t.amount.minorUnits : t.amount.minorUnits)
+                return SafeInt64.adding(sum, t.type == .refund ? -settled : settled)
             }
             daily.append(max(0, total))
         }
@@ -562,6 +569,23 @@ public enum ForecastEngine {
 
     // MARK: - 回测（规格 §六：MAE / MAPE / Bias / Coverage）
 
+    /// 一个窗口的**实际净支出**：与预测同一口径——外币按快照汇率折算、退款抵支出、单日下限 0。
+    /// 预测"每天花多少"不能为负，所以实际值也按日截断（否则两边比的不是同一件事）。
+    public static func actualNetExpense(
+        transactions: [Transaction], currency: CurrencyCode, period: DateInterval
+    ) -> Int64 {
+        var byDay: [Date: Int64] = [:]
+        for t in transactions where t.countsTowardTotals {
+            guard containsHalfOpen(t.occurredAt, period),
+                  t.type == .expense || t.type == .refund,
+                  let settled = settledMinor(for: t, base: currency) else { continue }
+            let day = calendarDayStart(t.occurredAt)
+            let delta = t.type == .refund ? -settled : settled
+            byDay[day, default: 0] = SafeInt64.adding(byDay[day] ?? 0, delta)
+        }
+        return byDay.values.reduce(Int64(0)) { SafeInt64.adding($0, max(0, $1)) }
+    }
+
     public struct ForecastBacktest: Hashable, Sendable {
         public let windows: Int
         /// 平均绝对误差（minor units）。
@@ -602,13 +626,7 @@ public enum ForecastEngine {
             ) else { continue }
 
             let actualInterval = DateInterval(start: actualStart, duration: actualEnd.timeIntervalSince(actualStart))
-            let actual = transactions.reduce(Int64(0)) { sum, t in
-                guard t.countsTowardTotals,
-                      t.type == .expense,
-                      containsHalfOpen(t.occurredAt, actualInterval),
-                      let settled = settledMinor(for: t, base: currency) else { return sum }
-                return sum + settled
-            }
+            let actual = actualNetExpense(transactions: transactions, currency: currency, period: actualInterval)
             guard actual > 0 else { continue }
 
             let error = Double(forecast.p50Minor - actual)
