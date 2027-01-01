@@ -320,9 +320,10 @@ extension LedgerStore {
         }
     }
 
-    /// 启动清扫：把卡在 .executing 的信封（进程被杀）恢复到可对账的 .failed。
+    /// 启动清扫：把卡在 .executing 的信封（进程被杀）恢复到**待核对**（.needsReview）。
     ///   · 带 undoJSON → 副作用大概率已生效：如实说"结果未知，可尝试撤销"；
     ///   · 不带 → 结果未知且无撤销数据：如实说"请手动核对"。
+    /// 不是 failed：进程被杀不等于没办成（Unknown ≠ Failed）；结案权在人。
     /// 返回恢复条数。0 恢复不抛错（没有悬挂是常态）。
     public func sweepStaleExecutingActionEnvelopes(
         now: Date, actor: String = "runtime"
@@ -339,14 +340,15 @@ extension LedgerStore {
                 : "执行被中断（进程退出）：结果未知且无撤销数据——请手动核对相关数据"
             let envelope = try fetchEnvelopeLocked(id: ActionEnvelopeID(id))
             _ = try ActionEnvelopeMachine.transition(
-                envelope!, to: .failed, at: now,
+                envelope!, to: .needsReview, at: now,
                 failureReason: reason, undoJSON: envelope!.undoJSON
             )
             try db.execute("BEGIN IMMEDIATE")
             do {
                 try db.run(
-                    "UPDATE action_envelopes SET state = 'failed', failure_reason = ?, updated_at = ? WHERE id = ? AND state = 'executing'",
-                    [.text(reason), .text(ISO8601.string(from: now)), .text(idText)]
+                    "UPDATE action_envelopes SET state = ?, failure_reason = ?, updated_at = ? WHERE id = ? AND state = 'executing'",
+                    [.text(EnvelopeState.needsReview.rawValue), .text(reason),
+                     .text(ISO8601.string(from: now)), .text(idText)]
                 )
                 try db.execute("COMMIT")
                 recovered += 1

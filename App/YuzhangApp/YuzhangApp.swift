@@ -1540,6 +1540,7 @@ final class AppModel: RecordOrchestrationHost {
             )
             eventRuntime = DomainEventRuntime(queue: store)
             await seedDebugActionEnvelopeIfNeeded()
+            await seedDebugReviewEnvelopeIfNeeded()
             LaunchMetrics.mark("categories-seeded")
 
             // 过期断点清理：断点描述的是当时的进度，过期后恢复它比不恢复更危险。
@@ -1607,11 +1608,20 @@ final class AppModel: RecordOrchestrationHost {
             startStoreKitUpdatesObservation()
             entitlement = await subscriptions?.currentEntitlement() ?? .free
             _ = try? await store.abandonStaleAIRuns()   // 审计收尾：清掉进程被杀留下的孤儿 running
-            // **审计 P0**：执行恢复——把卡在 executing 的动作信封恢复到可对账的 failed。
-            // 带撤销数据的可尝试撤销；不带的说"结果未知且无撤销数据，请手动核对"。
-            // 数量不为零时必须让用户看见（首页注意力候选由 ControlTower 消费失败原因）。
-            if let recovered = try? await store.sweepStaleExecutingActionEnvelopes(now: clock.now()), recovered > 0 {
-                YuzhangLog.warning("动作信封中断恢复：\(recovered) 条进入待核对")
+            // **审计 P0**：执行恢复——把卡在 executing 的动作信封恢复到**待核对**。
+            // 带撤销数据的可撤销；不带的只能手动核对。恢复出的信封由首页「待核对」卡结案。
+            // 清扫本身失败**不能 try? 吞掉**（审计：写/读失败不得变成看似正常）：
+            // 那意味着可能有动作卡在 executing 而用户不知道——进数据质量提示。
+            do {
+                let recovered = try await store.sweepStaleExecutingActionEnvelopes(now: clock.now())
+                if recovered > 0 {
+                    YuzhangLog.warning("动作信封中断恢复：\(recovered) 条进入待核对")
+                }
+            } catch {
+                YuzhangLog.warning("动作信封中断恢复失败：\(error)")
+                if integrityIssueSummary == nil {
+                    integrityIssueSummary = "有动作的执行状态没能恢复（\(ErrorCopy.message(for: error)))，请稍后重启再核对"
+                }
             }
 
             // **账本终局自检**（C-40）：跨行不一致（幽灵账/悬空关系/形状非法）不是启动阻塞项，
@@ -4057,6 +4067,9 @@ final class AppModel: RecordOrchestrationHost {
     private(set) var actionHistory: [ActionEnvelope] = []
     /// 最近一次"已办"（首页给「可撤销」入口）。
     private(set) var lastVerifiedAction: ActionEnvelope?
+    /// 最近一个"待核对"的动作（结果未知：读回异常 / 进程中断后恢复）。
+    /// 首页必须给它一张卡——这是账务上唯一还需要人动手结案的东西，不能只在日志里。
+    private(set) var actionNeedingReview: ActionEnvelope?
     /// 首页决策卡（**经 ControlTower 仲裁后**选出的那 1 个动作候选；nil = 今天不说）。
     private(set) var homeDecisionEnvelope: ActionEnvelope?
     /// 首页「本周关注」：塔已仲裁、非动作候选，最多 2 条（INV-19：1 主 + ≤2 次）。
@@ -4477,6 +4490,65 @@ final class AppModel: RecordOrchestrationHost {
         #endif
     }
 
+    /// QA/截图：种入一个"待核对"信封——完整复现崩溃恢复场景：
+    /// 真实执行一笔批量改分类（改动生效）→ 附上撤销数据 → 模拟进程在读回前被杀
+    /// （executing → 启动清扫 → needsReview）。首页应出现「待核对」卡。
+    private func seedDebugReviewEnvelopeIfNeeded() async {
+        #if DEBUG
+        guard DebugFlags.bool("yuzhang.debugSeedActionReview"), let store, let runner = actionRunner else { return }
+        let pending = (try? await store.fetchActionEnvelopes(limit: 5, state: .needsReview)) ?? []
+        guard pending.isEmpty else { return }
+        do {
+            // 注意：`??` 右侧是 autoclosure，不能 await——分成两段写。
+            let account: Account
+            if let first = try await store.fetchAccounts().first {
+                account = first
+            } else {
+                account = try await store.createAccount(
+                    name: "QA 现金", type: .cash, currency: .cny, initialBalanceMinor: 0
+                )
+            }
+            let category: CategoryRecord
+            if let first = try await store.fetchCategories().first(where: { $0.kind == .expense }) {
+                category = first
+            } else {
+                category = try await store.createCategory(name: "QA 待核对分类", kind: .expense)
+            }
+            let transaction = try await store.record(LedgerRecordCommand(
+                id: TransactionID(), idempotencyKey: IdempotencyKey("debug-review-\(Int(clock.now().timeIntervalSince1970))"),
+                type: .expense, amount: Money(unchecked: 3_800, currency: .cny), accountID: account.id,
+                occurredAt: clock.now(), note: "QA：待核对场景", source: .manual
+            ))
+            let preview = "把 1 笔改成「\(category.name)」（QA 待核对）"
+            let envelope = try ActionEnvelope.propose(
+                capability: .categorizeBatch, intent: preview,
+                evidence: [EvidenceRef(kind: .fact, id: "debug-review", label: "调试数据")],
+                impact: ActionImpact(affectedCount: 1, amountMinorDelta: 0, summary: "批量归类"),
+                previewText: preview, autonomyLevel: "confirm",
+                payloadJSON: """
+                {"transactionIDs":["\(transaction.id.rawValue.uuidString)"],"categoryID":"\(category.id.rawValue.uuidString)"}
+                """,
+                idempotencyKey: "debug-review-\(Int(clock.now().timeIntervalSince1970))", at: clock.now()
+            )
+            let proposed = try await runner.propose(envelope)
+            _ = try await runner.authorize(id: proposed.envelope.id, at: clock.now(), actor: "user")
+            _ = try await store.transitionActionEnvelope(id: proposed.envelope.id, to: .executing, at: clock.now(), actor: "runtime")
+            let executed = try await BatchCategorizeExecutor(ledger: store, metadata: store)
+                .execute(payloadJSON: proposed.envelope.payloadJSON, envelopeID: proposed.envelope.id)
+            try await store.attachActionEnvelopeUndoJSON(
+                id: proposed.envelope.id, undoJSON: executed.undoJSON ?? "{}", at: clock.now()
+            )
+            _ = try await store.transitionActionEnvelope(
+                id: proposed.envelope.id, to: .needsReview, at: clock.now(), actor: "runtime",
+                failureReason: "执行被中断（进程退出）：结果未知——改动可能已生效，可尝试撤销或手动核对"
+            )
+            YuzhangLog.info("QA：已种入一个待核对动作（\(preview)）")
+        } catch {
+            YuzhangLog.warning("QA：种入待核对动作失败：\(error)")
+        }
+        #endif
+    }
+
     /// QA/UI 测试：确保测试账户/条款存在（Debug 构建）。
     /// **按账户逐个补齐**（不是"有任一条款就整体跳过"）：否则第二次运行只补了第一张卡，
     /// 消费贷永远种不进去——UI 测试实测踩到。
@@ -4670,6 +4742,7 @@ final class AppModel: RecordOrchestrationHost {
             actionHistory = all
             actionInbox = Array(all.filter { $0.state == .proposed }.prefix(1))
             lastVerifiedAction = all.first { $0.state == .verified }
+            actionNeedingReview = all.first { $0.state == .needsReview }
             var audits: [UUID: [ActionAuditEntry]] = [:]
             for envelope in all.prefix(10) {
                 audits[envelope.id.rawValue] = try await store.fetchActionAudit(envelopeID: envelope.id)
@@ -4927,14 +5000,46 @@ final class AppModel: RecordOrchestrationHost {
             // 用 refresh()：homeDecisionEnvelope/已办卡由 buildIntelligenceSnapshot 产出，
             // 只调 refreshActionInbox 会让旧决策卡常驻、看不到「已办 → 撤销」。
             await refresh()
-            if step.envelope.state == .verified {
+            switch step.envelope.state {
+            case .verified:
                 notice("已办：\(envelope.previewText)（可撤销）")
-            } else {
+            case .needsReview:
+                // 改动可能已生效但没读回——不能说"没能完成"（那是撒谎），要让人去核对。
+                notice("已执行，但结果没能确认——请在首页核对这笔动作", isError: true)
+            default:
                 notice("没能完成：\(step.envelope.failureReason ?? "原因未知")", isError: true)
             }
         } catch {
             notice("动作执行失败：\(ErrorCopy.message(for: error))", isError: true)
             await refresh()
+        }
+    }
+
+    /// 用户结案一个"待核对"的动作：核对无误（须读回通过）/ 确认未生效。
+    @MainActor
+    func resolveActionReview(_ envelope: ActionEnvelope, decision: ActionReviewDecision) async {
+        guard let actionRunner else {
+            notice("动作执行器还没准备好，请稍后再试。", isError: true)
+            return
+        }
+        do {
+            let step = try await actionRunner.resolveNeedsReview(
+                id: envelope.id, decision: decision, at: clock.now(), actor: "user"
+            )
+            await refresh()
+            if step.envelope.state == .verified {
+                notice("核对无误，已保留：\(envelope.previewText)")
+            } else {
+                notice("已记录：这笔改动未生效")
+            }
+        } catch let error as ActionRunnerError {
+            if case .reconcileReadbackFailed(let reason) = error {
+                notice("没法确认它生效了（\(reason)）——可以稍后再试，或选择撤销", isError: true)
+            } else {
+                notice("核对失败：\(ErrorCopy.message(for: error))", isError: true)
+            }
+        } catch {
+            notice("核对失败：\(ErrorCopy.message(for: error))", isError: true)
         }
     }
 
@@ -6570,6 +6675,62 @@ struct RootView: View {
         )
     }
 
+    /// "待核对"卡：动作可能已生效但没被确认。给出**结案入口**：撤销 / 核对无误 / 确认未生效。
+    /// 文案全部来自 `ActionReviewCardModel`（纯函数、有测试），View 只负责画。
+    private func actionReviewCard(_ envelope: ActionEnvelope, card: ActionReviewCardModel) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "questionmark.circle.fill")
+                    .foregroundStyle(.orange)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(card.title)
+                        .font(YZTypography.meta.weight(.semibold))
+                    Text(card.preview)
+                        .font(YZTypography.meta)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Text(card.reason)
+                .font(YZTypography.micro)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(card.guidance)
+                .font(YZTypography.micro)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 10) {
+                Button {
+                    Task { await model.resolveActionReview(envelope, decision: .kept) }
+                } label: {
+                    Text("核对无误").frame(minWidth: 88, minHeight: 44)
+                }
+                .buttonStyle(.borderedProminent)
+                Button {
+                    Task { await model.resolveActionReview(envelope, decision: .didNotApply) }
+                } label: {
+                    Text("未生效").frame(minWidth: 72, minHeight: 44)
+                }
+                .buttonStyle(.bordered)
+                if card.canUndo {
+                    Button(role: .destructive) {
+                        Task { await model.undoAction(envelope) }
+                    } label: {
+                        Text("撤销").frame(minWidth: 72, minHeight: 44)
+                    }
+                    .buttonStyle(.bordered)
+                }
+                Spacer()
+            }
+        }
+        .padding(YZSpacing.large)
+        .background(.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous)
+                .strokeBorder(.orange.opacity(0.25))
+        )
+        .accessibilityIdentifier("action-review-card")
+    }
+
     /// "已办"卡：确认它真的做了，并给出**撤销入口**（INV-22）。
     private func actionDoneCard(_ envelope: ActionEnvelope) -> some View {
         HStack(alignment: .top, spacing: 10) {
@@ -6635,7 +6796,10 @@ struct RootView: View {
 
                     // 第一屏之一（PRD v3）：**代理的决策卡**——它想做什么、凭什么、影响什么。
                     // 没有待决卡时显示最近一次"已办"（带撤销入口）；两者都没有就不占位。
-                    if let pending = model.homeDecisionEnvelope {
+                    // 「待核对」排在最前：它关乎账务是否与显示一致，且只在异常恢复后出现。
+                    if let review = model.actionNeedingReview, let card = ActionReviewCardModel.make(from: review) {
+                        actionReviewCard(review, card: card)
+                    } else if let pending = model.homeDecisionEnvelope {
                         actionDecisionCard(pending)
                     } else if let done = model.lastVerifiedAction {
                         actionDoneCard(done)

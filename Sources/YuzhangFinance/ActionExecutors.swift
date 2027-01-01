@@ -56,6 +56,8 @@ public enum ActionExecutionError: Error, Equatable, Sendable {
     case preconditionFailed(String)
     /// undo 时缺少恢复数据（信封里没存）→ 不能假装撤销成功。
     case missingUndoData(String)
+    /// 撤销前置检查：目标在执行后被用户改过 → 撤销会覆盖用户的修改，**拒绝**（账本一字不改）。
+    case undoConflict(String)
 }
 
 public protocol ActionExecuting: Sendable {
@@ -66,6 +68,14 @@ public protocol ActionExecuting: Sendable {
     func verify(payloadJSON: String, envelopeID: ActionEnvelopeID) async throws -> ActionExecutionOutcome
     /// 撤销：用 undoJSON 恢复执行前状态，并读回确认。
     func undo(undoJSON: String, envelopeID: ActionEnvelopeID) async throws -> ActionExecutionOutcome
+    /// 撤销前置检查（审计 D）：当前状态是否仍是"执行后"的样子——用户之后改过就拒绝，
+    /// 否则撤销会把用户的修改静默覆盖掉。默认不检查（测试替身/无"可编辑面"的执行器）。
+    /// 必须是协议**要求**而不是只放在扩展里：`any ActionExecuting` 上静态派发会绕过具体实现。
+    func checkUndoPreconditions(undoJSON: String, envelopeID: ActionEnvelopeID) async throws
+}
+
+extension ActionExecuting {
+    public func checkUndoPreconditions(undoJSON: String, envelopeID: ActionEnvelopeID) async throws {}
 }
 
 /// 能力 → 执行器。缺执行器时必须**明确失败**（未知能力不能静默当成功）。
@@ -132,6 +142,9 @@ public struct BudgetAdjustExecutor: ActionExecuting {
     private struct UndoData: Codable {
         let categoryID: String
         let previousMonthlyMinor: Int64?
+        /// 执行后快照（撤销前置检查用）：撤销只在这一个值还在原样时才动手。
+        /// 旧数据没有这个字段（nil）→ 无法比对 → 照旧撤销。
+        var appliedMonthlyMinor: Int64? = nil
     }
 
     public func execute(payloadJSON: String, envelopeID: ActionEnvelopeID) async throws -> ActionExecutionOutcome {
@@ -152,7 +165,8 @@ public struct BudgetAdjustExecutor: ActionExecuting {
         let previous = existing.first { $0.categoryID == categoryID }?.monthlyMinor
         try await budgets.setCategoryBudget(categoryID: categoryID, monthlyMinor: monthlyMinor)
         let undo = try encodeJSON(UndoData(
-            categoryID: categoryID.rawValue.uuidString, previousMonthlyMinor: previous
+            categoryID: categoryID.rawValue.uuidString, previousMonthlyMinor: previous,
+            appliedMonthlyMinor: monthlyMinor
         ))
         return .executed(detail: "预算已写入：目标 \(monthlyMinor) 分", undoJSON: undo)
     }
@@ -166,6 +180,18 @@ public struct BudgetAdjustExecutor: ActionExecuting {
             return .failed(reason: "读回校验不一致：预算不是目标值")
         }
         return .verified(detail: "预算读回一致（\(current) 分）")
+    }
+
+    public func checkUndoPreconditions(undoJSON: String, envelopeID: ActionEnvelopeID) async throws {
+        let undo = try decodePayload(UndoData.self, from: undoJSON)
+        guard let applied = undo.appliedMonthlyMinor else { return }
+        let categoryID = CategoryID(try parseUUID(undo.categoryID))
+        let current = try await budgets.fetchCategoryBudgets().first { $0.categoryID == categoryID }?.monthlyMinor
+        guard current == applied else {
+            throw ActionExecutionError.undoConflict(
+                "「预算」在代理执行后被改过（当前 \(current.map { "\($0)" } ?? "未设置") 分），撤销会覆盖你的修改"
+            )
+        }
     }
 
     public func undo(undoJSON: String, envelopeID: ActionEnvelopeID) async throws -> ActionExecutionOutcome {
@@ -201,6 +227,8 @@ public struct BatchCategorizeExecutor: ActionExecuting {
     private struct UndoEntry: Codable {
         let transactionID: String
         let previousCategoryID: String?
+        /// 执行后快照：这笔被改成了哪个分类（撤销前置检查用；旧数据为 nil）。
+        var appliedCategoryID: String? = nil
     }
 
     private struct UndoData: Codable {
@@ -238,7 +266,8 @@ public struct BatchCategorizeExecutor: ActionExecuting {
         let entries: [UndoEntry] = resolved.map { transaction, previous in
             UndoEntry(
                 transactionID: transaction.id.rawValue.uuidString,
-                previousCategoryID: previous?.rawValue.uuidString
+                previousCategoryID: previous?.rawValue.uuidString,
+                appliedCategoryID: targetCategory.rawValue.uuidString
             )
         }
         let undo = try encodeJSON(UndoData(entries: entries))
@@ -260,19 +289,42 @@ public struct BatchCategorizeExecutor: ActionExecuting {
         return .verified(detail: "\(payload.transactionIDs.count) 笔分类读回一致")
     }
 
+    /// 任一笔在执行后被改过分类 → 整体拒绝（撤销是原子的：要么全恢复，要么全不动）。
+    public func checkUndoPreconditions(undoJSON: String, envelopeID: ActionEnvelopeID) async throws {
+        let undo = try decodePayload(UndoData.self, from: undoJSON)
+        var conflicts: [String] = []
+        for entry in undo.entries {
+            guard let appliedText = entry.appliedCategoryID else { continue }   // 旧数据：无法比对
+            let id = TransactionID(try parseUUID(entry.transactionID))
+            let applied = CategoryID(try parseUUID(appliedText))
+            guard let transaction = try await ledger.fetchTransaction(id) else { continue }   // 已删除：没有可覆盖的
+            if transaction.categoryID != applied { conflicts.append(entry.transactionID) }
+        }
+        guard conflicts.isEmpty else {
+            let shown = conflicts.prefix(3).joined(separator: "、")
+            throw ActionExecutionError.undoConflict(
+                "有 \(conflicts.count) 笔交易在代理执行后被改过分类（\(shown)\(conflicts.count > 3 ? "…" : "")），撤销会覆盖你的修改"
+            )
+        }
+    }
+
     public func undo(undoJSON: String, envelopeID: ActionEnvelopeID) async throws -> ActionExecutionOutcome {
         let undo = try decodePayload(UndoData.self, from: undoJSON)
         guard !undo.entries.isEmpty else {
             throw ActionExecutionError.missingUndoData("撤销数据为空")
         }
+        // **原子撤销**：与执行同口径，单次批量端口（单事务）。此前逐笔写——中途失败会留半恢复。
+        // note 显式携带原值（nil = 清空，不是"不改"）。
+        var updates: [TransactionMetadataUpdate] = []
         for entry in undo.entries {
             let id = TransactionID(try parseUUID(entry.transactionID))
             guard let transaction = try await ledger.fetchTransaction(id) else {
                 throw ActionExecutionError.preconditionFailed("撤销时交易不存在：\(entry.transactionID)")
             }
             let previous = entry.previousCategoryID.flatMap { UUID(uuidString: $0) }.map(CategoryID.init)
-            try await metadata.updateTransactionMetadata(id, categoryID: previous, note: transaction.note)
+            updates.append(TransactionMetadataUpdate(id: id, categoryID: previous, note: transaction.note))
         }
+        try await metadata.updateTransactionMetadataBatch(updates)
         var mismatched = 0
         for entry in undo.entries {
             let id = TransactionID(try parseUUID(entry.transactionID))
@@ -313,6 +365,9 @@ public struct GoalCreateExecutor: ActionExecuting {
 
     private struct UndoData: Codable {
         let goalID: String
+        /// 执行后快照（撤销前置检查用；旧数据为 nil → 不比对）。
+        var name: String? = nil
+        var targetMinor: Int64? = nil
     }
 
     public func execute(payloadJSON: String, envelopeID: ActionEnvelopeID) async throws -> ActionExecutionOutcome {
@@ -331,7 +386,9 @@ public struct GoalCreateExecutor: ActionExecuting {
             name: trimmed, targetMinor: payload.targetMinor, currency: currency,
             deadline: nil, createdAt: clock.now()
         ))
-        let undo = try encodeJSON(UndoData(goalID: goal.id.rawValue.uuidString))
+        let undo = try encodeJSON(UndoData(
+            goalID: goal.id.rawValue.uuidString, name: goal.name, targetMinor: goal.targetMinor
+        ))
         return .executed(detail: "已创建目标「\(trimmed)」", undoJSON: undo)
     }
 
@@ -343,6 +400,19 @@ public struct GoalCreateExecutor: ActionExecuting {
             return .failed(reason: "读回校验不一致：没找到目标")
         }
         return .verified(detail: "目标读回一致")
+    }
+
+    /// 撤销 = 删除目标。用户后来改过名字/金额 → 这个目标已经是"用户的"了，不能删。
+    public func checkUndoPreconditions(undoJSON: String, envelopeID: ActionEnvelopeID) async throws {
+        let undo = try decodePayload(UndoData.self, from: undoJSON)
+        guard let snapName = undo.name, let snapTarget = undo.targetMinor else { return }   // 旧数据
+        let goalID = GoalID(try parseUUID(undo.goalID))
+        guard let current = try await goals.findGoal(id: goalID) else { return }             // 已不存在：没有可覆盖的
+        guard current.name == snapName && current.targetMinor == snapTarget else {
+            throw ActionExecutionError.undoConflict(
+                "目标「\(current.name)」在代理创建后被改过（金额 \(current.targetMinor) 分），撤销会删掉你的修改"
+            )
+        }
     }
 
     public func undo(undoJSON: String, envelopeID: ActionEnvelopeID) async throws -> ActionExecutionOutcome {

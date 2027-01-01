@@ -91,8 +91,8 @@ final class ActionEnvelopeRunnerTests: XCTestCase {
             _ = try await runner.undo(id: proposed.envelope.id)
             XCTFail("未完成的动作没有可撤销的东西")
         } catch let error as ActionRunnerError {
-            guard case .notVerified(let state) = error else {
-                return XCTFail("期望 notVerified，实际 \(error)")
+            guard case .notUndoable(let state) = error else {
+                return XCTFail("期望 notUndoable，实际 \(error)")
             }
             XCTAssertEqual(state, .proposed)
         }
@@ -100,8 +100,9 @@ final class ActionEnvelopeRunnerTests: XCTestCase {
 
     // MARK: - 失败路径：执行成功但读回不一致 → failed（Execution ≠ Completion）
 
-    /// 执行器 execute 自报成功、verify 却失败 → 信封必须 failed，不能 verified。
-    func testVerifyFailureMarksEnvelopeFailed() async throws {
+    /// 执行器 execute 自报成功、verify 却不一致 → 信封进**待核对**（结果未知，不是失败），绝不能 verified。
+    /// （旧断言把它钉成 failed——那是把"可能已生效"说成"没办成"，审计 B 指出的正是这一点。）
+    func testVerifyMismatchMarksEnvelopeNeedsReview() async throws {
         struct BrokenVerifyExecutor: ActionExecuting {
             let capability: ActionCapability = .budgetAdjust
             func execute(payloadJSON: String, envelopeID: ActionEnvelopeID) async throws -> ActionExecutionOutcome {
@@ -121,8 +122,11 @@ final class ActionEnvelopeRunnerTests: XCTestCase {
         let proposed = try await runner.propose(try budgetEnvelope(category: category))
         _ = try await runner.authorize(id: proposed.envelope.id)
         let step = try await runner.executeAuthorized(id: proposed.envelope.id)
-        XCTAssertEqual(step.envelope.state, .failed, "校验失败必须 failed")
-        XCTAssertEqual(step.envelope.failureReason, "读回校验不一致：预算没生效")
+        XCTAssertEqual(step.envelope.state, .needsReview, "读回不一致 = 结果未知 → 待核对")
+        XCTAssertNotEqual(step.envelope.state, .verified, "读回没通过绝不能 verified")
+        XCTAssertTrue(step.envelope.failureReason?.contains("读回校验不一致：预算没生效") == true,
+                      step.envelope.failureReason ?? "")
+        XCTAssertEqual(step.envelope.undoJSON, "{}", "撤销数据要保留，供用户回退")
     }
 
     /// 执行器抛错 → failed 且带原因（不能留在 executing 卡死）。

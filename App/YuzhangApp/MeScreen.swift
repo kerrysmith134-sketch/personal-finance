@@ -967,7 +967,7 @@ struct MeScreen: View {
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
-                        if let reason = envelope.failureReason, envelope.state == .failed {
+                        if let reason = envelope.failureReason, envelope.state == .failed || envelope.state == .needsReview {
                             Text("原因：\(reason)")
                                 .font(YZTypography.micro)
                                 .foregroundStyle(.orange)
@@ -991,6 +991,7 @@ struct MeScreen: View {
         case .executing: return "执行中"
         case .verified: return "已完成"
         case .failed: return "失败"
+        case .needsReview: return "待核对"
         case .expired: return "未做/过期"
         case .revoked: return "已撤销"
         }
@@ -999,7 +1000,7 @@ struct MeScreen: View {
     private static func actionStateColor(_ state: EnvelopeState) -> Color {
         switch state {
         case .verified: return .green
-        case .failed: return .orange
+        case .failed, .needsReview: return .orange
         case .proposed: return .teal
         case .revoked, .expired: return .secondary
         case .authorized, .executing: return .blue

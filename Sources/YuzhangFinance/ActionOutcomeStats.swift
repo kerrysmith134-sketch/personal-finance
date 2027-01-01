@@ -76,7 +76,8 @@ public struct ActionOutcomeStats: Sendable, Equatable {
             case .revoked: entry.revoked += 1
             case .expired: entry.dismissed += 1
             case .failed: entry.failed += 1
-            case .proposed, .authorized, .executing: break
+            // 待核对：既不是成功也不是失败——不进任何计数、不进分母（结案后再算）。
+            case .proposed, .authorized, .executing, .needsReview: break
             }
             counters[envelope.capability] = entry
         }

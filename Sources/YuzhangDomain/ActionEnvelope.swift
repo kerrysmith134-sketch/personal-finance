@@ -126,12 +126,19 @@ public enum EnvelopeState: String, Codable, Sendable, CaseIterable {
     case failed
     case expired
     case revoked
+    /// **待核对**：执行可能已生效，但没能读回确认（读回异常 / 读回不一致 / 进程中断）。
+    ///
+    /// 为什么不是 failed：failed 的语义是"没办成"；而这里改动可能已经落在账上。
+    /// 把它标成失败，统计会算成失败率、可靠性报告会记成"没办成"、用户看到"失败"——
+    /// 三处都在说谎（Unknown ≠ Failed）。待核对必须由人结案：
+    /// 核对无误（读回通过 → verified）/ 确认未生效（→ failed）/ 撤销（→ revoked）。
+    case needsReview
 
     /// 终态：不能再迁移（尤其不能"复活"）。
     public var isTerminal: Bool {
         switch self {
         case .failed, .expired, .revoked: return true
-        case .proposed, .authorized, .executing, .verified: return false
+        case .proposed, .authorized, .executing, .verified, .needsReview: return false
         }
     }
 }
@@ -163,6 +170,15 @@ public struct ActionEnvelope: Hashable, Codable, Sendable {
 
     /// 只有"已授权"可以进入执行（INV：授权过期/未授权一律不可执行）。
     public var canExecute: Bool { state == .authorized }
+
+    /// 结果未知、等人核对（读回异常 / 读回不一致 / 进程中断后恢复）。
+    public var needsUserReview: Bool { state == .needsReview }
+
+    /// 能否撤销——**UI 与 runner 的唯一判据**：已验证，或待核对且带撤销数据。
+    /// 没有撤销数据就没有可恢复的东西（待核对但无数据 → 只能人工核对）。
+    public var canUndo: Bool {
+        (state == .verified || state == .needsReview) && undoJSON != nil
+    }
 
     /// 公开构造器：**仅供持久化层还原**（Data 层 decode 用）。
     /// 业务代码请走 `ActionEnvelope.propose(...)` 或 `ActionEnvelopeMachine.transition(...)`——
@@ -262,14 +278,17 @@ public struct ActionEnvelope: Hashable, Codable, Sendable {
 /// 信封状态机：**唯一**允许的迁移表（非法迁移抛错）。
 public enum ActionEnvelopeMachine {
     /// 允许的迁移：proposed→authorized/expired；authorized→executing/expired；
-    /// executing→verified/failed；verified→revoked；failed→revoked（撤销"结果未知
-    /// 但可能已生效"的动作——前提是 undoJSON 存在，runner 守卫）。终态不再迁移。
+    /// executing→verified/failed/**needsReview**（读回异常、读回不一致、进程中断恢复）；
+    /// verified→revoked；
+    /// failed→revoked 已**不再允许**（结果未知的一律在 needsReview；failed = 确实没生效，无可撤销）；
+    /// needsReview→verified（核对无误且读回通过）/ failed（核对：未生效）/ revoked（撤销）。终态不再迁移。
     public static func canTransition(from: EnvelopeState, to next: EnvelopeState) -> Bool {
         switch (from, next) {
         case (.proposed, .authorized), (.proposed, .expired): return true
         case (.authorized, .executing), (.authorized, .expired): return true
-        case (.executing, .verified), (.executing, .failed): return true
-        case (.verified, .revoked), (.failed, .revoked): return true
+        case (.executing, .verified), (.executing, .failed), (.executing, .needsReview): return true
+        case (.verified, .revoked): return true
+        case (.needsReview, .verified), (.needsReview, .failed), (.needsReview, .revoked): return true
         default: return false
         }
     }
@@ -284,7 +303,8 @@ public enum ActionEnvelopeMachine {
         guard canTransition(from: envelope.state, to: next) else {
             throw ActionEnvelopeError.illegalTransition(from: envelope.state, to: next)
         }
-        if next == .failed {
+        // 失败与待核对都必须带原因：前者说清为什么没成，后者说清"什么未知"。
+        if next == .failed || next == .needsReview {
             let reason = failureReason?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             guard !reason.isEmpty else { throw ActionEnvelopeError.failureReasonRequired }
             return envelope.transitioning(

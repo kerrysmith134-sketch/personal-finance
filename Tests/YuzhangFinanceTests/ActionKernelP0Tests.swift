@@ -64,8 +64,9 @@ final class ActionKernelP0Tests: XCTestCase {
 
     // MARK: - 审计 B：verify 异常 = 结果未知，撤销数据必须保留且可达
 
-    /// verify 抛错（基础设施抖动）→ 信封 .failed 但**撤销数据保留**，
-    /// 失败原因说"结果未知"，且撤销可以从 .failed 恢复执行前状态。
+    /// verify 抛错（基础设施抖动）→ 信封进入**待核对**（不是失败）且**撤销数据保留**，
+    /// 原因说"结果未知"，撤销可以从待核对恢复执行前状态。
+    /// （状态语义见 ActionReconciliationTests：本轮起"结果未知"= .needsReview。）
     func testVerifyThrowKeepsUndoDataAndAllowsUndo() async throws {
         let (store, account, category, runner) = try await makeFixture()
         let transaction = try await makeTransaction(store, account: account, name: "午饭", note: "和同事一起")
@@ -83,12 +84,12 @@ final class ActionKernelP0Tests: XCTestCase {
             store: store, registry: ActionExecutorRegistry(executors: [throwingVerify])
         )
         let step = try await brokenRunner.executeAuthorized(id: proposed.envelope.id, at: now.addingTimeInterval(11))
-        XCTAssertEqual(step.envelope.state, .failed)
+        XCTAssertEqual(step.envelope.state, .needsReview)
         XCTAssertNotNil(step.envelope.undoJSON, "执行已生效——撤销数据必须保留（审计 B）")
         XCTAssertTrue(step.envelope.failureReason?.contains("结果未知") == true,
                       "失败原因要如实说'结果未知'：\(step.envelope.failureReason ?? "")")
 
-        // 撤销可以从 .failed 恢复执行前状态（对账通道不再被状态机关死）
+        // 撤销可以从待核对恢复执行前状态（对账通道不再被状态机关死）
         let undone = try await runner.undo(id: proposed.envelope.id, at: now.addingTimeInterval(20))
         XCTAssertEqual(undone.envelope.state, .revoked)
         let restored = try await store.fetchTransaction(transaction.id)
@@ -112,7 +113,7 @@ final class ActionKernelP0Tests: XCTestCase {
             store: store, registry: ActionExecutorRegistry(executors: [mismatchVerify])
         )
         let step = try await brokenRunner.executeAuthorized(id: proposed.envelope.id, at: now.addingTimeInterval(11))
-        XCTAssertEqual(step.envelope.state, .failed)
+        XCTAssertEqual(step.envelope.state, .needsReview)
         XCTAssertNotNil(step.envelope.undoJSON, "半生效状态更需要可回退")
         let undone = try await runner.undo(id: proposed.envelope.id, at: now.addingTimeInterval(20))
         XCTAssertEqual(undone.envelope.state, .revoked)
@@ -120,8 +121,8 @@ final class ActionKernelP0Tests: XCTestCase {
 
     // MARK: - 审计 B：进程被杀后 .executing 恢复
 
-    /// 崩溃恢复：executing 态的信封带撤销数据 → 恢复为"结果未知但可撤销"；
-    /// 不带 → 如实说"无撤销数据，请手动核对"。verified 的信封不受影响。
+    /// 崩溃恢复：executing 态的信封带撤销数据 → 进入待核对（结果未知但可撤销）；
+    /// 不带 → 进入待核对且如实说"无撤销数据，请手动核对"。verified 的信封不受影响。
     func testSweepRecoversStaleExecutingEnvelopes() async throws {
         let (store, account, category, runner) = try await makeFixture()
         let t1 = try await makeTransaction(store, account: account, name: "第一笔", note: nil)
@@ -156,12 +157,12 @@ final class ActionKernelP0Tests: XCTestCase {
         XCTAssertEqual(recovered, 2)
 
         let a = try await store.fetchActionEnvelope(id: envelopeA.id)
-        XCTAssertEqual(a?.state, .failed)
+        XCTAssertEqual(a?.state, .needsReview, "中断 ≠ 失败：明确进入对账")
         XCTAssertTrue(a?.failureReason?.contains("可尝试撤销") == true, a?.failureReason ?? "")
         XCTAssertNotNil(a?.undoJSON, "可撤销路径的撤销数据必须保留")
 
         let b = try await store.fetchActionEnvelope(id: envelopeB.id)
-        XCTAssertEqual(b?.state, .failed)
+        XCTAssertEqual(b?.state, .needsReview)
         XCTAssertTrue(b?.failureReason?.contains("手动核对") == true, b?.failureReason ?? "")
 
         // 恢复后 A 仍然可以撤销（对账通道）
@@ -211,7 +212,8 @@ final class ActionKernelP0Tests: XCTestCase {
 
     // MARK: - 审计 B：undo 守卫
 
-    /// .failed 但没有撤销数据 → 不能撤销（没有可恢复的东西），但错误要说明原因。
+    /// `.failed` 是真正的失败（执行没生效）——没有东西可撤销，守卫要明确拒绝；
+    /// "结果未知但可能已生效"的信封在 `.needsReview`，由 ActionReconciliationTests 覆盖。
     private func budgetEnvelope(category: CategoryRecord, minor: Int64 = 150_000) throws -> ActionEnvelope {
         try ActionEnvelope.propose(
             capability: .budgetAdjust,
@@ -228,7 +230,7 @@ final class ActionKernelP0Tests: XCTestCase {
         )
     }
 
-    func testUndoOnFailedWithoutUndoDataIsRejected() async throws {
+    func testUndoOnFailedIsRejectedAsNotUndoable() async throws {
         let (store, _, category, runner) = try await makeFixture()
         let proposed = try await runner.propose(try budgetEnvelope(category: category))
         _ = try await runner.authorize(id: proposed.envelope.id, at: now.addingTimeInterval(10))
@@ -242,13 +244,12 @@ final class ActionKernelP0Tests: XCTestCase {
         )
         do {
             _ = try await runner.undo(id: proposed.envelope.id, at: now.addingTimeInterval(20))
-            XCTFail(".failed 且无撤销数据不该能撤销")
+            XCTFail(".failed 不该能撤销")
         } catch let error as ActionRunnerError {
-            guard case .missingUndoData = error else {
-                return XCTFail("应是 missingUndoData，实际：\(error)")
+            guard case .notUndoable(let state) = error, state == .failed else {
+                return XCTFail("应是 notUndoable(.failed)，实际：\(error)")
             }
         }
-        _ = category
     }
 
 }

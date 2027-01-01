@@ -34,15 +34,24 @@ public struct AgentReliabilityReport: Sendable, Equatable {
                 failureRate: s.failureRate
             )
         }
+        // 待核对排在最前：它是唯一还需要人动手的一类（结果可能已生效但没确认）。
         let incidents = envelopes
-            .filter { $0.state == .failed || $0.state == .revoked }
-            .sorted { $0.updatedAt > $1.updatedAt }
+            .filter { $0.state == .needsReview || $0.state == .failed || $0.state == .revoked }
+            .sorted { a, b in
+                if a.state == .needsReview && b.state != .needsReview { return true }
+                if b.state == .needsReview && a.state != .needsReview { return false }
+                return a.updatedAt > b.updatedAt
+            }
             .prefix(incidentLimit)
             .map { envelope -> String in
-                if envelope.state == .failed {
+                switch envelope.state {
+                case .needsReview:
+                    return "待核对：\(envelope.previewText)（结果未知，需要你确认）"
+                case .failed:
                     return "没办成：\(envelope.previewText)（\(envelope.failureReason ?? "原因未知")）"
+                default:
+                    return "已撤销：\(envelope.previewText)"
                 }
-                return "已撤销：\(envelope.previewText)"
             }
         let headline: String
         let allSettled = capabilities.reduce(0) { $0 + $1.settled }
@@ -52,7 +61,9 @@ public struct AgentReliabilityReport: Sendable, Equatable {
             let verified = envelopes.filter { $0.state == .verified }.count
             let revoked = envelopes.filter { $0.state == .revoked }.count
             let failed = envelopes.filter { $0.state == .failed }.count
+            let pending = envelopes.filter { $0.state == .needsReview }.count
             headline = "已执行 \(allSettled) 次：成功 \(verified)，撤销 \(revoked)，失败 \(failed)。"
+                + (pending > 0 ? " 另有 \(pending) 个结果待你核对。" : "")
         }
         return AgentReliabilityReport(
             capabilities: capabilities, incidents: incidents, headline: headline

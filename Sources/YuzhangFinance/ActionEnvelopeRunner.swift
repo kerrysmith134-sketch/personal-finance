@@ -12,12 +12,16 @@ public enum ActionRunnerError: Error, Equatable, Sendable {
     case notFound(ActionEnvelopeID)
     /// 还没授权就执行（INV-08：Recommendation ≠ Authorization）。
     case notAuthorized(currentState: EnvelopeState)
-    /// 想撤销但还没 verified（只有"真的办成了"才有东西可撤）。
-    case notVerified(currentState: EnvelopeState)
+    /// 当前状态不提供撤销（只有 verified / needsReview 且带撤销数据才有东西可撤）。
+    case notUndoable(currentState: EnvelopeState)
     /// 该能力没有注册执行器（未知能力不能静默成功）。
     case executorMissing(ActionCapability)
     /// 信封里没有撤销数据（执行时没存 → 不能假装能撤销）。
     case missingUndoData
+    /// 对非"待核对"的信封调用核对。
+    case notAwaitingReview(currentState: EnvelopeState)
+    /// 用户说"核对无误"，但读回仍不通过——不能标 verified（未验证成功数为零）。
+    case reconcileReadbackFailed(String)
     /// 撤销执行了，但读回不一致（INV-22：撤销失败必须显式告知，不能报"已撤销"）。
     case undoVerificationFailed(String)
 }
@@ -31,6 +35,14 @@ public struct ActionRunStep: Sendable, Equatable {
         self.envelope = envelope
         self.outcome = outcome
     }
+}
+
+/// 用户对一个"待核对"动作的结案决定。
+public enum ActionReviewDecision: String, Sendable, CaseIterable {
+    /// 核对无误：改动是用户要的（仍须读回通过才进 verified）。
+    case kept
+    /// 确认未生效：改动没有落到账上（进 failed，可审计）。
+    case didNotApply
 }
 
 /// 授权分级策略（S2，PRD v3 §六 / 冻结自主模型）。
@@ -82,9 +94,10 @@ public struct ActionEnvelopeRunner: Sendable {
         return ActionRunStep(envelope: updated, outcome: nil)
     }
 
-    /// 执行已授权的信封：authorized → executing →（执行）→ verify → verified/failed。
+    /// 执行已授权的信封：authorized → executing →（执行）→ verify →
+    /// verified / needsReview（结果未知，等人核对）/ failed（确实没生效）。
     ///
-    /// 任一步失败都会把信封落到 failed 并**带原因**；不会出现"执行一半还显示成功"。
+    /// 不会出现"执行一半还显示成功"，也不会把"结果未知"说成失败（Unknown ≠ Failed）。
     @discardableResult
     public func executeAuthorized(
         id: ActionEnvelopeID, at now: Date = Date(), actor: String = "runtime"
@@ -136,14 +149,14 @@ public struct ActionEnvelopeRunner: Sendable {
         do {
             verified = try await executor.verify(payloadJSON: envelope.payloadJSON, envelopeID: id)
         } catch {
-            // **审计 P0**：读回异常 = 结果未知，不是失败——如实说明并保留撤销数据
+            // **审计 P0**：读回异常 = 结果未知——进入**待核对**（不是失败），保留撤销数据
             // （transitioning 的 `undoJSON ?? self.undoJSON` 会保留刚附加的数据）。
             let reason = "读回校验异常：结果未知——改动可能已生效，可尝试撤销或手动核对。\(error)"
-            let failed = try await store.transitionActionEnvelope(
-                id: id, to: .failed, at: now, actor: actor,
+            let pending = try await store.transitionActionEnvelope(
+                id: id, to: .needsReview, at: now, actor: actor,
                 failureReason: reason, undoJSON: executed.undoJSON
             )
-            return ActionRunStep(envelope: failed, outcome: .failed(reason: reason))
+            return ActionRunStep(envelope: pending, outcome: .failed(reason: reason))
         }
         if verified.status == .verified {
             let done = try await store.transitionActionEnvelope(
@@ -152,14 +165,58 @@ public struct ActionEnvelopeRunner: Sendable {
             )
             return ActionRunStep(envelope: done, outcome: verified)
         }
-        // 读回不一致（半生效等）：同样保留撤销数据——用户可回退到执行前状态。
-        let reason = verified.failureReason ?? "读回校验未通过"
-        // 半生效状态更要保留撤销数据（用户可回退到执行前）。
-        let failed = try await store.transitionActionEnvelope(
-            id: id, to: .failed, at: now, actor: actor,
+        // 读回不一致（半生效等）：改动可能已部分生效——进入待核对，保留撤销数据供回退。
+        let reason = "读回校验未通过：结果未知——改动可能已生效，可尝试撤销或手动核对。"
+            + (verified.failureReason ?? "")
+        let pending = try await store.transitionActionEnvelope(
+            id: id, to: .needsReview, at: now, actor: actor,
             failureReason: reason, undoJSON: executed.undoJSON
         )
-        return ActionRunStep(envelope: failed, outcome: verified)
+        return ActionRunStep(envelope: pending, outcome: verified)
+    }
+
+    /// 用户结案一个"待核对"的动作。
+    ///
+    /// - `.kept`（核对无误）：**必须读回通过**才进 verified——用户的判断不能替代读回
+    ///   （验收：未验证成功数为零）；读回仍不过 → 抛 `reconcileReadbackFailed`，留在待核对。
+    /// - `.didNotApply`（确认未生效）：进 failed，原因写明是用户的核对结论（进审计）。
+    @discardableResult
+    public func resolveNeedsReview(
+        id: ActionEnvelopeID, decision: ActionReviewDecision,
+        at now: Date = Date(), actor: String = "user"
+    ) async throws -> ActionRunStep {
+        guard let envelope = try await store.fetchActionEnvelope(id: id) else {
+            throw ActionRunnerError.notFound(id)
+        }
+        guard envelope.state == .needsReview else {
+            throw ActionRunnerError.notAwaitingReview(currentState: envelope.state)
+        }
+        switch decision {
+        case .kept:
+            guard let executor = registry.executor(for: envelope.capability) else {
+                throw ActionRunnerError.executorMissing(envelope.capability)
+            }
+            let readback: ActionExecutionOutcome
+            do {
+                readback = try await executor.verify(payloadJSON: envelope.payloadJSON, envelopeID: id)
+            } catch {
+                throw ActionRunnerError.reconcileReadbackFailed("读回仍失败：\(error)")
+            }
+            guard readback.status == .verified else {
+                throw ActionRunnerError.reconcileReadbackFailed(readback.failureReason ?? "读回仍不一致")
+            }
+            let done = try await store.transitionActionEnvelope(
+                id: id, to: .verified, at: now, actor: actor,
+                failureReason: nil, undoJSON: envelope.undoJSON
+            )
+            return ActionRunStep(envelope: done, outcome: readback)
+        case .didNotApply:
+            let failed = try await store.transitionActionEnvelope(
+                id: id, to: .failed, at: now, actor: actor,
+                failureReason: "用户核对：确认改动未生效", undoJSON: nil
+            )
+            return ActionRunStep(envelope: failed, outcome: nil)
+        }
     }
 
     /// 若授权策略允许：自动 authorize（actor = policy:auto）→ 执行 → 验证。
@@ -206,7 +263,8 @@ public struct ActionEnvelopeRunner: Sendable {
         return ActionRunStep(envelope: expired, outcome: nil)
     }
 
-    /// 撤销已完成的动作：verified → revoked（恢复执行前状态并读回确认）。
+    /// 撤销动作：verified / needsReview → revoked（恢复执行前状态并读回确认）。
+    /// 判据只有一条：`ActionEnvelope.canUndo`（状态合法 **且** 带撤销数据）。
     @discardableResult
     public func undo(
         id: ActionEnvelopeID, at now: Date = Date(), actor: String = "user"
@@ -214,12 +272,10 @@ public struct ActionEnvelopeRunner: Sendable {
         guard let envelope = try await store.fetchActionEnvelope(id: id) else {
             throw ActionRunnerError.notFound(id)
         }
-        // **审计 P0**：结果未知（.failed 但带撤销数据）的动作必须有对账通道——
-        // 否则"执行可能已生效、读回又失败"的动作永远无法恢复到执行前。
-        // 守卫顺序：先认 .failed 态合法、再查撤销数据——这样"无撤销数据"报
-        // missingUndoData（可行动），而不是笼统的 notVerified。
-        guard envelope.state == .verified || envelope.state == .failed else {
-            throw ActionRunnerError.notVerified(currentState: envelope.state)
+        // 守卫顺序：先认状态、再查撤销数据——这样"待核对但无撤销数据"报
+        // missingUndoData（可行动：去人工核对），而不是笼统的状态拒绝。
+        guard envelope.state == .verified || envelope.state == .needsReview else {
+            throw ActionRunnerError.notUndoable(currentState: envelope.state)
         }
         guard let undoJSON = envelope.undoJSON else {
             throw ActionRunnerError.missingUndoData
@@ -227,6 +283,8 @@ public struct ActionEnvelopeRunner: Sendable {
         guard let executor = registry.executor(for: envelope.capability) else {
             throw ActionRunnerError.executorMissing(envelope.capability)
         }
+        // 撤销前置检查（审计 D）：用户在执行后改过的，一律拒绝——撤销不能覆盖用户的修改。
+        try await executor.checkUndoPreconditions(undoJSON: undoJSON, envelopeID: id)
         let outcome = try await executor.undo(undoJSON: undoJSON, envelopeID: id)
         guard outcome.status == .verified else {
             // 撤销没恢复干净：**保持 verified**（别谎报 revoked），把失败如实抛出。
