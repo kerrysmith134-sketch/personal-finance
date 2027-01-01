@@ -1,0 +1,37 @@
+{
+  "dataset": "Financial Forecasting",
+  "cases": [
+    {
+      "id": "FF-001-constant-daily-forecast",
+      "kind": "forecast",
+      "dailyExpenseMinor": 10000,
+      "historyDays": 30,
+      "forecastDays": 30,
+      "expected": {"p50Minor": 300000}
+    },
+    {
+      "id": "FF-002-dated-events-midmonth-dip",
+      "kind": "event_cashflow",
+      "openingCashMinor": 800000,
+      "variableDailyMinor": 30000,
+      "horizonDays": 30,
+      "events": [
+        {"kind": "income", "day": 5, "amountMinor": 2000000},
+        {"kind": "obligation", "day": 10, "amountMinor": 482300},
+        {"kind": "debtPayment", "day": 15, "amountMinor": 600000}
+      ],
+      "expected": {"minimumCashMinor": 680000, "minimumDay": 4, "firstBreachDay": null, "endBalanceMinor": 817700}
+    },
+    {
+      "id": "FF-003-scorecard-under-covered",
+      "kind": "scorecard",
+      "records": [
+        {"p10Minor": 800000, "p50Minor": 1000000, "p90Minor": 1200000, "actualMinor": 1100000, "baselineMinor": 900000},
+        {"p10Minor": 800000, "p50Minor": 1000000, "p90Minor": 1200000, "actualMinor": 900000, "baselineMinor": null},
+        {"p10Minor": 800000, "p50Minor": 1000000, "p90Minor": 1200000, "actualMinor": 1300000, "baselineMinor": null},
+        {"p10Minor": 800000, "p50Minor": 1000000, "p90Minor": 1200000, "actualMinor": 700000, "baselineMinor": 900000}
+      ],
+      "expected": {"samples": 4, "reliability": "underCovered", "coveragePercent": 0.5, "biasPercent": 5.45, "directionAccuracyPercent": 50.0, "intervalFactor": 1.8996}
+    }
+  ]
+}

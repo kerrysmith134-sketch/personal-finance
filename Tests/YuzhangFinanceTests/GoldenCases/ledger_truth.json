@@ -1,0 +1,34 @@
+{
+  "dataset": "Ledger & Financial Truth",
+  "cases": [
+    {
+      "id": "LT-001-income-expense-refund",
+      "periodDays": 30,
+      "transactions": [
+        {"type": "income", "amountMinor": 2000000, "daysAgo": 10, "category": "工资"},
+        {"type": "expense", "amountMinor": 80000, "daysAgo": 9, "category": "餐饮"},
+        {"type": "expense", "amountMinor": 50000, "daysAgo": 8, "category": "交通"},
+        {"type": "refund", "amountMinor": 20000, "daysAgo": 7, "category": "餐饮"}
+      ],
+      "expected": {"incomeMinor": 2000000, "expenseMinor": 110000, "netMinor": 1890000, "refundMinor": 20000, "topCategory": "餐饮", "topCategoryMinor": 60000}
+    },
+    {
+      "id": "LT-002-refund-exceeds-raw-expense",
+      "periodDays": 30,
+      "transactions": [
+        {"type": "expense", "amountMinor": 30000, "daysAgo": 3, "category": "购物"},
+        {"type": "refund", "amountMinor": 50000, "daysAgo": 2, "category": "购物"}
+      ],
+      "expected": {"incomeMinor": 0, "expenseMinor": 0, "netMinor": 0, "refundMinor": 50000, "topCategory": null, "topCategoryMinor": 0}
+    },
+    {
+      "id": "LT-003-transfer-neutral",
+      "periodDays": 30,
+      "transactions": [
+        {"type": "expense", "amountMinor": 10000, "daysAgo": 5, "category": "餐饮"},
+        {"type": "transfer", "amountMinor": 50000, "daysAgo": 4, "category": null}
+      ],
+      "expected": {"incomeMinor": 0, "expenseMinor": 10000, "netMinor": -10000, "refundMinor": 0, "topCategory": "餐饮", "topCategoryMinor": 10000}
+    }
+  ]
+}

@@ -1,0 +1,45 @@
+{
+  "dataset": "Decision & Planning",
+  "cases": [
+    {
+      "id": "DP-001-overcommitted-goals",
+      "kind": "multi_goal",
+      "monthlyCapacityMinor": 200000,
+      "goals": [
+        {"name": "近的", "targetMinor": 1800000, "monthsToDeadline": 12, "savedMinor": 0},
+        {"name": "远的", "targetMinor": 3600000, "monthsToDeadline": 24, "savedMinor": 0}
+      ],
+      "expected": {"feasible": false, "totalRequiredMonthlyMinor": 300000, "shortfallMinor": 100000, "nearAllocatedMinor": 150000, "farAllocatedMinor": 50000, "farCompletionMonths": 72}
+    },
+    {
+      "id": "DP-002-debt-avalanche-vs-snowball",
+      "kind": "debt",
+      "extraMonthlyMinor": 50000,
+      "debts": [
+        {"name": "A", "balanceMinor": 1000000, "annualRatePercent": 18.0, "minimumPaymentMinor": 20000},
+        {"name": "B", "balanceMinor": 500000, "annualRatePercent": 6.0, "minimumPaymentMinor": 10000}
+      ],
+      "expected": {"recommended": "avalanche", "avalancheInterestMinor": 174778, "avalancheMonths": 21, "snowballInterestMinor": 242657, "snowballMonths": 22, "baselineInterestMinor": 871087, "baselineMonths": 79, "interestSavedMinor": 696309, "monthsSaved": 58}
+    },
+    {
+      "id": "DP-003-debt-never-pays-off",
+      "kind": "debt",
+      "extraMonthlyMinor": 0,
+      "debts": [
+        {"name": "卡债", "balanceMinor": 10000000, "annualRatePercent": 24.0, "minimumPaymentMinor": 100000}
+      ],
+      "expectedNeverPaysOff": true
+    },
+    {
+      "id": "DP-004-safe-to-spend",
+      "kind": "safe_to_spend",
+      "availableCashMinor": 2000000,
+      "reliableExpectedIncomeMinor": 1500000,
+      "expectedObligationsMinor": 500000,
+      "requiredGoalContributionMinor": 300000,
+      "minimumCashBufferMinor": 1000000,
+      "riskAdjustmentMinor": 0,
+      "expected": {"estimate": 1700000}
+    }
+  ]
+}

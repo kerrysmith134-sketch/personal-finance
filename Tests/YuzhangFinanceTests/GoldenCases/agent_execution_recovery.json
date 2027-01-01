@@ -1,0 +1,37 @@
+{
+  "dataset": "Agent Execution & Recovery",
+  "cases": [
+    {
+      "id": "AE-001-slot-render-exact",
+      "kind": "render",
+      "tool": "get_cashflow",
+      "output": "{\"month_expense_minor\":80000,\"month_net_minor\":1420000}",
+      "template": "本月支出 {{expense}}，结余 {{net}}",
+      "expected": {"rendered": "本月支出 ¥800，结余 ¥14,200", "usedAI": true}
+    },
+    {
+      "id": "AE-002-semantic-misattribution-rejected",
+      "kind": "render",
+      "tool": "get_cashflow",
+      "output": "{\"month_income_minor\":200000,\"month_expense_minor\":150000}",
+      "template": "本月支出 {{income}}，收入 {{expense}}",
+      "expected": {"rejected": true, "reasonContains": "归属对不上", "usedAI": false}
+    },
+    {
+      "id": "AE-003-firewall-blocks-fabricated-number",
+      "kind": "orchestrator",
+      "tool": "echo",
+      "arguments": {"v": "7"},
+      "composeAnswer": "结果 999999",
+      "expected": {"usedAI": false, "fallbackReasonContains": "工具结果之外的数字", "toolResults": 1, "stopReason": "firewall"}
+    },
+    {
+      "id": "AE-004-firewall-pass-keeps-evidence",
+      "kind": "orchestrator",
+      "tool": "echo",
+      "arguments": {"v": "7"},
+      "composeAnswer": "收到 7",
+      "expected": {"usedAI": true, "toolResults": 1, "stopReason": "singleRoundPlanner"}
+    }
+  ]
+}

@@ -1,0 +1,101 @@
+{
+  "dataset": "Personal Model",
+  "cases": [
+    {
+      "id": "PM-001-regular-salary",
+      "kind": "income",
+      "referenceDate": "2026-11-01T04:00:00Z",
+      "incomes": [
+        {
+          "amountMinor": 2000000,
+          "date": "2026-06-05T04:00:00Z"
+        },
+        {
+          "amountMinor": 2000000,
+          "date": "2026-07-05T04:00:00Z"
+        },
+        {
+          "amountMinor": 2000000,
+          "date": "2026-08-05T04:00:00Z"
+        },
+        {
+          "amountMinor": 2000000,
+          "date": "2026-09-05T04:00:00Z"
+        },
+        {
+          "amountMinor": 2000000,
+          "date": "2026-10-05T04:00:00Z"
+        }
+      ],
+      "expected": {
+        "regularity": "regular",
+        "hasNextExpectedAt": true,
+        "monthlyAverageWithin": 2000000,
+        "monthlyAverageTolerance": 50000,
+        "occurrences": 5
+      }
+    },
+    {
+      "id": "PM-002-irregular-income",
+      "kind": "income",
+      "referenceDate": "2026-11-01T04:00:00Z",
+      "incomes": [
+        {
+          "amountMinor": 500000,
+          "date": "2026-07-01T04:00:00Z"
+        },
+        {
+          "amountMinor": 2000000,
+          "date": "2026-07-20T04:00:00Z"
+        },
+        {
+          "amountMinor": 300000,
+          "date": "2026-10-01T04:00:00Z"
+        },
+        {
+          "amountMinor": 1200000,
+          "date": "2026-10-05T04:00:00Z"
+        }
+      ],
+      "expected": {
+        "regularity": "irregular",
+        "hasNextExpectedAt": false,
+        "occurrences": 4,
+        "monthlyAverageIsNil": false
+      }
+    },
+    {
+      "id": "PM-003-insufficient-two-incomes",
+      "kind": "income",
+      "referenceDate": "2026-11-01T04:00:00Z",
+      "incomes": [
+        {
+          "amountMinor": 2000000,
+          "date": "2026-09-05T04:00:00Z"
+        },
+        {
+          "amountMinor": 2000000,
+          "date": "2026-10-05T04:00:00Z"
+        }
+      ],
+      "expected": {
+        "regularity": "insufficientData",
+        "hasNextExpectedAt": false,
+        "occurrences": 2,
+        "monthlyAverageIsNil": true
+      }
+    },
+    {
+      "id": "PM-004-weekend-intensity",
+      "kind": "profile",
+      "referenceDate": "2026-11-01T04:00:00Z",
+      "weeks": 8,
+      "weekdayMinor": 10000,
+      "weekendMinor": 30000,
+      "expected": {
+        "weekendIntensity": 3.0,
+        "sufficiency": "D2"
+      }
+    }
+  ]
+}
