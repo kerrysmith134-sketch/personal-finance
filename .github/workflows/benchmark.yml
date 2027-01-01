@@ -10,12 +10,29 @@ jobs:
   benchmark-100k:
     name: 10 万笔入账与重放基准（PRD §13.2）
     runs-on: macos-15
+    # 基准本体约 6 分钟（本机 241s + 32s）；干净编译几分钟。60 分钟还没完 = 挂死，别占 runner 6 小时。
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+
+      # 必须与其余工作流同一套工具链选择。此前**只有这个工作流**没有这一步，
+      # 用的是 macos-15 镜像默认的 Xcode 16.4——连续 5 周（2026-11-30 → 12-28）
+      # 在 39–52 秒内失败：整个包干净编译远不止这个时间，说明根本没跑到基准。
+      # （日志需管理员权限才能下载，根因未能实证；至少先消除"唯一不一致的那一处"。）
+      - name: Select newest Xcode
+        run: |
+          set -euo pipefail
+          latest=$(find /Applications -maxdepth 1 -name 'Xcode*.app' | sort -V | tail -1)
+          echo "Using $latest"
+          sudo xcode-select -s "$latest"
+          xcodebuild -version
+          swift --version
+
       - name: Run 100k benchmark
         env:
           YZ_LONG_BENCHMARK: "1"
         # 必须显式声明 pipefail：GitHub Actions 默认 `bash -e {0}`（**无 pipefail**），
         # 管道的退出码取 `tail` 的 0 —— 基准挂了也会报绿。
         shell: bash -o pipefail {0}
-        run: swift test --filter LongBenchmark 2>&1 | tail -20
+        # tail 留够：失败时要能看到 swift 编译错误或断言行，而不只是最后 20 行测试摘要。
+        run: swift test --filter LongBenchmark 2>&1 | tail -80

@@ -20,7 +20,7 @@ jobs:
         #    却在最关键的那一维上与发版机器脱节。
         run: |
           set -euo pipefail
-          latest=$(ls -d /Applications/Xcode*.app | sort -V | tail -1)
+          latest=$(find /Applications -maxdepth 1 -name 'Xcode*.app' | sort -V | tail -1)
           echo "Using $latest"
           sudo xcode-select -s "$latest"
           xcodebuild -version
@@ -53,7 +53,7 @@ jobs:
         #    却在最关键的那一维上与发版机器脱节。
         run: |
           set -euo pipefail
-          latest=$(ls -d /Applications/Xcode*.app | sort -V | tail -1)
+          latest=$(find /Applications -maxdepth 1 -name 'Xcode*.app' | sort -V | tail -1)
           echo "Using $latest"
           sudo xcode-select -s "$latest"
           xcodebuild -version
@@ -89,7 +89,7 @@ jobs:
       - name: Select newest Xcode
         run: |
           set -euo pipefail
-          latest=$(ls -d /Applications/Xcode*.app | sort -V | tail -1)
+          latest=$(find /Applications -maxdepth 1 -name 'Xcode*.app' | sort -V | tail -1)
           echo "Using $latest"
           sudo xcode-select -s "$latest"
           xcodebuild -version
@@ -133,7 +133,7 @@ jobs:
         #    却在最关键的那一维上与发版机器脱节。
         run: |
           set -euo pipefail
-          latest=$(ls -d /Applications/Xcode*.app | sort -V | tail -1)
+          latest=$(find /Applications -maxdepth 1 -name 'Xcode*.app' | sort -V | tail -1)
           echo "Using $latest"
           sudo xcode-select -s "$latest"
           xcodebuild -version
@@ -150,7 +150,10 @@ jobs:
 
 
   gate:
-    name: Full gate (scripts/gate.sh: build + tests + App + 产物断言)
+    # 名字必须加引号：YAML 里裸写 "gate.sh: build" 会被当成嵌套映射 → 整个工作流文件解析失败。
+    # GitHub 对解析失败的文件"每次 push 生成一个零 Job 的失败运行"——CI 门禁因此静默死亡 6 周
+    # （2026-11-17 引入 → 12-31 才发现）。守卫测试：WorkflowFilesMustParseTests。
+    name: "Full gate (scripts/gate.sh: build + tests + App + 产物断言)"
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -158,7 +161,7 @@ jobs:
       - name: Select newest Xcode
         run: |
           set -euo pipefail
-          latest=$(ls -d /Applications/Xcode*.app | sort -V | tail -1)
+          latest=$(find /Applications -maxdepth 1 -name 'Xcode*.app' | sort -V | tail -1)
           echo "Using $latest"
           sudo xcode-select -s "$latest"
           xcodebuild -version

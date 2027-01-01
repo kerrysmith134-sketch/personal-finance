@@ -18,7 +18,7 @@ jobs:
       - name: Select newest Xcode
         run: |
           set -euo pipefail
-          latest=$(ls -d /Applications/Xcode*.app | sort -V | tail -1)
+          latest=$(find /Applications -maxdepth 1 -name 'Xcode*.app' | sort -V | tail -1)
           echo "Using $latest"
           sudo xcode-select -s "$latest"
           xcodebuild -version
@@ -32,22 +32,33 @@ jobs:
 
       - name: Pick a simulator
         id: sim
+        # 取**最新 runtime** 上第一台可用 iPhone 的 UDID（按机型标识判断，不依赖显示名）。
+        # 不按名字选：runner 镜像常带多套 runtime 的同名机型（"iPhone 16" 同时在 18.x/26.x），
+        # `-destination name=` 会歧义。python 片段每一行都必须缩进在 run: 块内——
+        # 曾有一行顶格把块截断，整个工作流解析失败、 nightly 静默死亡 6 周。
         run: |
           set -euo pipefail
-          name=$(xcrun simctl list devices available -j \
-            | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"];
-import itertools
-xs=[x for xs in d.values() for x in xs]
-print(next(x["name"] for x in xs if x.get("isAvailable")))')
-          echo "SIM_NAME=$name" >> "$GITHUB_ENV"
-          echo "Picked simulator: $name"
+          udid=$(xcrun simctl list devices available -j | python3 -c 'import json,sys
+          d = json.load(sys.stdin)["devices"]
+          def ver(k):
+              p = k.rsplit("-", 2)
+              return (int(p[-2]), int(p[-1])) if len(p) == 3 and p[-1].isdigit() else (0, 0)
+          for k in sorted(d, key=ver, reverse=True):
+              xs = [x for x in d[k] if x.get("isAvailable") and (
+                      "iPhone" in x.get("deviceTypeIdentifier", "") or "iPhone" in x.get("name", ""))]
+              if xs:
+                  print(xs[0]["udid"])
+                  break')
+          [ -n "$udid" ] || { echo "::error::runner 上没有可用的 iPhone 模拟器"; exit 1; }
+          echo "SIM_UDID=$udid" >> "$GITHUB_ENV"
+          echo "Picked simulator udid: $udid"
 
       - name: Boot simulator
-        run: xcrun simctl boot "$SIM_NAME" || true
+        run: xcrun simctl boot "$SIM_UDID" || true
 
       - name: Run UI tests
         working-directory: App
         run: >
           xcodebuild test -project yuzhang.xcodeproj -scheme yuzhangUITests
-          -destination "platform=iOS Simulator,name=$SIM_NAME"
+          -destination "platform=iOS Simulator,id=$SIM_UDID"
           -derivedDataPath .build/ui-dd
