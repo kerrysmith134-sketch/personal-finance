@@ -22,5 +22,6 @@ final class YZIconographyTests: XCTestCase {
         XCTAssertNotEqual(YZIconName.execute.symbol, YZIconName.approve.symbol)
         XCTAssertNotEqual(YZIconName.failed.symbol, YZIconName.expired.symbol)
         XCTAssertNotEqual(YZIconName.healthy.symbol, YZIconName.risk.symbol)
+        XCTAssertNotEqual(YZIconName.neutral.symbol, YZIconName.unknown.symbol)
     }
 }
