@@ -190,7 +190,7 @@ AI 不占 Tab。全局助手统一承载 Tell / Ask / Delegate；入口在首页
 | Finance | net-worth / cash / income / expense / transfer / refund / debt / credit / goal / recurring | scale、wallet、arrow-down-left、arrow-up-right、arrows-left-right、arrow-uturn、building-columns、creditcard、target、calendar-repeat |
 | Evidence | evidence / source / calculation / ledger-version / audit / provenance | doc-check、link、function、number-square、list-clock、fingerprint |
 | Data | local / cloud / sync / backup / restore / privacy / lock | iphone、cloud、arrow-triangle-2-circlepath、externaldrive、clock-arrow-circlepath、hand-privacy、lock |
-| Status | healthy / attention / risk / info / unknown / offline | 固定语义状态图标族 |
+| Status | healthy / attention / risk / info / neutral / unknown / offline | 固定语义状态图标族 |
 
 实际 SF Symbol 名称必须通过系统可用性检查；缺失时走同语义 fallback。不能因 symbol 不存在而显示空白，也不能让 fallback 改变语义。
 
