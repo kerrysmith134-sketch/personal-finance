@@ -36,7 +36,7 @@ public enum YZSemanticLevel: String, CaseIterable, Sendable {
         case .attention: return .attention
         case .risk: return .risk
         case .info: return .info
-        case .neutral: return .unknown
+        case .neutral: return .neutral
         }
     }
 
