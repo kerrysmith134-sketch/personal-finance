@@ -11,6 +11,7 @@ import AppKit
 ///
 /// 这些不是"美观测试"，是把规范写成可执行的约束：间距落在 4pt 网格、圆角在规范区间、
 /// 语义色在浅/深色卡片底上对比度 ≥ 4.5:1（否则"风险"两个字在灰底上看不清，语义就失效了）。
+@MainActor
 final class DesignSystemTokenTests: XCTestCase {
     // 第 191 轮：间距 4pt 网格；页面边距 20；最小点击区 44。
     func testSpacingFollowsFourPointGrid() {

@@ -303,3 +303,16 @@ AI 不占 Tab。全局助手统一承载 Tell / Ask / Delegate；入口在首页
 - Design System：状态与 Action Timeline 开始使用统一语义图标；neutral 与 unknown 保持不同语义。
 - Tests：新增图标目录单测，以及首页今日简报/全局助手入口的 UI 自动化断言。
 - 验收状态：GitHub Actions 已创建 CI run，但最新可见状态仍为 queued；在 CI 完成前不得标记构建与测试通过。
+
+### 本分支已落地的第二批 UX 改动（2027-01-02，续）
+
+- **Home = Agent Command Center（区块顺序交给可测的展示仲裁）**
+  - 新增 `Sources/YuzhangProduct/HomeCommandCenter.swift`：`HomeAgentStatus`（已更新 / 有待办 / 数据不全 / 暂不可用，优先级 不可用 > 数据不全 > 有待办 > 已更新）、`HomeSection` 顺序（今日简报 → 已验证成果 → 待决策 → 关注事项 → 可放心使用 → 最近记录）、安静状态文案、决策收件箱注意力预算（主 1 + 次 2）。
+  - 首页按该顺序渲染：今日简报（标题旁带**如实的代理状态 pill**，图标+文字+语义色）→ 已验证成果 → 待决策（待核对 / 决策信封）→ 关注事项（本周关注 + 长期观察）→ 可放心使用 → 最近记录；没有内容的区块不占位。
+  - `attentionSection` 拆为 `todayBriefSection` 与 `watchlistSection`；「长期观察」的显隐条件补上 `cancellationVerifiedAnnualMinor / chargedAgainCancellations`（此前只有 savings/upcoming 非空时才显示，这两条永远看不到）。
+  - 「最近上新」卡从首屏移到首页后段（它是通知，不是今天的主叙事），输入条重新贴近首屏。
+  - 新增 `HomeCommandCenterTests` 7 条（顺序 / 空区块不占位 / 待核对算收件箱 / 状态优先级 / 文案与语义等级 / 安静状态诚实 / 收件箱预算）。
+- **Finance 按 Financial Outlook 重排**
+  - 顺序改为：Financial Position（财务状态）→ Safe-to-Spend（与首页同一口径）→ 事件现金流 → 风险 → 目标与预测 → 健康诊断 → 负债/换汇 → 「完整分析与报表」入口下沉到页底。
+- **模拟器实拍**：`docs/screenshots/ux-2027-01/home-command-center.png`、`finance-outlook.png`。
+- 验收状态：本地 `swift test` 通过、`scripts/gate.sh` 通过、GitHub Actions 待本轮 push 后重跑；未声称全量 UI 自动化与新首页截图完工。
