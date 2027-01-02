@@ -1,6 +1,7 @@
 import XCTest
 @testable import YuzhangProduct
 
+@MainActor
 final class YZIconographyTests: XCTestCase {
     func testEverySemanticIconHasStableSymbolFallbackAndLabel() {
         for icon in YZIconName.allCases {
