@@ -339,11 +339,31 @@ AI 不占 Tab。全局助手统一承载 Tell / Ask / Delegate；入口在首页
 |---|---|---|
 | UX-0 基线与清理 | 部分 | 关键页面模拟器实拍见 `docs/screenshots/ux-2027-01/`；UI inventory 未逐项文档化 |
 | UX-1 首页 Agent Command Center | **已完成（可测仲裁）** | 区块顺序/代理状态/安静状态/收件箱预算由 `HomeCommandCenter` 仲裁并由单测锁定；空区块不占位；「最近上新」与成长条下沉 |
-| UX-2 全局助手与输入体验 | 部分 | 三主 Tab 统一入口 + 根视图统一全屏助手 + 关闭按钮；Tell/Ask/Delegate **意图路由**与结构化 Answer Blocks 尚未接线 |
+| UX-2 全局助手与输入体验 | 部分 | 三主 Tab 统一入口 + 根视图统一全屏助手 + 关闭按钮；`GlobalAssistantRouter` 意图路由已接入首页输入框（tell→记账 / ask·delegate→助手）；结构化 Answer Blocks 仍沿用既有问答卡片与证据轨迹 |
 | UX-3 Finance | **顺序重排完成** | Position → Safe-to-Spend → Cash timeline → Risk → Goals → 诊断 → 负债/换汇 → 完整分析入口下沉 |
-| UX-3 Ledger | 部分 | 交易详情已有来源/原始输入/小票/校正；**事件时间线主视图**与交易关系/经济事件详情尚未改造 |
+| UX-3 Ledger | **完成（主视图）** | 事件时间线主视图（类型语义 / 商户优先 / 按天分组与当日净额 / 更正标记 / 空态下一步）；交易详情已有来源/原始输入/小票/校正；交易关系与经济事件深挖仍可细化 |
 | UX-4 Trust Center | **分组结构完成** | 六组 + 22 入口归属可测；`actionAuditSection` 补挂（此前不可见）；各组内容深度（每条记忆来源/置信、授权范围说明）仍有细化空间 |
 | UX-4 Design System | 部分 | `YZAgentStatusBadge` / `YZEmptyState` / `YZFinancialMetric` / `YZEvidencePanel` / `YZRiskIndicator` / `YZActionTimeline` 已落地并有对比度/动效/网格测试；**硬编码 SF Symbol 189 处 → 0 的全量迁移未做**（已加棘轮测试 `testHardcodedSFSymbolLiteralsDoNotIncrease` 禁止新增）；emoji 图标守卫 `testUILabelsContainNoEmojiIcons`；图标预览目录未建 |
-| 验收：Light/Dark、Dynamic Type、VoiceOver、Reduce Motion | 部分 | 语义色浅/深对比度 ≥4.5:1 有测试；状态图标有中文无障碍标签；动态字体与 Reduce Motion 全量审计未做 |
+| 验收：Light/Dark、Dynamic Type、VoiceOver、Reduce Motion | 部分 | 语义色浅/深对比度 ≥4.5:1 有测试；状态图标有中文无障碍标签；Dynamic Type：语义字号为主 + 固定点数字号棘轮（≤8）；44pt 点击区有令牌测试；Reduce Motion：`YZPressable` 已尊重，其余动效未逐个审计 |
 
 未完成项如实标注，不以设计稿冒充实现。
+
+### 第四批：Ledger 事件时间线 + 意图路由 + 审计棘轮（2027-01-02，续）
+
+- **UX-3 Ledger = Financial Record（事件时间线主视图）**
+  - 新增 `Sources/YuzhangProduct/LedgerEventTimeline.swift`（纯值构建器，单测 4 条）：
+    五种事件类型语义（收入 / 支出 / 转账 / 退款 / 余额校准：标题 + 图标 + 语义等级 + 是否进收支）；
+    **商户/对象优先、类别次级**；按天分组（新→旧）与当日净额（收入 + 退款 − 支出；转账/校准/更正不计）；
+    被更正的记录仍可见并带「已更正」标记（可审计）。
+  - `LedgerScreen` 概览视图在收支汇总下方渲染时间线（最近 3 天 / 每天最多 8 条 + 「查看全部 N 笔」）；
+    空账本给出可执行的 `YZEmptyState`（回首页说一句 / 去导入账单）。
+  - 图标目录新增 `.adjustment`（余额校准）。
+  - 实拍 `docs/screenshots/ux-2027-01/ledger-event-timeline.png`。
+- **UX-2 Tell / Ask / Delegate 意图路由**
+  - 新增 `GlobalAssistantRouter`（Product，确定性规则 + 单测 4 条）：疑问 → ask；委托语气 → delegate；
+    有金额/记账动词 → tell；空输入兜底 ask；每种意图的示例自洽。
+  - 首页统一输入框接入路由：tell 走记账草稿；ask / delegate 打开同一个全局助手并直接提问。
+- **审计棘轮**
+  - `testFixedPointFontSizesDoNotIncrease`（固定点数字号 ≤ 8，Dynamic Type 语义字号为准）；
+  - `testHardcodedSFSymbolLiteralsDoNotIncrease`（硬编码 SF Symbol ≤ 189，新增 UI 走 YZIconName）。
+- 本地 `swift test` 全绿、`scripts/gate.sh` 通过、Xcode 构建 0 warning。

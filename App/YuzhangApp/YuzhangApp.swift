@@ -7065,7 +7065,19 @@ struct RootView: View {
 
                     RecordInputView(
                         session: $model.session,
-                        onSubmit: { text in Task { await model.submitRecord(text) } },
+                        // 统一输入框的意图路由（docs/47 §3.1）：Tell → 记账草稿；
+                        // Ask / Delegate → 全局助手（同一个输入框，用户不必先选模式）。
+                        onSubmit: { text in
+                            switch GlobalAssistantRouter.intent(for: text) {
+                            case .tell:
+                                Task { await model.submitRecord(text) }
+                            case .ask, .delegate:
+                                Task {
+                                    showAskSheet = true
+                                    await model.ask(text)
+                                }
+                            }
+                        },
                         autoStartListening: $voiceAutoStartRequested,
                         // QA/截图：把语音的各个状态直接摆出来（模拟器无法授予语音识别权限）
                         debugSpeechState: DebugFlags.string("yuzhang.debugSpeechState")
@@ -9581,6 +9593,14 @@ extension DateFormatter {
     static let short: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "M/d HH:mm"
+        return f
+    }()
+
+    /// 事件时间线的日期分组头（「10月2日 周五」）。
+    static let dayHeader: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "M月d日 EEE"
         return f
     }()
     static func shortString(_ date: Date) -> String { short.string(from: date) }

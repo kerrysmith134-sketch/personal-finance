@@ -1663,4 +1663,24 @@ extension SourceHygieneTests {
         }
         XCTAssertEqual(offenders, [], "界面文案里出现 emoji 图标：\(offenders)")
     }
+
+    /// UX 重构（docs/47 §7.3）：**Dynamic Type 棘轮**——固定点数字号不许再增加。
+    ///
+    /// 全项目已改为语义字号（`YZTypography.primary / meta / micro / amount`，随系统文字大小缩放）；
+    /// 仍允许的固定点数只有：`YZTypography.icon()` 的倍率换算、`YZIcon` 的装饰图标、
+    /// 分类色块等纯装饰位（共 8 处）。承载财务事实的文字禁止再用固定点数。
+    func testFixedPointFontSizesDoNotIncrease() throws {
+        let pattern = try NSRegularExpression(pattern: #"\.font\(\.system\(size:|\.system\(size:"#)
+        var count = 0
+        for directory in ["App/YuzhangApp", "Sources/YuzhangProduct"] {
+            for file in swiftFiles(under: directory) {
+                let text = try String(contentsOf: file, encoding: .utf8)
+                let ns = text as NSString
+                count += pattern.numberOfMatches(in: text, range: NSRange(location: 0, length: ns.length))
+            }
+        }
+        let baseline = 8
+        XCTAssertLessThanOrEqual(count, baseline,
+            "固定点数字号从 \(baseline) 增到 \(count)——文字请用 YZTypography 语义字号（随 Dynamic Type 缩放）")
+    }
 }

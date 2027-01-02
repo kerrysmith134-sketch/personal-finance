@@ -175,6 +175,12 @@ struct LedgerScreen: View {
                     .frame(maxWidth: .infinity)
                 }
 
+                // 账本主视图 = 可扫描的事件时间线（docs/47 §5）：商户/对象优先、类别次级、
+                // 类型语义（收入/支出/转账/退款/余额校准）+ 按天分组与当日净额。
+                if scope == .overview {
+                    eventTimelineSection
+                }
+
                 if scope == .overview, !model.transactions.isEmpty {
                     let trend = model.spendingTrend(for: period)
                     let peak = trend.map(\.yuan).max() ?? 0
@@ -986,6 +992,85 @@ struct LedgerScreen: View {
     /// 让内容随之淡入，而不是整屏瞬间替换（这是"顺不顺"最直接的来源）。
     private var contentTransitionKey: String {
         "\(scope.rawValue)-\(period.rawValue)-\(model.ledgerVersion)-\(model.analysisVersion)"
+    }
+
+    // MARK: - 事件时间线（docs/47 §5：Financial Record 主视图）
+
+    /// 最近若干天的事件时间线（最多 3 天 / 15 行，其余走「查看全部」）。
+    @ViewBuilder
+    private var eventTimelineSection: some View {
+        let days = LedgerEventTimelineBuilder.days(
+            transactions: model.transactions,
+            categoryNames: model.categoryNameByID,
+            merchantNames: model.merchantNames,
+            currency: .cny,
+            calendar: Calendar.current
+        )
+        if days.isEmpty {
+            Section {
+                YZEmptyState(
+                    icon: .ledger, title: "还没有事件",
+                    detail: "回首页说一句「咖啡 35」，或到「我的 → 数据与隐私」导入账单，账本就会开始记事件。"
+                )
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
+            }
+        } else {
+            ForEach(Array(days.prefix(3).enumerated()), id: \.offset) { _, day in
+                Section {
+                    ForEach(Array(day.rows.prefix(8).enumerated()), id: \.offset) { _, row in
+                        Button { model.detailTransaction = row.transaction } label: { timelineRow(row) }
+                            .buttonStyle(.plain)
+                    }
+                } header: {
+                    HStack {
+                        Text(DateFormatter.dayHeader.string(from: day.day))
+                        Spacer()
+                        Text("当日净额 " + YZMoney.format(minor: day.netMinor))
+                            .monospacedDigit()
+                            .foregroundStyle(day.netMinor >= 0 ? YZSemanticColor.foreground(.healthy) : .secondary)
+                    }
+                    .font(YZTypography.meta)
+                }
+            }
+            Section {
+                NavigationLink {
+                    AllTransactionsScreen()
+                } label: {
+                    Label("查看全部 \(model.transactions.count) 笔", systemImage: YZIconName.audit.symbol)
+                        .frame(minHeight: 44)
+                }
+            }
+        }
+    }
+
+    /// 一行事件：类型图标（语义色）+ 商户/对象优先 + 类别/类型次级 + 右对齐等宽金额。
+    private func timelineRow(_ row: LedgerTimelineRow) -> some View {
+        HStack(spacing: 12) {
+            YZIcon(row.kind.icon, size: 14, tint: YZSemanticColor.foreground(row.kind.level), decorative: true)
+                .frame(width: 30, height: 30)
+                .background(YZSemanticColor.tint(row.kind.level), in: Circle())
+            VStack(alignment: .leading, spacing: 1) {
+                Text(row.primary)
+                    .font(YZTypography.primary)
+                    .strikethrough(row.isCorrected)
+                    .foregroundStyle(row.isCorrected ? Color.secondary : Color.primary)
+                Text(row.secondary + (row.isCorrected ? " · 已更正" : ""))
+                    .font(YZTypography.micro)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 8)
+            Text(row.amountText)
+                .font(YZTypography.primary.weight(.medium))
+                .monospacedDigit()
+                .foregroundStyle(
+                    row.isCorrected ? Color.secondary : (row.kind == .income ? Color.green : Color.primary)
+                )
+        }
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(row.kind.title)：\(row.primary)，\(row.secondary)，\(row.amountText)")
     }
 
     @ViewBuilder

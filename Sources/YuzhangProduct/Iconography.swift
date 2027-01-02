@@ -10,7 +10,7 @@ public enum YZIconName: String, CaseIterable, Sendable {
     case home, ledger, finance, profile
     case agentBrief, ask, delegate, memory
     case propose, approve, execute, verify, undo, failed, expired
-    case netWorth, cash, income, expense, transfer, refund, debt, credit, goal, recurring
+    case netWorth, cash, income, expense, transfer, refund, adjustment, debt, credit, goal, recurring
     case evidence, source, calculation, audit
     case local, cloud, sync, backup, restore, privacy, lock
     case healthy, attention, risk, info, neutral, unknown, offline
@@ -38,6 +38,7 @@ public enum YZIconName: String, CaseIterable, Sendable {
         case .expense: "arrow.up.right"
         case .transfer: "arrow.left.arrow.right"
         case .refund: "arrow.uturn.backward"
+        case .adjustment: "slider.horizontal.3"
         case .debt: "building.columns"
         case .credit: "creditcard"
         case .goal: "target"
@@ -87,6 +88,7 @@ public enum YZIconName: String, CaseIterable, Sendable {
         case .expense: "arrow.up.right"
         case .transfer: "arrow.left.arrow.right"
         case .refund: "arrow.uturn.backward"
+        case .adjustment: "slider.horizontal.3"
         case .debt: "building.columns"
         case .credit: "creditcard"
         case .goal: "scope"
@@ -135,6 +137,7 @@ public enum YZIconName: String, CaseIterable, Sendable {
         case .expense: "支出"
         case .transfer: "转账"
         case .refund: "退款"
+        case .adjustment: "余额校准"
         case .debt: "负债"
         case .credit: "信用账户"
         case .goal: "财务目标"
