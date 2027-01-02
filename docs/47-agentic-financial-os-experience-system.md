@@ -399,3 +399,12 @@ AI 不占 Tab。全局助手统一承载 Tell / Ask / Delegate；入口在首页
 | 全局助手 | 三 Tab 统一入口 + 根视图全屏展示 + 意图路由（tell/ask/delegate） | `ledger-global-assistant.png`、`GlobalAssistantRouterTests`、UI tests |
 | 行动信封决策卡 | 既有实现（待核对/决策/已办三态 + 批准/撤销/核对） | `ActionReviewCardModelTests`、`ActionReconciliationTests` |
 | 图标体系 | 完成（YZIconName 语义 44 + YZGlyph 108；硬编码字面量 = 0） | `icon-catalog.png`、`YZIconographyTests`、`SourceHygieneTests` |
+
+### 第七批：Home 状态 UI 自动化收尾（2027-01-02，续）
+
+- 新增 `HomeCommandCenterUITests`（`HomeCommandCenterUITests.swift` 同文件 appended，`yuzhangUITests` scheme）：
+  - `testQuietHomeIsHonestWithAgentStatus`：空账本首页首位是「语账今日简报」+ 有文字的代理状态 pill + 诚实安静文案（「还在积累」），不堆空卡片；
+  - `testNeedsReviewCardOffersAllThreeDecisions`：待核对卡给齐「核对无误 / 未生效 / 撤销」三个动作，状态显示「有待办」；
+  - 既有 `NewFeatureUITests` 覆盖决策卡端到端（批准 → 已办 → 撤销）与三 Tab 助手入口、Trust Center 首屏。
+  - 本地 `yuzhangUITests` 实跑：Home 两条 + 助手入口 + Trust Center + 首页简报共 5 条全部通过（模拟器 YZ-Audit）。
+- 严格并发检查：`swift build -Xswiftc -strict-concurrency=complete` 0 warning。

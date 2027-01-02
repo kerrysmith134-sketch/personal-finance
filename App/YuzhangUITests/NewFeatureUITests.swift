@@ -372,3 +372,56 @@ final class NewFeatureUITests: XCTestCase {
     }
 
 }
+
+/// Agent Command Center 的 Home 状态验收（docs/47 §10 UX-1）：
+/// 1) 安静状态：没有事项时诚实地说明「还在积累」，代理状态有文字（不是假动画）；
+/// 2) 待核对（结果未知）：首页给「核对无误 / 未生效 / 撤销」三个动作，状态为「有待办」。
+/// （已验证成果与撤销由 `NewFeatureUITests` 的决策卡端到端用例覆盖：批准 → 已办 → 撤销。）
+final class HomeCommandCenterUITests: XCTestCase {
+    private var app: XCUIApplication!
+
+    private func launch(seedReview: Bool) {
+        app = XCUIApplication()
+        app.launchArguments += [
+            "-yuzhang.debugSkipOnboarding", "YES",
+            "-yuzhang.debugSkipLegalNotice", "YES",
+            "-yuzhang.debugResetLocalState", "YES",
+            "-yuzhang.debugHideTips", "YES",
+        ]
+        if seedReview { app.launchArguments += ["-yuzhang.debugSeedActionReview", "YES"] }
+        app.launch()
+        let tabBar = app.tabBars.firstMatch
+        for _ in 0..<24 {
+            if tabBar.exists && tabBar.isHittable { break }
+            let start = app.buttons.matching(NSPredicate(format: "label == %@", "开始记账")).firstMatch
+            if start.exists { start.tap() }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+    }
+
+    private var statusElement: XCUIElement {
+        app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == %@", "home.agentStatus"))
+            .firstMatch
+    }
+
+    func testQuietHomeIsHonestWithAgentStatus() {
+        launch(seedReview: false)
+        XCTAssertTrue(app.staticTexts["语账今日简报"].waitForExistence(timeout: 15), "今日简报应在首页首位")
+        XCTAssertTrue(statusElement.waitForExistence(timeout: 10), "代理状态 pill 必须可见")
+        XCTAssertFalse(statusElement.label.isEmpty, "代理状态必须有文字（不能只靠颜色）")
+        let quiet = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS %@", "积累"))
+            .firstMatch
+        XCTAssertTrue(quiet.waitForExistence(timeout: 10), "空账本应诚实说「还在积累」，而不是堆空卡片")
+    }
+
+    func testNeedsReviewCardOffersAllThreeDecisions() {
+        launch(seedReview: true)
+        XCTAssertTrue(app.buttons["核对无误"].waitForExistence(timeout: 15), "待核对卡必须给「核对无误」")
+        XCTAssertTrue(app.buttons["未生效"].exists, "待核对卡必须给「未生效」（用户确认没生效）")
+        XCTAssertTrue(app.buttons["撤销"].exists, "待核对卡必须给「撤销」")
+        XCTAssertTrue(statusElement.waitForExistence(timeout: 10))
+        XCTAssertTrue(statusElement.label.contains("有待办"), "有待核对事项时状态应显示有待办：\(statusElement.label)")
+    }
+}
