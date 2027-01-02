@@ -2338,6 +2338,21 @@ final class AppModel: RecordOrchestrationHost {
         )
     }
 
+    #if DEBUG
+    /// QA/UI 自动化用：两条次级关注（形态与 ControlTower 产出的 InterventionPlan 一致）。
+    private static func debugSecondaryPlans() -> [InterventionPlan] {
+        func make(_ index: Int, _ title: String, _ detail: String) -> InterventionPlan {
+            let candidate = IntelligenceCandidate(
+                id: "qa-secondary-\(index)", source: "debug", title: title, detail: detail,
+                priority: .p2, materiality: 0.4, interventionValue: 0.5,
+                requiresAction: true, evidenceCount: 2, episodeKey: "qa-secondary-\(index)"
+            )
+            return InterventionPlan(candidate: candidate, channel: .homeBrief, priority: .p2, reason: "QA 种入")
+        }
+        return [make(1, "QA 次级关注 1", "第一条次级事项"), make(2, "QA 次级关注 2", "第二条次级事项")]
+    }
+    #endif
+
     @MainActor
     func refresh() async {
         guard let store else { return }
@@ -2813,6 +2828,12 @@ final class AppModel: RecordOrchestrationHost {
         homeDecisionEnvelope = surface.primaryActionCandidateID
             .flatMap { actionEnvelopeByCandidateID[$0] }
         attentionSecondaryPlans = surface.secondaryPlans
+        #if DEBUG
+        // QA/UI 自动化：种 2 条次级关注（验证「1 主 + 2 次」的首页收件箱形态；Release 恒不生效）。
+        if DebugFlags.bool("yuzhang.debugSeedSecondaryPlans") {
+            attentionSecondaryPlans = Self.debugSecondaryPlans()
+        }
+        #endif
         // 动作候选的 UI 是决策卡（不是队列行），避免同一件事出现两次。
         workQueue = tower.plans.filter {
             $0.channel != .silent && actionEnvelopeByCandidateID[$0.candidate.id] == nil
@@ -8575,8 +8596,15 @@ struct RootView: View {
                 } else {
                     ForEach(briefItems.prefix(1), id: \.self) { briefCard($0) }
                 }
-                ForEach(Array(secondaryPlans.enumerated()), id: \.offset) { _, plan in
+                // 注意力预算（docs/47 §2.1）：最多 2 条次级关注；多出来的如实折成一句（不静默丢）。
+                let budget = HomeCommandCenter.inboxBudget(primaryCount: 0, secondaryCount: secondaryPlans.count)
+                ForEach(Array(secondaryPlans.prefix(budget.secondary).enumerated()), id: \.offset) { _, plan in
                     secondaryAttentionRow(plan)
+                }
+                if budget.hidden > 0 {
+                    Text("还有 \(budget.hidden) 条关注事项，会在接下来几天陆续出现")
+                        .font(YZTypography.micro)
+                        .foregroundStyle(.tertiary)
                 }
             }
             if !savings.isEmpty || !upcomingCharges.isEmpty || model.cancellationVerifiedAnnualMinor > 0

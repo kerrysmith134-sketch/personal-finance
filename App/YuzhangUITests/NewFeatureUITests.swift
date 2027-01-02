@@ -424,4 +424,30 @@ final class HomeCommandCenterUITests: XCTestCase {
         XCTAssertTrue(statusElement.waitForExistence(timeout: 10))
         XCTAssertTrue(statusElement.label.contains("有待办"), "有待核对事项时状态应显示有待办：\(statusElement.label)")
     }
+
+    /// 决策收件箱注意力预算（docs/47 §2.1）：最多 1 张主决策卡 + 2 张次级关注。
+    func testHomeShowsOnePrimaryDecisionAndTwoSecondary() {
+        app = XCUIApplication()
+        app.launchArguments += [
+            "-yuzhang.debugSkipOnboarding", "YES",
+            "-yuzhang.debugSkipLegalNotice", "YES",
+            "-yuzhang.debugResetLocalState", "YES",
+            "-yuzhang.debugHideTips", "YES",
+            "-yuzhang.debugSeedActionEnvelope", "YES",
+            "-yuzhang.debugSeedSecondaryPlans", "YES",
+        ]
+        app.launch()
+        let tabBar = app.tabBars.firstMatch
+        for _ in 0..<24 {
+            if tabBar.exists && tabBar.isHittable { break }
+            let start = app.buttons.matching(NSPredicate(format: "label == %@", "开始记账")).firstMatch
+            if start.exists { start.tap() }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        XCTAssertTrue(app.staticTexts["语账想替你办一件事"].waitForExistence(timeout: 15), "主决策卡（1 张）应出现")
+        XCTAssertTrue(app.buttons["批准"].exists, "主决策卡必须可批准")
+        XCTAssertTrue(app.staticTexts["QA 次级关注 1"].waitForExistence(timeout: 10), "第 1 条次级关注")
+        XCTAssertTrue(app.staticTexts["QA 次级关注 2"].exists, "第 2 条次级关注")
+        XCTAssertFalse(app.staticTexts["QA 次级关注 3"].exists, "不应出现第 3 条次级关注（注意力预算 = 2）")
+    }
 }

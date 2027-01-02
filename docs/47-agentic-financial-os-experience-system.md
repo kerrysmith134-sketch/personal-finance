@@ -408,3 +408,11 @@ AI 不占 Tab。全局助手统一承载 Tell / Ask / Delegate；入口在首页
   - 既有 `NewFeatureUITests` 覆盖决策卡端到端（批准 → 已办 → 撤销）与三 Tab 助手入口、Trust Center 首屏。
   - 本地 `yuzhangUITests` 实跑：Home 两条 + 助手入口 + Trust Center + 首页简报共 5 条全部通过（模拟器 YZ-Audit）。
 - 严格并发检查：`swift build -Xswiftc -strict-concurrency=complete` 0 warning。
+
+### 第八批：首页收件箱「1 主 + 2 次」UI 自动化（2027-01-02，收尾）
+
+- 首页 `watchlistSection` 对次级关注应用 `HomeCommandCenter.inboxBudget`（≤2 条，超出折成一句「还有 N 条…」——不再静默丢）；
+- 新增 DEBUG-only QA 种入 `yuzhang.debugSeedSecondaryPlans`（2 条次级关注，Release 恒不生效）；
+- 新增 UI 测试 `HomeCommandCenterUITests.testHomeShowsOnePrimaryDecisionAndTwoSecondary`：1 张主决策卡（可批准）+ 2 条次级关注 + 不出现第 3 条；
+  本地 `yuzhangUITests` 实跑通过（模拟器 YZ-Audit）。
+- 至此 docs/47 §10 UX-1 要求的 UI 自动化（quiet state / 1 主 + 2 次 / 已验证回执 / 未知待核对 / 撤销）全部有覆盖。

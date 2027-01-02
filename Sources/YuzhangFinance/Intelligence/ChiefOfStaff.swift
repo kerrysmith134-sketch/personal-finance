@@ -340,6 +340,13 @@ public struct InterventionPlan: Hashable, Sendable {
     public let channel: InterventionType
     public let priority: PriorityLevel
     public let reason: String
+
+    public init(candidate: IntelligenceCandidate, channel: InterventionType, priority: PriorityLevel, reason: String) {
+        self.candidate = candidate
+        self.channel = channel
+        self.priority = priority
+        self.reason = reason
+    }
 }
 
 public struct ControlTowerResult: Hashable, Sendable {
