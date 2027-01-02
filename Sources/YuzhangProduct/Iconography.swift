@@ -158,7 +158,7 @@ public enum YZIconName: String, CaseIterable, Sendable {
     }
 
     /// Resolve the preferred symbol once at render time and never render a blank glyph.
-    public var resolvedSymbol: String {
+    @MainActor public var resolvedSymbol: String {
         #if os(iOS)
         UIImage(systemName: symbol) == nil ? fallbackSymbol : symbol
         #elseif os(macOS)
