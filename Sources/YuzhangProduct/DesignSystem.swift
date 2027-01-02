@@ -30,15 +30,18 @@ public enum YZSemanticLevel: String, CaseIterable, Sendable {
     /// 中性。
     case neutral
 
-    public var systemImage: String {
+    public var icon: YZIconName {
         switch self {
-        case .healthy: return "checkmark.seal.fill"
-        case .attention: return "exclamationmark.triangle.fill"
-        case .risk: return "exclamationmark.octagon.fill"
-        case .info: return "info.circle.fill"
-        case .neutral: return "circle.fill"
+        case .healthy: return .healthy
+        case .attention: return .attention
+        case .risk: return .risk
+        case .info: return .info
+        case .neutral: return .neutral
         }
     }
+
+    /// Compatibility bridge for existing Label(systemImage:) call sites.
+    @MainActor public var systemImage: String { icon.resolvedSymbol }
 }
 
 public enum YZSemanticColor {
@@ -295,9 +298,7 @@ public struct YZRiskIndicator: View {
 
     public var body: some View {
         HStack(alignment: .top, spacing: YZSpacing.medium) {
-            Image(systemName: level.systemImage)
-                .font(YZTypography.icon(15))
-                .foregroundStyle(YZSemanticColor.foreground(level))
+            YZIcon(level.icon, size: 15, tint: YZSemanticColor.foreground(level), decorative: true)
                 .frame(width: 28, height: 28)
                 .background(YZSemanticColor.tint(level), in: Circle())
                 .padding(.top, 2)
@@ -345,14 +346,16 @@ public struct YZActionTimeline: View {
             }
         }
 
-        var systemImage: String {
+        var icon: YZIconName {
             switch state {
-            case .done: return "checkmark"
-            case .active: return "arrow.right"
-            case .pending: return "circle"
-            case .failed: return "xmark"
+            case .done: return .approve
+            case .active: return .execute
+            case .pending: return .unknown
+            case .failed: return .failed
             }
         }
+
+        @MainActor var systemImage: String { icon.resolvedSymbol }
     }
 
     let steps: [Step]
@@ -364,9 +367,7 @@ public struct YZActionTimeline: View {
             ForEach(Array(steps.enumerated()), id: \.element.id) { index, step in
                 HStack(alignment: .top, spacing: YZSpacing.medium) {
                     VStack(spacing: 0) {
-                        Image(systemName: step.systemImage)
-                            .font(YZTypography.icon(11, weight: .bold))
-                            .foregroundStyle(YZSemanticColor.foreground(step.level))
+                        YZIcon(step.icon, size: 11, tint: YZSemanticColor.foreground(step.level), decorative: true)
                             .frame(width: 22, height: 22)
                             .background(YZSemanticColor.tint(step.level), in: Circle())
                         if index < steps.count - 1 {

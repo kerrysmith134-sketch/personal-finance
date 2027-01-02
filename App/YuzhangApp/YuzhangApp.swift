@@ -7016,48 +7016,25 @@ struct RootView: View {
                     }
                     // AI 全局入口在导航栏右上（工具栏按钮可稳定点中；内联按钮实测被上层命中拦截）
 
-                    // 第一屏之一（PRD v3）：**代理的决策卡**——它想做什么、凭什么、影响什么。
-                    // 没有待决卡时显示最近一次"已办"（带撤销入口）；两者都没有就不占位。
-                    // 「待核对」排在最前：它关乎账务是否与显示一致，且只在异常恢复后出现。
-                    if let review = model.actionNeedingReview, let card = ActionReviewCardModel.make(from: review) {
-                        actionReviewCard(review, card: card)
-                    } else if let pending = model.homeDecisionEnvelope {
-                        actionDecisionCard(pending)
-                    } else if let done = model.lastVerifiedAction {
-                        actionDoneCard(done)
+                    // Agent Command Center（docs/47 §2）：顺序与显隐由 Product 的 HomeCommandCenter 仲裁——
+                    // 今日简报 → 已验证成果 → 待决策 → 关注事项 → 可放心使用 → 最近记录。
+                    // 没有内容的区块不占位；今日简报永远在（安静状态由它自己说清楚）。
+                    // 所有输入仍来自 ControlTower 仲裁后的既有状态，不新建第二套候选来源。
+                    todayBriefSection
+                        .id("attention")
+
+                    verifiedOutcomeSection
+
+                    decisionInboxSection
+
+                    if homeCommandCenterInput.hasWatchItems {
+                        watchlistSection
                     }
 
-                    // 第一屏：我现在能花多少 + 立即记账（最高频动作紧跟主卡）
-                    if let state = model.homeState {
+                    // 静态财务指标（可放心使用）排在代理工作之后，不与简报抢首屏主位
+                    if homeCommandCenterInput.hasSafeToSpend, let state = model.homeState {
                         SafeToSpendCard(state: state)
                             .onAppear { LaunchMetrics.mark("home-first-frame") }
-                    }
-
-                    // 「最近上新」卡（2026-10-31 用户反馈「做了这么久看不出差别」）：
-                    // 新能力不再指望用户自己撞见——主动亮相一次，看过即隐。
-                    // 挂在主卡正下方（第一眼视线内）；整卡可关，点条目直接跳去试。
-                    let unseenHighlights = ReleaseHighlights.unseen(
-                        all: ReleaseHighlights.all,
-                        seen: ReleaseHighlights.parseSeen(highlightSeenRaw)
-                    )
-                    if !unseenHighlights.isEmpty {
-                        ReleaseHighlightsCard(
-                            items: unseenHighlights,
-                            onOpen: { item in
-                                var seen = ReleaseHighlights.parseSeen(highlightSeenRaw)
-                                seen.insert(item.id)
-                                highlightSeenRaw = ReleaseHighlights.encodeSeen(seen.sorted())
-                                if let tab = item.tab, (0...3).contains(tab) {
-                                    selectedTab = tab
-                                }
-                            },
-                            onDismissAll: {
-                                // 只记当前这批已看：日后上新条目仍会再亮相，不连坐
-                                var seen = ReleaseHighlights.parseSeen(highlightSeenRaw)
-                                unseenHighlights.forEach { seen.insert($0.id) }
-                                highlightSeenRaw = ReleaseHighlights.encodeSeen(seen.sorted())
-                            }
-                        )
                     }
 
                     // **一步确认**：识别完成立即在输入条正下方给主卡——
@@ -7212,16 +7189,40 @@ struct RootView: View {
                     draftQueueSection
                         .animation(.snappy(duration: 0.3), value: model.pendingDrafts.count)
 
-                    // 第二层：需要我注意的事（合并洞察与干预队列，最多 2 条；无事时一行说明）
-                    attentionSection
-                        .id("attention")
+                    // 「最近上新」卡（2026-10-31 用户反馈「做了这么久看不出差别」）：
+                    // 新能力不再指望用户自己撞见——主动亮相一次，看过即隐。
+                    // 放在首页后段（不占「今天代理做了什么」的首屏）：新能力是通知，不是今天的主叙事。
+                    let unseenHighlights = ReleaseHighlights.unseen(
+                        all: ReleaseHighlights.all,
+                        seen: ReleaseHighlights.parseSeen(highlightSeenRaw)
+                    )
+                    if !unseenHighlights.isEmpty {
+                        ReleaseHighlightsCard(
+                            items: unseenHighlights,
+                            onOpen: { item in
+                                var seen = ReleaseHighlights.parseSeen(highlightSeenRaw)
+                                seen.insert(item.id)
+                                highlightSeenRaw = ReleaseHighlights.encodeSeen(seen.sorted())
+                                if let tab = item.tab, (0...3).contains(tab) {
+                                    selectedTab = tab
+                                }
+                            },
+                            onDismissAll: {
+                                // 只记当前这批已看：日后上新条目仍会再亮相，不连坐
+                                var seen = ReleaseHighlights.parseSeen(highlightSeenRaw)
+                                unseenHighlights.forEach { seen.insert($0.id) }
+                                highlightSeenRaw = ReleaseHighlights.encodeSeen(seen.sorted())
+                            }
+                        )
+                    }
 
-                    // 第二层半：当前阶段 + 下一步（YuZhang 2.0：产品随用户成长）
+                    // 当前阶段与下一步放在首页后段，避免与今日代理工作争夺首屏焦点。
                     growthStrip
 
                     // 最近交易（明细与财务全景分别在账本页/财务页；首页只留最近 5 笔）
                     recentTransactions
                         .id("recent-transactions")
+                        .accessibilityIdentifier("home.recentActivity")
                         .padding(.horizontal, YZSpacing.large)
                 }
                 .padding(.vertical, YZSpacing.large)
@@ -7276,42 +7277,22 @@ struct RootView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: YZSpacing.large) {
-                    // 完整分析（复用账本页的分析视图：同一套口径，不做第二套报表）
-                    NavigationLink {
-                        LedgerScreen(
-                            requestedScope: .analysis,
-                            availableScopes: [.analysis],
-                            initialScopeOverride: .analysis
-                        )
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: "chart.bar.doc.horizontal")
-                                .foregroundStyle(.teal)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("完整分析与报表")
-                                    .font(YZTypography.primary)
-                                Text("趋势、结构、节奏、异常、去向、累计——全部带证据")
-                                    .font(YZTypography.micro)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(YZTypography.micro)
-                                .foregroundStyle(.tertiary)
-                        }
-                        .padding(YZSpacing.large)
-                        .background(.background.secondary, in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.horizontal, YZSpacing.large)
-
-                    // 第一层：整体财务健康状况（审计 P4：层级清楚，先回答"我现在怎么样"）
-                    intelligenceHealthCard
-                    // 第二层：未来 90 天的关键风险（每条带数字证据；健康账本不出声）
-                    intelligenceRiskSection
-                    // 第三层：事件驱动现金流（基准/压力/上行）+ 资产负债
-                    eventCashflowCard
+                    // Financial Outlook（docs/47 §4）：现在 → 未来 → 目标 → 诊断。
+                    // 一、Financial Position：净值 / 流动性 / 负债 / 本月储蓄（数字带币种与口径）
                     financialStateCard
+                    // 二、Safe-to-Spend：统一公式的"现在能花多少"（与首页同一口径，不另算一套）
+                    if let state = model.homeState {
+                        SafeToSpendCard(state: state)
+                            .padding(.horizontal, YZSpacing.large)
+                    }
+                    // 三、Cash timeline：按日期推演的事件现金流（基准 / 压力 / 上行）
+                    eventCashflowCard
+                    // 四、Risk & opportunities：未来 90 天要留意的事（每条带数字证据）
+                    intelligenceRiskSection
+                    // 五、Goals & plans：目标、预测校准与多目标可行性
+                    trendAndGoalsSection
+                    // 六、Financial health & trends：健康诊断作为详情放后段（不是首页式大盘）
+                    intelligenceHealthCard
                     NavigationLink {
                         LiabilityScreen()
                     } label: {
@@ -7357,7 +7338,36 @@ struct RootView: View {
                         }
                         .padding(.horizontal, YZSpacing.large)
                     }
-                    trendAndGoalsSection
+                    // 完整分析（复用账本页的分析视图：同一套口径，不做第二套报表）——
+                    // 作为深入入口放财务页底部，不与"现在/未来"的决策信息争首屏。
+                    // 完整分析（复用账本页的分析视图：同一套口径，不做第二套报表）
+                    NavigationLink {
+                        LedgerScreen(
+                            requestedScope: .analysis,
+                            availableScopes: [.analysis],
+                            initialScopeOverride: .analysis
+                        )
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "chart.bar.doc.horizontal")
+                                .foregroundStyle(.teal)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("完整分析与报表")
+                                    .font(YZTypography.primary)
+                                Text("趋势、结构、节奏、异常、去向、累计——全部带证据")
+                                    .font(YZTypography.micro)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(YZTypography.micro)
+                                .foregroundStyle(.tertiary)
+                        }
+                        .padding(YZSpacing.large)
+                        .background(.background.secondary, in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.horizontal, YZSpacing.large)
                 }
                 .padding(.vertical, YZSpacing.small)
             }
@@ -8416,116 +8426,182 @@ struct RootView: View {
         return parts.isEmpty ? "待确认" : parts.joined(separator: " · ")
     }
 
-    @ViewBuilder
-    /// 第二层：秘书简报（U4）。三段视野——**今天**该动手的（队列，内联可操作）、
-    /// **本周关注**的（简报+洞察）、**长期观察**（已验证节省/订阅将扣费）。
-    /// 由 ControlTower 仲裁：优先级与注意力预算决定什么进"今天"。
-    private var attentionSection: some View {
+    // MARK: - Agent Command Center 区块（docs/47 §2）
+
+    /// 首页区块显隐与代理状态交给 Product 的 `HomeCommandCenter` 仲裁（纯值、可单测）。
+    private var homeCommandCenterInput: HomeCommandCenterInput {
         let briefItems = model.brief?.items ?? []
-        let queue = model.workQueue
-        // 本周关注 = 简报 + **塔仲裁后**的次级关注（最多 2 条）。
-        // 不再直接读 proactiveNudges：那是绕过注意力预算的第二通道（S2 收编）。
         let secondaryPlans = model.attentionSecondaryPlans
-        // 长期观察：已验证节省 + 未来 7 天将扣费的订阅
-        let savings = model.verifiedSavings
-        let upcomingCharges = model.recurring.filter { series in
+        let hasToday = model.aiProposal != nil || !model.workQueue.isEmpty
+        let hasWatch = model.aiInsight != nil || !briefItems.isEmpty || !secondaryPlans.isEmpty
+            || !model.verifiedSavings.isEmpty || model.cancellationVerifiedAnnualMinor > 0
+            || !model.chargedAgainCancellations.isEmpty || !homeUpcomingCharges.isEmpty
+        return HomeCommandCenterInput(
+            hasBootstrapFailure: model.bootstrapFailureCopy != nil,
+            hasReview: model.actionNeedingReview != nil,
+            hasPendingDecision: model.homeDecisionEnvelope != nil,
+            hasVerifiedOutcome: model.lastVerifiedAction != nil,
+            hasTodayItems: hasToday,
+            hasWatchItems: hasWatch,
+            hasSafeToSpend: model.homeState != nil,
+            hasRecentActivity: !model.transactions.isEmpty,
+            isLedgerIncomplete: model.ledgerDataIsIncomplete
+        )
+    }
+
+    /// 未来 7 天将扣费的订阅（长期观察用）。
+    private var homeUpcomingCharges: [RecurringSeries] {
+        model.recurring.filter { series in
             series.kind == .subscription
                 && series.nextExpectedAt.timeIntervalSince(Date()) <= 7 * 86_400
         }
-        let aiInsight = model.aiInsight
+    }
+
+    /// 第一层：Today Brief —— 代理状态 + 今天要处理的事；没有事项时是**诚实的安静状态**。
+    private var todayBriefSection: some View {
+        let queue = model.workQueue
         let proposal = model.aiProposal
-        let hasNothing = briefItems.isEmpty && queue.isEmpty && secondaryPlans.isEmpty
-            && savings.isEmpty && upcomingCharges.isEmpty && aiInsight == nil && proposal == nil
-        // 不要在这里写 `return`：`attentionSection` 是 @ViewBuilder，
-        // 显式 return 会关掉 builder（编译告警，且让后续加分支时容易再踩）。
-        VStack(alignment: .leading, spacing: YZSpacing.small) {
-            HStack {
-                Label("秘书简报", systemImage: "bell.badge")
+        let status = HomeCommandCenter.agentStatus(for: homeCommandCenterInput)
+        let hasToday = proposal != nil || !queue.isEmpty
+        return VStack(alignment: .leading, spacing: YZSpacing.small) {
+            HStack(spacing: 8) {
+                Label("语账今日简报", systemImage: YZIconName.agentBrief.resolvedSymbol)
                     .font(YZTypography.sectionHeader)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(YZSemanticColor.brand)
+                // 代理状态：图标 + 文字 + 语义色（颜色不是唯一信息通道）
+                HStack(spacing: 3) {
+                    YZIcon(status.icon, size: 11, tint: YZSemanticColor.foreground(status.level), decorative: true)
+                    Text(status.title)
+                        .font(YZTypography.micro.weight(.semibold))
+                        .foregroundStyle(YZSemanticColor.foreground(status.level))
+                }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(YZSemanticColor.tint(status.level), in: Capsule())
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("语账状态：\(status.title)。\(status.detail)")
+                .accessibilityIdentifier("home.agentStatus")
                 Spacer()
                 Button("本周回顾") { showWeeklyReview = true }
                     .font(YZTypography.meta)
                     .frame(minHeight: 44)
             }
-            if hasNothing {
+            if !hasToday {
                 HStack(spacing: 10) {
-                    Image(systemName: model.hasComparableBaseline ? "checkmark.seal.fill" : "hourglass")
-                        .foregroundStyle(model.hasComparableBaseline ? .green : .orange)
-                    Text(model.hasComparableBaseline
-                         ? "本月节奏在预期内，没有需要你处理的事。"
-                         : "账本正在积累中。记满一个完整月后，我就能发现你的异常、趋势和目标偏离。")
+                    YZIcon(
+                        model.hasComparableBaseline ? .healthy : .expired,
+                        size: 16,
+                        tint: model.hasComparableBaseline ? YZSemanticColor.foreground(.healthy) : YZSemanticColor.foreground(.attention),
+                        decorative: true
+                    )
+                    Text(HomeCommandCenter.quietCopy(hasComparableBaseline: model.hasComparableBaseline))
                         .font(.subheadline).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(YZSpacing.large)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(.background.secondary, in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
+                .accessibilityIdentifier("home.todayBrief.quiet")
             } else {
+                subHeader("今天", systemImage: "sun.max.fill", tint: .orange)
                 if let proposal {
-                    subHeader("今天", systemImage: "sun.max.fill", tint: .orange)
                     proposalCard(proposal)
                 }
-                if !queue.isEmpty {
-                    if proposal == nil {
-                        subHeader("今天", systemImage: "sun.max.fill", tint: .orange)
-                    }
-                    // 队列条目内联可操作（V2）+「去看看」直达对应页面（U4）
-                    ForEach(queue.prefix(3)) { item in interventionRow(item) }
-                    if queue.count > 3 {
-                        Label("还有 \(queue.count - 3) 条待处理，会在接下来几天陆续出现", systemImage: "tray.full")
-                            .font(YZTypography.meta).foregroundStyle(.tertiary)
-                    }
+                // 队列条目内联可操作（V2）+「去看看」直达对应页面（U4）
+                ForEach(queue.prefix(3)) { item in interventionRow(item) }
+                if queue.count > 3 {
+                    Label("还有 \(queue.count - 3) 条待处理，会在接下来几天陆续出现", systemImage: "tray.full")
+                        .font(YZTypography.meta).foregroundStyle(.tertiary)
                 }
-                if !briefItems.isEmpty || !secondaryPlans.isEmpty || aiInsight != nil {
-                    subHeader("本周关注", systemImage: "eye.fill", tint: .teal)
-                    // AI 自己挑的那一条优先（它看过分类构成、目标、订阅、预测）；
-                    // 没有 AI 通道或模型判断"不值得打扰"时，退回确定性简报。
-                    if let aiInsight {
-                        aiInsightCard(aiInsight)
-                    } else {
-                        ForEach(briefItems.prefix(1), id: \.self) { briefCard($0) }
-                    }
-                    ForEach(Array(secondaryPlans.enumerated()), id: \.offset) { _, plan in
-                        secondaryAttentionRow(plan)
-                    }
+            }
+        }
+        .padding(.horizontal, YZSpacing.large)
+    }
+
+    /// 第二层：已验证成果（代理做完并读回确认的工作；带撤销入口）。
+    /// 独立于待决事项展示：不能因为今天还有待办，就把代理已经完成的工作隐藏。
+    @ViewBuilder
+    private var verifiedOutcomeSection: some View {
+        if let done = model.lastVerifiedAction {
+            VStack(alignment: .leading, spacing: YZSpacing.small) {
+                Label("已验证成果", systemImage: YZIconName.healthy.resolvedSymbol)
+                    .font(YZTypography.sectionHeader)
+                    .foregroundStyle(YZSemanticColor.foreground(.healthy))
+                    .padding(.horizontal, YZSpacing.large)
+                actionDoneCard(done)
+            }
+            .accessibilityIdentifier("home.verifiedOutcome")
+        }
+    }
+
+    /// 第三层：待决策收件箱（待核对排在前面：它关乎账务是否与显示一致）。
+    @ViewBuilder
+    private var decisionInboxSection: some View {
+        if let review = model.actionNeedingReview, let card = ActionReviewCardModel.make(from: review) {
+            actionReviewCard(review, card: card)
+        } else if let pending = model.homeDecisionEnvelope {
+            actionDecisionCard(pending)
+        }
+    }
+
+    /// 第四层：关注事项（本周关注 + 长期观察）——只呈现有证据且值得关注的事项。
+    private var watchlistSection: some View {
+        let briefItems = model.brief?.items ?? []
+        let secondaryPlans = model.attentionSecondaryPlans
+        let savings = model.verifiedSavings
+        let upcomingCharges = homeUpcomingCharges
+        let aiInsight = model.aiInsight
+        return VStack(alignment: .leading, spacing: YZSpacing.small) {
+            if aiInsight != nil || !briefItems.isEmpty || !secondaryPlans.isEmpty {
+                subHeader("本周关注", systemImage: "eye.fill", tint: .teal)
+                // AI 自己挑的那一条优先（它看过分类构成、目标、订阅、预测）；
+                // 没有 AI 通道或模型判断"不值得打扰"时，退回确定性简报。
+                if let aiInsight {
+                    aiInsightCard(aiInsight)
+                } else {
+                    ForEach(briefItems.prefix(1), id: \.self) { briefCard($0) }
                 }
-                if !savings.isEmpty || !upcomingCharges.isEmpty {
-                    subHeader("长期观察", systemImage: "leaf.fill", tint: .green)
-                    if !savings.isEmpty {
-                        let annual = savings.reduce(Int64(0)) { $0 + $1.annualMinor }
-                        Label(
-                            "已验证节省：取消的订阅不再扣款，一年少花约 \(YZMoney.format(minor: annual))（账本证实）",
-                            systemImage: "checkmark.seal.fill"
-                        )
-                        .font(YZTypography.meta).foregroundStyle(.secondary)
-                    }
-                    if model.cancellationVerifiedAnnualMinor > 0 {
-                        Label(
-                            "已验证取消：取消的订阅没有再扣款，一年少花约 \(YZMoney.format(minor: model.cancellationVerifiedAnnualMinor))（账本证实）",
-                            systemImage: "checkmark.seal.fill"
-                        )
-                        .font(YZTypography.meta).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    }
-                    if !model.chargedAgainCancellations.isEmpty {
-                        Label(
-                            "有 \(model.chargedAgainCancellations.count) 个订阅取消后仍在扣款，取消可能没有生效",
-                            systemImage: "exclamationmark.triangle.fill"
-                        )
-                        .font(YZTypography.meta).foregroundStyle(.orange)
-                        .fixedSize(horizontal: false, vertical: true)
-                    }
-                    if !upcomingCharges.isEmpty {
-                        let total = upcomingCharges.reduce(Int64(0)) { $0 + $1.medianAmountMinor }
-                        Label(
-                            "未来 7 天有 \(upcomingCharges.count) 个订阅将扣费，合计约 \(YZMoney.format(minor: total))",
-                            systemImage: "repeat.circle"
-                        )
-                        .font(YZTypography.meta).foregroundStyle(.secondary)
-                        Button("看看订阅看板") { selectedTab = 3 }
-                            .font(YZTypography.meta)
-                            .frame(minHeight: 44)
-                    }
+                ForEach(Array(secondaryPlans.enumerated()), id: \.offset) { _, plan in
+                    secondaryAttentionRow(plan)
+                }
+            }
+            if !savings.isEmpty || !upcomingCharges.isEmpty || model.cancellationVerifiedAnnualMinor > 0
+                || !model.chargedAgainCancellations.isEmpty {
+                subHeader("长期观察", systemImage: "leaf.fill", tint: .green)
+                if !savings.isEmpty {
+                    let annual = savings.reduce(Int64(0)) { $0 + $1.annualMinor }
+                    Label(
+                        "已验证节省：取消的订阅不再扣款，一年少花约 \(YZMoney.format(minor: annual))（账本证实）",
+                        systemImage: "checkmark.seal.fill"
+                    )
+                    .font(YZTypography.meta).foregroundStyle(.secondary)
+                }
+                if model.cancellationVerifiedAnnualMinor > 0 {
+                    Label(
+                        "已验证取消：取消的订阅没有再扣款，一年少花约 \(YZMoney.format(minor: model.cancellationVerifiedAnnualMinor))（账本证实）",
+                        systemImage: "checkmark.seal.fill"
+                    )
+                    .font(YZTypography.meta).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                if !model.chargedAgainCancellations.isEmpty {
+                    Label(
+                        "有 \(model.chargedAgainCancellations.count) 个订阅取消后仍在扣款，取消可能没有生效",
+                        systemImage: "exclamationmark.triangle.fill"
+                    )
+                    .font(YZTypography.meta).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                if !upcomingCharges.isEmpty {
+                    let total = upcomingCharges.reduce(Int64(0)) { $0 + $1.medianAmountMinor }
+                    Label(
+                        "未来 7 天有 \(upcomingCharges.count) 个订阅将扣费，合计约 \(YZMoney.format(minor: total))",
+                        systemImage: "repeat.circle"
+                    )
+                    .font(YZTypography.meta).foregroundStyle(.secondary)
+                    Button("看看订阅看板") { selectedTab = 3 }
+                        .font(YZTypography.meta)
+                        .frame(minHeight: 44)
                 }
             }
         }

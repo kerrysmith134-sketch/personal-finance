@@ -317,4 +317,23 @@ final class NewFeatureUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["提前还款（一次性）"].waitForExistence(timeout: 20),
                       "缺少「提前还款」输入")
     }
+
+    /// Agentic Home: the first-class brief must be visible on the Home surface,
+    /// not hidden behind the ledger or a separate chat tab.
+    func testHomeSurfacesAgentBriefAsPrimaryContext() throws {
+        tab("首页")
+        XCTAssertTrue(
+            app.staticTexts["语账今日简报"].waitForExistence(timeout: 10),
+            "Home should identify the agent's daily brief as a primary section"
+        )
+        XCTAssertTrue(app.buttons["openAskAssistant"].exists, "Global Tell/Ask/Delegate entry remains reachable")
+        // Agent Command Center（docs/47 §2）：简报标题旁必须有一个**如实的代理状态**
+        // （已更新 / 有待办 / 数据不全 / 暂不可用）——不造假"正在思考"，也不只有颜色没有文字。
+        XCTAssertTrue(
+            app.otherElements["home.agentStatus"].waitForExistence(timeout: 5)
+                || app.staticTexts["home.agentStatus"].exists,
+            "Home brief should expose an honest agent status"
+        )
+    }
+
 }
