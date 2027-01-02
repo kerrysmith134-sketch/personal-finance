@@ -90,6 +90,7 @@ struct BalanceCalibrationSheet: View {
 }
 
 struct LedgerScreen: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showBudgetEditor = false
     /// 对账：正在校准的账户（非 nil 时弹校准 sheet）。
     @State private var calibratingAccount: AppModel.AccountBalanceView?
@@ -361,7 +362,7 @@ struct LedgerScreen: View {
                 }
                 }
             }
-            .animation(.snappy(duration: 0.28), value: contentTransitionKey)
+            .animation(YZMotion.respectingReduceMotion(reduceMotion, .snappy(duration: 0.28)), value: contentTransitionKey)
         .navigationTitle("账本")
             .toolbar {
                 if let onOpenAssistant {

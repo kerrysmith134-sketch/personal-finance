@@ -141,6 +141,12 @@ public enum YZMotion {
     public static let quick = Animation.snappy(duration: 0.16)
     public static let standardSeconds: Double = 0.20
     public static let quickSeconds: Double = 0.16
+
+    /// Reduce Motion：开启时返回 `nil`（`.animation(nil, value:)` 即禁用；`withAnimation(nil)` 直接改状态）。
+    /// 所有自定义动效统一走这里——状态变化仍然发生，只是不做位移/缩放/滚动动画。
+    public static func respectingReduceMotion(_ reduce: Bool, _ animation: Animation = YZMotion.standard) -> Animation? {
+        reduce ? nil : animation
+    }
 }
 
 public extension YZSpacing {
@@ -231,6 +237,7 @@ public struct YZEvidencePanel: View {
     let rows: [String]
     var title = "这个数怎么来的"
     @State private var expanded = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(rows: [String], title: String = "这个数怎么来的") {
         self.rows = rows
@@ -241,7 +248,7 @@ public struct YZEvidencePanel: View {
         if !rows.isEmpty {
             VStack(alignment: .leading, spacing: YZSpacing.small) {
                 Button {
-                    withAnimation(YZMotion.standard) { expanded.toggle() }
+                    withAnimation(YZMotion.respectingReduceMotion(reduceMotion, YZMotion.standard)) { expanded.toggle() }
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: expanded ? "chevron.down" : "chevron.right")

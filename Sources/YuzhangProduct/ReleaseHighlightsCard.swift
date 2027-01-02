@@ -93,7 +93,7 @@ public struct ReleaseHighlightsCard: View {
         // 位移动画在「减弱动态效果」下关闭；opacity 过渡是 Apple 允许的形式。
         .offset(y: (appeared || reduceMotion) ? 0 : 10)
         .onAppear {
-            withAnimation(.snappy(duration: 0.35)) { appeared = true }
+            withAnimation(YZMotion.respectingReduceMotion(reduceMotion, .snappy(duration: 0.35))) { appeared = true }
         }
     }
 

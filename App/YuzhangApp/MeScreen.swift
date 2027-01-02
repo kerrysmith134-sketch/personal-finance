@@ -28,7 +28,7 @@ enum AppVersion {
 /// 设置页的下一层。用 value-based 导航（而不是内联 destination）：
 /// ① 目标页只写一次；② QA 能直接推入任一层（`yuzhang.debugMeRoute`），否则藏在层级里的页面截不到。
 enum MeRoute: String, Hashable, CaseIterable {
-    case profile, categories, learned, beneficiary, selfEvolution, firewall, autonomy, cloudAI, cloudOCR, airRuns, decisionTransparency, about
+    case profile, categories, learned, beneficiary, selfEvolution, firewall, autonomy, cloudAI, cloudOCR, airRuns, decisionTransparency, about, iconCatalog
 
     /// QA/截图：`yuzhang.debugMeRoute = autonomy` 启动即推入该设置子页。
     static var debugInitial: MeRoute? {
@@ -119,6 +119,7 @@ struct MeScreen: View {
                 case .airRuns: AIRunsScreen()
                 case .decisionTransparency: DecisionTransparencyScreen()
                 case .about: AboutPrivacyScreen()
+                case .iconCatalog: YZIconCatalogPreview()
                 }
             }
             .navigationTitle("我的")

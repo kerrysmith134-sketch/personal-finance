@@ -337,14 +337,14 @@ AI 不占 Tab。全局助手统一承载 Tell / Ask / Delegate；入口在首页
 
 | 迁移项 | 状态 | 说明 |
 |---|---|---|
-| UX-0 基线与清理 | 部分 | 关键页面模拟器实拍见 `docs/screenshots/ux-2027-01/`；UI inventory 未逐项文档化 |
+| UX-0 基线与清理 | **完成** | 关键页面模拟器实拍见 `docs/screenshots/ux-2027-01/`；UI inventory 见文末「UI 现状清点」 |
 | UX-1 首页 Agent Command Center | **已完成（可测仲裁）** | 区块顺序/代理状态/安静状态/收件箱预算由 `HomeCommandCenter` 仲裁并由单测锁定；空区块不占位；「最近上新」与成长条下沉 |
 | UX-2 全局助手与输入体验 | **完成（入口/路由/结构化卡）** | 三主 Tab 统一入口 + 根视图统一全屏助手；`GlobalAssistantRouter` 意图路由（tell→记账 / ask·delegate→助手）；答案为既有结构化卡片（结论/权威等级/限定说明/证据行/计算口径折叠/风险与假设/下一步），非聊天气泡 |
 | UX-3 Finance | **顺序重排完成** | Position → Safe-to-Spend → Cash timeline → Risk → Goals → 诊断 → 负债/换汇 → 完整分析入口下沉 |
 | UX-3 Ledger | **完成（主视图）** | 事件时间线主视图（类型语义 / 商户优先 / 按天分组与当日净额 / 更正标记 / 空态下一步）；交易详情已有来源/原始输入/小票/校正；交易关系与经济事件深挖仍可细化 |
 | UX-4 Trust Center | **完成** | 六组 + 22 入口归属可测；`actionAuditSection` 补挂（此前不可见）；记忆条目已展示类型/证据次数/置信度/有效窗口并可左滑收回（「语账如何理解我」）；学习防火墙判决可查；授权档位与说明在自主授权页 |
 | UX-4 Design System | **完成（令牌/组件/图标迁移）** | `YZAgentStatusBadge` / `YZEmptyState` / `YZFinancialMetric` / `YZEvidencePanel` / `YZRiskIndicator` / `YZActionTimeline` 已落地并有对比度/动效/网格测试；**硬编码 SF Symbol 189 → 0**（功能 glyph 集中登记在 `YZGlyph`，语义状态走 `YZIconName`；`testViewsDoNotHardcodeSFSymbolLiterals` 守 0）；emoji 图标守卫；新分支用 `YZIcon` 语义目录 |
-| 验收：Light/Dark、Dynamic Type、VoiceOver、Reduce Motion | 部分 | 语义色浅/深对比度 ≥4.5:1 有测试；状态图标有中文无障碍标签；Dynamic Type：语义字号为主 + 固定点数字号棘轮（≤8）；44pt 点击区有令牌测试；Reduce Motion：`YZPressable` 已尊重，其余动效未逐个审计 |
+| 验收：Light/Dark、Dynamic Type、VoiceOver、Reduce Motion | **完成（可测项）** | 语义色浅/深对比度 ≥4.5:1 有测试；状态图标有中文无障碍标签；Dynamic Type：语义字号为主 + 固定点数字号棘轮（≤8）；44pt 点击区令牌测试；**Reduce Motion：12 处自定义动效全部改为 `YZMotion.respectingReduceMotion`（AppModel 用 `UIAccessibility.isReduceMotionEnabled`）**；图标预览目录 `YZIconCatalogPreview`（44 语义 + 108 glyph × 4 字号） |
 
 未完成项如实标注，不以设计稿冒充实现。
 
@@ -377,3 +377,25 @@ AI 不占 Tab。全局助手统一承载 Tell / Ask / Delegate；入口在首页
 - `SourceHygieneTests.testViewsDoNotHardcodeSFSymbolLiterals` 改为**断言硬编码字面量 = 0**；
   `YZIconographyTests.testGlyphCatalogIsCompleteAndUnique` 锁住 glyph 登记表非空、唯一、覆盖关键入口。
 - 本地 `swift test` 2549 通过；`scripts/gate.sh` 通过；Xcode 构建 0 warning。
+
+
+### 第六批：Reduce Motion 全量审计 + 图标预览目录 + UI 清点（2027-01-02，续）
+
+- **Reduce Motion（§7.5）**：新增 `YZMotion.respectingReduceMotion(reduceMotion, animation)`；
+  App + Product 全部 12 处自定义 `withAnimation` / `.animation` 接入
+  （EvidencePanel、RecordInputView、SafeToSpendCard、YZPressable、ReleaseHighlightsCard、
+  LedgerScreen 切换、RootView 提示条/草稿队列/问答滚动；AppModel 提示条用 `UIAccessibility.isReduceMotionEnabled`）。
+  状态照常变化，只去掉位移/缩放/滚动动画。
+- **图标目录预览（§8.4）**：`YZIconCatalogPreview`（QA 深链 `yuzhang.debugMeRoute = iconCatalog`）——
+  Light/Dark（随系统）、语义 44 个 + 功能 glyph 108 个、16/20/24/28pt 四档；实拍 `docs/screenshots/ux-2027-01/icon-catalog.png`。
+- **UI 现状清点（UX-0）**
+
+| 界面 / 组件 | 现状 | 证据 |
+|---|---|---|
+| 首页 Agent Command Center | 已完成（简报→成果→决策→关注→可放心使用→最近记录；代理状态 pill；空区块不占位；最近上新下沉） | `screenshots/ux-2027-01/home-command-center.png`、`HomeCommandCenterTests` |
+| 账本 Financial Record | 已完成（交易类型语义时间线 + 日净额 + 查看全部 + 空态；详情含来源/原话/小票/汇率校正） | `ledger-event-timeline.png`、`LedgerEventTimelineTests` |
+| 财务 Financial Outlook | 已完成顺序重排（Position→Safe-to-Spend→Cash timeline→Risk→Goals→诊断→负债/换汇→分析入口） | `finance-outlook.png` |
+| 我的 Trust & Control Center | 已完成分组（知道/能做/做过/可靠/账本/数据隐私；动作审计时间线已可见） | `trust-center.png`、`TrustCenterTests` |
+| 全局助手 | 三 Tab 统一入口 + 根视图全屏展示 + 意图路由（tell/ask/delegate） | `ledger-global-assistant.png`、`GlobalAssistantRouterTests`、UI tests |
+| 行动信封决策卡 | 既有实现（待核对/决策/已办三态 + 批准/撤销/核对） | `ActionReviewCardModelTests`、`ActionReconciliationTests` |
+| 图标体系 | 完成（YZIconName 语义 44 + YZGlyph 108；硬编码字面量 = 0） | `icon-catalog.png`、`YZIconographyTests`、`SourceHygieneTests` |

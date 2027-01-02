@@ -1381,7 +1381,10 @@ final class AppModel: RecordOrchestrationHost {
             session.fail(text)
             return
         }
-        withAnimation(.snappy) { userNotice = UserNotice(text: text, isError: isError) }
+        // Reduce Motion：系统开启「减弱动态效果」时提示条不做位移/淡入动画（AppModel 非 View，读 UIKit 开关）。
+        withAnimation(UIAccessibility.isReduceMotionEnabled ? nil : .snappy) {
+            userNotice = UserNotice(text: text, isError: isError)
+        }
     }
 
     /// 单笔编辑（分类/备注）：金额不可改（改金额 = 删除重记，保不变量）。
@@ -6528,6 +6531,7 @@ struct GoalBox: Identifiable {
 }
 
 struct RootView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @Environment(AppModel.self) private var model
 
@@ -6651,7 +6655,7 @@ struct RootView: View {
                     .accessibilityAddTraits(.isStaticText)
                     .task(id: notice.id) {
                         try? await Task.sleep(for: .seconds(2.6))
-                        withAnimation(.snappy) { model.userNotice = nil }
+                        withAnimation(YZMotion.respectingReduceMotion(reduceMotion, .snappy)) { model.userNotice = nil }
                     }
             }
             // **常驻的"账本不完整"提示**（不是临时提示条）：坏行被隔离时，
@@ -7214,7 +7218,7 @@ struct RootView: View {
                     // 待确认队列：**每一笔都能点开看明细**（此前只显示最后一张卡，
                     // 出现"提示 2 笔却点不开"的问题）
                     draftQueueSection
-                        .animation(.snappy(duration: 0.3), value: model.pendingDrafts.count)
+                        .animation(YZMotion.respectingReduceMotion(reduceMotion, .snappy(duration: 0.3)), value: model.pendingDrafts.count)
 
                     // 「最近上新」卡（2026-10-31 用户反馈「做了这么久看不出差别」）：
                     // 新能力不再指望用户自己撞见——主动亮相一次，看过即隐。
@@ -7537,7 +7541,7 @@ struct RootView: View {
                             .task(id: exchange.id) {
                                 // 等一帧让新行参与布局，否则 scrollTo 会静默无效（与首页 debugScrollTo 同一坑）
                                 try? await Task.sleep(for: .milliseconds(80))
-                                withAnimation(.snappy(duration: 0.28)) {
+                                withAnimation(YZMotion.respectingReduceMotion(reduceMotion, .snappy(duration: 0.28))) {
                                     scrollProxy.scrollTo(exchange.id, anchor: .bottom)
                                 }
                             }

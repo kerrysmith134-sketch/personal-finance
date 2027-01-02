@@ -40,4 +40,11 @@ final class YZIconographyTests: XCTestCase {
         XCTAssertEqual(YZGlyph.sparkles.symbol, "sparkles")
         XCTAssertEqual(YZGlyph.repeatSymbol.symbol, "repeat")
     }
+
+    /// 图标目录预览（docs/47 §8.4）：字号阶覆盖 16/20/24/28pt，语义与功能两套目录都齐。
+    func testIconCatalogPreviewCoversBothVocabularies() {
+        XCTAssertEqual(YZIconCatalogPreview.sampleSizes, [16, 20, 24, 28])
+        XCTAssertGreaterThanOrEqual(YZIconName.allCases.count, 40)
+        XCTAssertGreaterThanOrEqual(YZGlyph.allCases.count, 100)
+    }
 }

@@ -98,6 +98,7 @@ public final class RecordSession {
 // MARK: - 记账输入区（Tell）
 
 public struct RecordInputView<Accessory: View>: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var session: RecordSession
     @State private var input: String = ""
     @State private var speech = SpeechInputService()
@@ -213,9 +214,9 @@ public struct RecordInputView<Accessory: View>: View {
             autoStartListening = false
             Task { await speech.start() }
         }
-        .animation(.snappy(duration: 0.24), value: isListening)
-        .animation(.snappy(duration: 0.24), value: canSend)
-        .animation(.snappy(duration: 0.24), value: speechNotice?.message)
+        .animation(YZMotion.respectingReduceMotion(reduceMotion, .snappy(duration: 0.24)), value: isListening)
+        .animation(YZMotion.respectingReduceMotion(reduceMotion, .snappy(duration: 0.24)), value: canSend)
+        .animation(YZMotion.respectingReduceMotion(reduceMotion, .snappy(duration: 0.24)), value: speechNotice?.message)
     }
 
     // MARK: - 条内元素
@@ -363,6 +364,7 @@ public struct RecordInputView<Accessory: View>: View {
 
 public struct SafeToSpendCard: View {
     let state: HomeState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(state: HomeState) { self.state = state }
 
@@ -424,7 +426,7 @@ public struct SafeToSpendCard: View {
         .padding(YZSpacing.large)
         .yzBrandCard(.strong)
         .padding(.horizontal, YZSpacing.large)
-        .animation(.snappy, value: state.ledgerVersion)
+        .animation(YZMotion.respectingReduceMotion(reduceMotion, .snappy), value: state.ledgerVersion)
     }
 }
 
@@ -591,7 +593,7 @@ public struct YZPressable: ButtonStyle {
         configuration.label
             .scaleEffect(reduceMotion ? 1 : (configuration.isPressed ? 0.94 : 1))
             .opacity(configuration.isPressed ? 0.85 : 1)
-            .animation(.snappy(duration: 0.14), value: configuration.isPressed)
+            .animation(YZMotion.respectingReduceMotion(reduceMotion, .snappy(duration: 0.14)), value: configuration.isPressed)
     }
 }
 
