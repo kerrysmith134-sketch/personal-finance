@@ -1622,4 +1622,45 @@ extension SourceHygieneTests {
         // 本测试自身的正则里不含被匹配的调用形态；其余文件一律不许。
         XCTAssertEqual(offenders, [], "测试里用了系统随机数（结果会时绿时红）：\(offenders)")
     }
+
+    /// UX 重构（docs/47 §8.4）：图标迁移的**棘轮**——不许新增硬编码 SF Symbol 字面量。
+    ///
+    /// 现状：App + Product 里还有 189 处 `Image(systemName:)` / `Label(systemImage:)` 字面量
+    /// （旧页面），全量迁移尚未完成；新设计系统（DesignSystem / Iconography / 新组件）走
+    /// `YZIconName` 语义目录。这条测试钉住"存量不再增加"：新增 UI 请用 `YZIcon`。
+    func testHardcodedSFSymbolLiteralsDoNotIncrease() throws {
+        let pattern = try NSRegularExpression(pattern: #"systemImage:\s*"|Image\(systemName:\s*""#)
+        var count = 0
+        for directory in ["App/YuzhangApp", "Sources/YuzhangProduct"] {
+            for file in swiftFiles(under: directory) {
+                let text = try String(contentsOf: file, encoding: .utf8)
+                let ns = text as NSString
+                count += pattern.numberOfMatches(in: text, range: NSRange(location: 0, length: ns.length))
+            }
+        }
+        let baseline = 189
+        XCTAssertLessThanOrEqual(count, baseline,
+            "硬编码 SF Symbol 字面量从 \(baseline) 增到 \(count)——新 UI 请走 YZIconName / YZIcon")
+        XCTAssertGreaterThanOrEqual(count, 150, "计数口径可能坏了（迁移后应调低 baseline，而不是判 0）")
+    }
+
+    /// UX 重构（docs/47 §7.5 / §8.2）：界面文案里**不用 emoji 图标**（状态由语义图标 + 文字表达）。
+    func testUILabelsContainNoEmojiIcons() throws {
+        let emoji = try NSRegularExpression(pattern: "[\u{1F300}-\u{1FAFF}]")
+        let uiCall = try NSRegularExpression(pattern: #"(Text|Label|Button)\(\s*"[^"]*""#)
+        var offenders: [String] = []
+        for directory in ["App/YuzhangApp", "Sources/YuzhangProduct"] {
+            for file in swiftFiles(under: directory) {
+                let text = try String(contentsOf: file, encoding: .utf8)
+                let ns = text as NSString
+                for match in uiCall.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+                    let literal = ns.substring(with: match.range)
+                    if emoji.firstMatch(in: literal, range: NSRange(location: 0, length: (literal as NSString).length)) != nil {
+                        offenders.append("\(file.lastPathComponent): \(literal.prefix(40))")
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(offenders, [], "界面文案里出现 emoji 图标：\(offenders)")
+    }
 }

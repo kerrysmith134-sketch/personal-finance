@@ -332,3 +332,18 @@ AI 不占 Tab。全局助手统一承载 Tell / Ask / Delegate；入口在首页
 - UI 测试：新增 `testGlobalAssistantEntryExistsOnPrimaryTabs`（三 Tab 入口一致 + 从账本页打开同一个全屏助手）、`testProfileStartsAsTrustAndControlCenter`；`testHomeSurfacesAgentBriefAsPrimaryContext` 断言 `home.agentStatus`。
   本地 `yuzhangUITests` scheme 实跑 3 条全部通过（模拟器 YZ-Audit）。
   顺手修：财务页工具栏「问语账」按钮补上 `openAskAssistant` 标识（三 Tab 入口的自动化锚点此前不一致）。
+
+### 迁移进度对照（2027-01-02 收尾）
+
+| 迁移项 | 状态 | 说明 |
+|---|---|---|
+| UX-0 基线与清理 | 部分 | 关键页面模拟器实拍见 `docs/screenshots/ux-2027-01/`；UI inventory 未逐项文档化 |
+| UX-1 首页 Agent Command Center | **已完成（可测仲裁）** | 区块顺序/代理状态/安静状态/收件箱预算由 `HomeCommandCenter` 仲裁并由单测锁定；空区块不占位；「最近上新」与成长条下沉 |
+| UX-2 全局助手与输入体验 | 部分 | 三主 Tab 统一入口 + 根视图统一全屏助手 + 关闭按钮；Tell/Ask/Delegate **意图路由**与结构化 Answer Blocks 尚未接线 |
+| UX-3 Finance | **顺序重排完成** | Position → Safe-to-Spend → Cash timeline → Risk → Goals → 诊断 → 负债/换汇 → 完整分析入口下沉 |
+| UX-3 Ledger | 部分 | 交易详情已有来源/原始输入/小票/校正；**事件时间线主视图**与交易关系/经济事件详情尚未改造 |
+| UX-4 Trust Center | **分组结构完成** | 六组 + 22 入口归属可测；`actionAuditSection` 补挂（此前不可见）；各组内容深度（每条记忆来源/置信、授权范围说明）仍有细化空间 |
+| UX-4 Design System | 部分 | `YZAgentStatusBadge` / `YZEmptyState` / `YZFinancialMetric` / `YZEvidencePanel` / `YZRiskIndicator` / `YZActionTimeline` 已落地并有对比度/动效/网格测试；**硬编码 SF Symbol 189 处 → 0 的全量迁移未做**（已加棘轮测试 `testHardcodedSFSymbolLiteralsDoNotIncrease` 禁止新增）；emoji 图标守卫 `testUILabelsContainNoEmojiIcons`；图标预览目录未建 |
+| 验收：Light/Dark、Dynamic Type、VoiceOver、Reduce Motion | 部分 | 语义色浅/深对比度 ≥4.5:1 有测试；状态图标有中文无障碍标签；动态字体与 Reduce Motion 全量审计未做 |
+
+未完成项如实标注，不以设计稿冒充实现。
