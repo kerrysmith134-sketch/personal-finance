@@ -285,7 +285,7 @@ struct LedgerScreen: View {
                                 Spacer()
                                 Text(YZMoney.format(yuan: slice.yuan)).monospacedDigit()
                                     .contentTransition(.numericText())
-                                Image(systemName: "chevron.right").font(YZTypography.meta).foregroundStyle(.tertiary)
+                                Image(systemName: YZGlyph.chevronRight.symbol).font(YZTypography.meta).foregroundStyle(.tertiary)
                                     // 纯装饰箭头：旁边已有文字可读，VoiceOver 不该念"chevron right"
                                     .accessibilityHidden(true)
                             }
@@ -298,7 +298,7 @@ struct LedgerScreen: View {
                 Section("账户余额") {
                     ForEach(model.accountBalances()) { account in
                         HStack(spacing: 12) {
-                            Image(systemName: "creditcard.fill")
+                            Image(systemName: YZGlyph.creditcardFill.symbol)
                                 .font(YZTypography.primary)
                                 .foregroundStyle(.white)
                                 .frame(width: 34, height: 34)
@@ -321,7 +321,7 @@ struct LedgerScreen: View {
                 if model.transactions.isEmpty {
                     Section {
                         ContentUnavailableView {
-                            Label("还没有账目", systemImage: "tray")
+                            Label("还没有账目", systemImage: YZGlyph.tray.symbol)
                         } description: {
                             Text("回首页说一句「咖啡 35」，3 秒记好第一笔")
                         }
@@ -341,7 +341,7 @@ struct LedgerScreen: View {
                                     UIPasteboard.general.string = String(format: "%.2f", Double(tx.amount.minorUnits) / 100)
                                     Haptics.selection()
                                 } label: {
-                                    Label("复制金额", systemImage: "doc.on.doc")
+                                    Label("复制金额", systemImage: YZGlyph.docOnDoc.symbol)
                                 }
                             }
                         }
@@ -349,9 +349,9 @@ struct LedgerScreen: View {
                             AllTransactionsScreen()
                         } label: {
                             HStack {
-                                Label("查看全部 \(model.transactions.count) 笔", systemImage: "list.bullet.rectangle")
+                                Label("查看全部 \(model.transactions.count) 笔", systemImage: YZGlyph.listBulletRectangle.symbol)
                                 Spacer()
-                                Image(systemName: "chevron.right").font(YZTypography.meta).foregroundStyle(.tertiary)
+                                Image(systemName: YZGlyph.chevronRight.symbol).font(YZTypography.meta).foregroundStyle(.tertiary)
                                     // 纯装饰箭头：旁边已有文字可读，VoiceOver 不该念"chevron right"
                                     .accessibilityHidden(true)
                             }
@@ -367,7 +367,7 @@ struct LedgerScreen: View {
                 if let onOpenAssistant {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button(action: onOpenAssistant) {
-                            Label("问语账", systemImage: "sparkles")
+                            Label("问语账", systemImage: YZGlyph.sparkles.symbol)
                         }
                         .accessibilityLabel("问语账")
                         .accessibilityIdentifier("openAskAssistant")
@@ -381,7 +381,7 @@ struct LedgerScreen: View {
                             ForEach(ReportPeriod.allCases, id: \.self) { p in Text(p.rawValue).tag(p) }
                         }
                     } label: {
-                        Label(period.rawValue, systemImage: "calendar")
+                        Label(period.rawValue, systemImage: YZGlyph.calendar.symbol)
                             .font(.subheadline)
                     }
                 }
@@ -468,7 +468,7 @@ struct LedgerScreen: View {
                     return "从 \(YZMoney.format(minor: first)) 到 \(YZMoney.format(minor: last))，\(trend) \(YZMoney.format(minor: abs(delta)))"
                 }())
             } header: {
-                Label("净值走势（近 12 周）", systemImage: "chart.line.uptrend.xyaxis")
+                Label("净值走势（近 12 周）", systemImage: YZGlyph.chartLineUptrendXyaxis.symbol)
             }
         }
     }
@@ -509,7 +509,7 @@ struct LedgerScreen: View {
                                     Text(line).font(YZTypography.meta).foregroundStyle(.secondary)
                                 }
                             } label: {
-                                Label("这些钱花在哪", systemImage: "list.bullet.rectangle")
+                                Label("这些钱花在哪", systemImage: YZGlyph.listBulletRectangle.symbol)
                                     .font(YZTypography.meta).foregroundStyle(.secondary)
                             }
                         }
@@ -623,7 +623,7 @@ struct LedgerScreen: View {
             Section("订阅与周期（每月固定 \(MoneyText.format(minor: total))）") {
                 ForEach(subscriptions, id: \.name) { subscription in
                     HStack(spacing: 12) {
-                        Image(systemName: "repeat.circle.fill")
+                        Image(systemName: YZGlyph.repeatCircleFill.symbol)
                             .font(YZTypography.primary)
                             .foregroundStyle(.white)
                             .frame(width: 30, height: 30)
@@ -818,7 +818,7 @@ struct LedgerScreen: View {
                 }
                 if let ratio = profile.ratio, ratio >= 1.3 {
                     Label("周末日均是工作日的 \(String(format: "%.1f", ratio)) 倍——这里是可压缩空间",
-                          systemImage: "sparkles")
+                          systemImage: YZGlyph.sparkles.symbol)
                         .font(YZTypography.meta).foregroundStyle(.secondary)
                 }
             }
@@ -833,7 +833,7 @@ struct LedgerScreen: View {
             Section("异常支出日") {
                 ForEach(anomalies, id: \.day) { anomaly in
                     HStack(spacing: 12) {
-                        Image(systemName: "exclamationmark.triangle.fill")
+                        Image(systemName: YZGlyph.exclamationmarkTriangleFill.symbol)
                             .font(YZTypography.meta)
                             .foregroundStyle(.white)
                             .frame(width: 28, height: 28)
@@ -1368,7 +1368,7 @@ struct DraftEditorSheet: View {
                 // 并允许当场关掉——自动记账必须建立在用户知情之上。
                 Section {
                     if entry.isFromPlan {
-                        Label("这一笔是按重复计划自动生成的，确认后才进账本。", systemImage: "arrow.triangle.2.circlepath")
+                        Label("这一笔是按重复计划自动生成的，确认后才进账本。", systemImage: YZGlyph.arrowTriangle2Circlepath.symbol)
                             .font(YZTypography.meta).foregroundStyle(.secondary)
                     } else if let detected = model.detectedRecurrence(for: entry.draft, raw: entry.raw) {
                         Toggle(isOn: Binding(
@@ -1664,7 +1664,7 @@ struct TransactionDetailSheet: View {
                         correctionMode = .delete
                         showCorrection = true
                     } label: {
-                        Label("删除（这笔没发生）", systemImage: "trash")
+                        Label("删除（这笔没发生）", systemImage: YZGlyph.trash.symbol)
                             .frame(minHeight: 44)
                     }
                     Button {
@@ -1672,7 +1672,7 @@ struct TransactionDetailSheet: View {
                         correctionMode = .reverse
                         showCorrection = true
                     } label: {
-                        Label("冲销（记错了，重新记）", systemImage: "arrow.uturn.backward")
+                        Label("冲销（记错了，重新记）", systemImage: YZGlyph.arrowUturnBackward.symbol)
                             .frame(minHeight: 44)
                     }
                 } footer: {
@@ -1749,7 +1749,7 @@ struct WeeklyReviewSheet: View {
                 } else {
                     ContentUnavailableView(
                         "账本数据不完整",
-                        systemImage: "exclamationmark.triangle",
+                        systemImage: YZGlyph.exclamationmarkTriangle.symbol,
                         description: Text("有一部分账目暂时读不出来，周报需要完整数据才算得准。修复后重试。")
                     )
                 }
@@ -1812,7 +1812,7 @@ struct BudgetEditorSheet: View {
                                 Task { await model.adoptAllBudgetSuggestions() }
                             } label: {
                                 Label("全部采纳（合计 \(MoneyText.format(minor: plan.totalSuggestedMinor))/月）",
-                                      systemImage: "wand.and.stars")
+                                      systemImage: YZGlyph.wandAndStars.symbol)
                                     .frame(minHeight: 44)
                             }
                             .buttonStyle(.borderedProminent)
@@ -1924,7 +1924,7 @@ struct CategoryManagerScreen: View {
         // 显式入口：此前只能新建不了（store 有 rename/delete 但没有 create 的界面）
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                Button { showCreate = true } label: { Label("新增分类", systemImage: "plus") }
+                Button { showCreate = true } label: { Label("新增分类", systemImage: YZGlyph.plus.symbol) }
             }
         }
         .alert("新增分类", isPresented: $showCreate) {
@@ -1978,13 +1978,13 @@ struct CategoryManagerScreen: View {
             Button {
                 renameTarget = category
                 renameText = category.name
-            } label: { Label("重命名", systemImage: "pencil") }
+            } label: { Label("重命名", systemImage: YZGlyph.pencil.symbol) }
             .tint(.blue)
         }
         .swipeActions(edge: .trailing) {
             Button(role: .destructive) {
                 Task { await model.deleteCategory(category) }
-            } label: { Label("删除", systemImage: "trash") }
+            } label: { Label("删除", systemImage: YZGlyph.trash.symbol) }
         }
     }
 }
@@ -2097,7 +2097,7 @@ struct AllTransactionsScreen: View {
                                 openedFromID = tx.id
                                 model.detailTransaction = tx
                             } label: {
-                                Label("编辑", systemImage: "pencil")
+                                Label("编辑", systemImage: YZGlyph.pencil.symbol)
                             }
                             .tint(.accentColor)
                         }
@@ -2116,7 +2116,7 @@ struct AllTransactionsScreen: View {
         .navigationTitle("全部交易")
         .overlay {
             if model.transactions.isEmpty {
-                ContentUnavailableView("还没有账目", systemImage: "tray", description: Text("回首页说一句「咖啡 35」"))
+                ContentUnavailableView("还没有账目", systemImage: YZGlyph.tray.symbol, description: Text("回首页说一句「咖啡 35」"))
             } else if groups.isEmpty {
                 ContentUnavailableView.search(text: query)
             }
@@ -2188,7 +2188,7 @@ struct RecurringPlansScreen: View {
             if model.recurringPlans.isEmpty {
                 ContentUnavailableView(
                     "还没有重复记账",
-                    systemImage: "arrow.triangle.2.circlepath",
+                    systemImage: YZGlyph.arrowTriangle2Circlepath.symbol,
                     description: Text("记账时说一句「房贷还款 4823 每个月15号都还」，语账就会每月自动生成待确认的一笔。")
                 )
             } else {
@@ -2234,15 +2234,15 @@ struct RecurringPlansScreen: View {
         .swipeActions(edge: .trailing) {
             Button(role: .destructive) {
                 Task { await model.deleteRecurringPlan(plan) }
-            } label: { Label("删除", systemImage: "trash") }
+            } label: { Label("删除", systemImage: YZGlyph.trash.symbol) }
         }
         .swipeActions(edge: .leading) {
             Button {
                 Task { await model.setRecurringPlanPaused(plan, paused: plan.isActive) }
             } label: {
                 plan.isActive
-                    ? Label("暂停", systemImage: "pause.circle")
-                    : Label("恢复", systemImage: "play.circle")
+                    ? Label("暂停", systemImage: YZGlyph.pauseCircle.symbol)
+                    : Label("恢复", systemImage: YZGlyph.playCircle.symbol)
             }
             .tint(plan.isActive ? .orange : .green)
         }
@@ -2282,7 +2282,7 @@ struct PaywallScreen: View {
                         Text("Pro 包含").font(YZTypography.sectionHeader)
                         ForEach(FeatureGate.paywallFeatures, id: \.rawValue) { feature in
                             VStack(alignment: .leading, spacing: 3) {
-                                Label(feature.displayName, systemImage: "sparkles")
+                                Label(feature.displayName, systemImage: YZGlyph.sparkles.symbol)
                                     .font(YZTypography.primary)
                                 Text(feature.detail)
                                     .font(YZTypography.meta).foregroundStyle(.secondary)
@@ -2295,7 +2295,7 @@ struct PaywallScreen: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("免费就有").font(YZTypography.sectionHeader)
                         ForEach(FeatureGate.freeHighlights, id: \.self) { line in
-                            Label(line, systemImage: "checkmark")
+                            Label(line, systemImage: YZGlyph.checkmark.symbol)
                                 .font(YZTypography.meta).foregroundStyle(.secondary)
                         }
                     }
@@ -2321,7 +2321,7 @@ struct PaywallScreen: View {
                             Button {
                                 Task { await model.loadProProducts() }
                             } label: {
-                                Label("重新加载", systemImage: "arrow.clockwise").font(YZTypography.meta)
+                                Label("重新加载", systemImage: YZGlyph.arrowClockwise.symbol).font(YZTypography.meta)
                                     .frame(minHeight: 44)
                             }
                             .buttonStyle(.bordered)
@@ -2359,12 +2359,12 @@ struct PaywallScreen: View {
                         NavigationLink {
                             LegalDocumentScreen(title: "用户协议", body_: LegalText.termsOfService)
                         } label: {
-                            Label("用户协议", systemImage: "doc.plaintext").font(YZTypography.meta)
+                            Label("用户协议", systemImage: YZGlyph.docPlaintext.symbol).font(YZTypography.meta)
                         }
                         NavigationLink {
                             LegalDocumentScreen(title: "隐私政策", body_: LegalText.privacyPolicy)
                         } label: {
-                            Label("隐私政策", systemImage: "hand.raised").font(YZTypography.meta)
+                            Label("隐私政策", systemImage: YZGlyph.handRaised.symbol).font(YZTypography.meta)
                         }
                     }
                     .frame(minHeight: 44)
@@ -2396,7 +2396,7 @@ struct ProLockedCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Label(feature.displayName, systemImage: "lock")
+            Label(feature.displayName, systemImage: YZGlyph.lock.symbol)
                 .font(YZTypography.primary)
             Text(feature.detail)
                 .font(YZTypography.meta).foregroundStyle(.secondary)
@@ -2429,14 +2429,14 @@ struct LearnedMappingsScreen: View {
                         CategoryBadge(name: mapping.category)
                         Text(mapping.merchant)
                         Spacer()
-                        Image(systemName: "arrow.right").font(YZTypography.meta).foregroundStyle(.tertiary)
+                        Image(systemName: YZGlyph.arrowRight.symbol).font(YZTypography.meta).foregroundStyle(.tertiary)
                         Text(mapping.category).font(.subheadline).foregroundStyle(.secondary)
                     }
                     .frame(minHeight: 44)
                     .swipeActions(edge: .trailing) {
                         Button(role: .destructive) {
                             Task { await model.forgetMapping(mapping.merchant) }
-                        } label: { Label("撤销", systemImage: "arrow.uturn.backward") }
+                        } label: { Label("撤销", systemImage: YZGlyph.arrowUturnBackward.symbol) }
                     }
                 }
             } header: {
@@ -2467,7 +2467,7 @@ struct LearnedMappingsScreen: View {
                     .swipeActions(edge: .trailing) {
                         Button(role: .destructive) {
                             Task { await model.revokeMemory(item) }
-                        } label: { Label("收回", systemImage: "arrow.uturn.backward") }
+                        } label: { Label("收回", systemImage: YZGlyph.arrowUturnBackward.symbol) }
                     }
                 }
             } header: {
@@ -2499,7 +2499,7 @@ struct LearningFirewallScreen: View {
         List {
             if model.learningLog.isEmpty {
                 ContentUnavailableView(
-                    "还没有判决记录", systemImage: "shield.checkered",
+                    "还没有判决记录", systemImage: YZGlyph.shieldCheckered.symbol,
                     description: Text("语账会在账本积累出足够证据后开始评估行为模式。")
                 )
             } else {

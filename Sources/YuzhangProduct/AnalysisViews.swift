@@ -148,7 +148,7 @@ public struct AnalysisOverviewCard: View {
         Section {
             VStack(alignment: .leading, spacing: YZSpacing.medium) {
                 HStack(spacing: 6) {
-                    Image(systemName: "sparkles")
+                    Image(systemName: YZGlyph.sparkles.symbol)
                         .font(YZTypography.icon(12))
                         .foregroundStyle(Color.accentColor.opacity(0.7))
                     Text("洞察")

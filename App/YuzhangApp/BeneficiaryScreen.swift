@@ -105,7 +105,7 @@ struct BeneficiaryScreen: View {
                     }
                 }
             } header: {
-                Label("为谁花的", systemImage: "person.2")
+                Label("为谁花的", systemImage: YZGlyph.person2.symbol)
             } footer: {
                 Text(BeneficiaryReportBuilder.headline(for: summary))
             }
@@ -166,7 +166,7 @@ struct BeneficiaryDetailScreen: View {
                             Spacer()
                             Text(YZMoney.format(minor: transaction.amount.minorUnits))
                                 .font(YZTypography.meta).monospacedDigit()
-                            Image(systemName: "chevron.right")
+                            Image(systemName: YZGlyph.chevronRight.symbol)
                                 .font(.caption2).foregroundStyle(.tertiary)
                         }
                         .frame(minHeight: 44)
@@ -251,7 +251,7 @@ struct BeneficiaryAssignScreen: View {
                 Text(name)
                 Spacer()
                 if currentTagID == tagID {
-                    Image(systemName: "checkmark").foregroundStyle(Color.accentColor)
+                    Image(systemName: YZGlyph.checkmark.symbol).foregroundStyle(Color.accentColor)
                 }
             }
             .frame(minHeight: 44)
@@ -389,7 +389,7 @@ struct PendingBeneficiaryPicker: View {
                 Text(name)
                 Spacer()
                 if tagID == nil ? isSuppressed : currentTagID == tagID {
-                    Image(systemName: "checkmark").foregroundStyle(Color.accentColor)
+                    Image(systemName: YZGlyph.checkmark.symbol).foregroundStyle(Color.accentColor)
                 }
             }
             .frame(minHeight: 44)

@@ -107,7 +107,7 @@ struct OnboardingView: View {
             NavigationLink {
                 LegalDocumentScreen(title: "隐私政策", body_: LegalText.privacyPolicy)
             } label: {
-                Label("查看完整隐私政策", systemImage: "doc.text")
+                Label("查看完整隐私政策", systemImage: YZGlyph.docText.symbol)
                     .font(.subheadline)
             }
             .frame(minHeight: 44)
@@ -147,7 +147,7 @@ struct OnboardingView: View {
                     Text(aiProvider.title).foregroundStyle(.primary)
                     Spacer()
                     Text(aiProvider.model).foregroundStyle(.secondary).font(.footnote)
-                    Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(.tertiary)
+                    Image(systemName: YZGlyph.chevronUpChevronDown.symbol).font(.caption).foregroundStyle(.tertiary)
                 }
                 .padding(.horizontal, 12).frame(minHeight: 44)
                 .background(Color.secondary.opacity(0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))

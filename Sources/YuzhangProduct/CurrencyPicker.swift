@@ -109,10 +109,10 @@ public struct CurrencyPickerSheet: View {
                             onSelect(rec); dismiss()
                         } label: {
                             HStack {
-                                Label("推荐：\(rec.chineseName)（\(rec.code.rawValue)）", systemImage: "location.fill")
+                                Label("推荐：\(rec.chineseName)（\(rec.code.rawValue)）", systemImage: YZGlyph.locationFill.symbol)
                                     .foregroundStyle(Color.accentColor)
                                 Spacer()
-                                Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.accentColor)
+                                Image(systemName: YZGlyph.checkmarkCircleFill.symbol).foregroundStyle(Color.accentColor)
                             }
                         }
                     } footer: {

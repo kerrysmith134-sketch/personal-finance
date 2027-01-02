@@ -223,7 +223,7 @@ struct MeScreen: View {
             }
             ForEach(model.accounts, id: \.id) { account in
                 HStack(spacing: 12) {
-                    Image(systemName: "creditcard.fill")
+                    Image(systemName: YZGlyph.creditcardFill.symbol)
                         .font(YZTypography.primary)
                         .foregroundStyle(.white)
                         .frame(width: 34, height: 34)
@@ -247,14 +247,14 @@ struct MeScreen: View {
                     Button {
                         renameAccountTarget = account
                         renameAccountText = account.name
-                    } label: { Label("重命名", systemImage: "pencil") }
+                    } label: { Label("重命名", systemImage: YZGlyph.pencil.symbol) }
                     .tint(.blue)
                 }
                 .swipeActions(edge: .trailing) {
                     if !account.isDefault {
                         Button {
                             Task { await model.setDefaultAccount(account) }
-                        } label: { Label("设默认", systemImage: "star") }
+                        } label: { Label("设默认", systemImage: YZGlyph.star.symbol) }
                         .tint(.yellow)
                     }
                 }
@@ -287,7 +287,7 @@ struct MeScreen: View {
                 .disabled(newAccountName.trimmingCharacters(in: .whitespaces).isEmpty)
             }
         } header: {
-            Label("账户", systemImage: "creditcard")
+            Label("账户", systemImage: YZGlyph.creditcard.symbol)
         } footer: {
             Text("左滑重命名，右滑设为默认。")
         }
@@ -299,7 +299,7 @@ struct MeScreen: View {
                 RecurringPlansScreen()
             } label: {
                 HStack(spacing: 10) {
-                    Label("订阅 / 房贷 / 房租…", systemImage: "repeat")
+                    Label("订阅 / 房贷 / 房租…", systemImage: YZGlyph.repeatSymbol.symbol)
                     Spacer()
                     if model.recurringPlans.isEmpty {
                         Text("未设置").font(YZTypography.meta).foregroundStyle(.tertiary)
@@ -313,7 +313,7 @@ struct MeScreen: View {
                 .frame(minHeight: 44)
             }
         } header: {
-            Label("重复记账", systemImage: "arrow.triangle.2.circlepath")
+            Label("重复记账", systemImage: YZGlyph.arrowTriangle2Circlepath.symbol)
         } footer: {
             // 这条**不能**依赖画像数据：此前它被包在 `if let profile` 里，
             // 数据不够时入口整体消失（用户找不到设置，只会以为功能没了）。
@@ -332,13 +332,13 @@ struct MeScreen: View {
                     Spacer()
                     Text(model.bufferMinorValue().map { YZMoney.format(minor: $0) } ?? "未设置")
                         .foregroundStyle(.secondary)
-                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                    Image(systemName: YZGlyph.chevronRight.symbol).font(.caption).foregroundStyle(.tertiary)
                 }
                 .frame(minHeight: 44)
             }
             .buttonStyle(YZPressable())
         } header: {
-            Label("安全底线", systemImage: "shield.lefthalf.filled")
+            Label("安全底线", systemImage: YZGlyph.shieldLefthalfFilled.symbol)
         } footer: {
             Text("设了它，「可放心使用」就是精确值；不设则只能给近似档。")
         }
@@ -357,7 +357,7 @@ struct MeScreen: View {
                 .frame(minHeight: 44)
             }
         } header: {
-            Label("语账怎么看我的钱", systemImage: "person.text.rectangle")
+            Label("语账怎么看我的钱", systemImage: YZGlyph.personTextRectangle.symbol)
         } footer: {
             // 画像从"塞在设置页里的一大块"改为下钻页：它是**推导出的内容**，不是设置项
             Text("收入节奏、消费结构、行为模式与数据充分度。")
@@ -375,7 +375,7 @@ struct MeScreen: View {
                 .frame(minHeight: 44)
             }
         } header: {
-            Label("分类", systemImage: "tag")
+            Label("分类", systemImage: YZGlyph.tag.symbol)
         } footer: {
             Text("可新增、重命名、删除。删除后该分类的账目会归入「其他」，账本不丢数据。")
         }
@@ -397,7 +397,7 @@ struct MeScreen: View {
                 .frame(minHeight: 44)
             }
         } header: {
-            Label("为谁花的", systemImage: "person.2")
+            Label("为谁花的", systemImage: YZGlyph.person2.symbol)
         } footer: {
             Text("说「给儿子买书 68」就会自动记上归属。共享开销（超市、水电）不归属也没关系——"
                  + "它们会算进「未归属」，不会被硬分给某个人。")
@@ -420,7 +420,7 @@ struct MeScreen: View {
                 .frame(minHeight: 44)
             }
         } header: {
-            Label("自学习", systemImage: "brain")
+            Label("自学习", systemImage: YZGlyph.brain.symbol)
         } footer: {
             Text("我把你的每次修改当作观察，从中找出规律，再改动自己的行为——"
                  + "而且会**回头验证改动有没有用**。没效果或反而变差的，我会说出来并撤回。")
@@ -439,7 +439,7 @@ struct MeScreen: View {
                 .frame(minHeight: 44)
             }
         } header: {
-            Label("语账如何理解我", systemImage: "brain.head.profile")
+            Label("语账如何理解我", systemImage: YZGlyph.brainHeadProfile.symbol)
         } footer: {
             Text("这些映射来自你的确认，随时可撤销（AI 学到的东西你能收回）。")
         }
@@ -457,7 +457,7 @@ struct MeScreen: View {
                 .frame(minHeight: 44)
             }
         } header: {
-            Label("学习防火墙", systemImage: "shield.checkered")
+            Label("学习防火墙", systemImage: YZGlyph.shieldCheckered.symbol)
         } footer: {
             Text("语账只把「证据充足、前后一致、与你显式设定不冲突」的行为记入长期记忆；被拒的也留档。")
         }
@@ -474,7 +474,7 @@ struct MeScreen: View {
                 .frame(minHeight: 44)
             }
         } header: {
-            Label("语账能自己做什么", systemImage: "slider.horizontal.3")
+            Label("语账能自己做什么", systemImage: YZGlyph.sliderHorizontal3.symbol)
         } footer: {
             Text("可逐项调整。会真的动钱的能力（记账确认、转账）上限锁在「动手前一定先问」，只能调更保守。")
         }
@@ -508,7 +508,7 @@ struct MeScreen: View {
                 .frame(minHeight: 44)
             }
         } header: {
-            Label("AI", systemImage: "sparkles")
+            Label("AI", systemImage: YZGlyph.sparkles.symbol)
         } footer: {
             Text("默认本地规则 + 端侧能力（免费、离线、私有）；云端仅在低置信度时补充。")
         }
@@ -551,7 +551,7 @@ struct MeScreen: View {
             // 权限被拒时必须说出来：否则开关显示"已开启"，而通知永远不会送达
             if model.notificationPermissionDenied {
                 HStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle.fill")
+                    Image(systemName: YZGlyph.exclamationmarkTriangleFill.symbol)
                         .font(YZTypography.micro).foregroundStyle(.orange)
                     Text("系统通知权限被拒绝，摘要与提醒不会送达")
                         .font(YZTypography.meta).foregroundStyle(.secondary)
@@ -563,7 +563,7 @@ struct MeScreen: View {
                 .frame(minHeight: 44)
             }
         } header: {
-            Label("通知", systemImage: "bell")
+            Label("通知", systemImage: YZGlyph.bell.symbol)
         } footer: {
             // 说清它到底控制什么：摘要每周日 20:00；只有需要你注意的事才单独提醒（无事不打扰）
             Text("开启后每周日 20:00 推送一次本周摘要；只有需要你注意的事才会单独提醒。随时可以关掉。")
@@ -621,13 +621,13 @@ struct MeScreen: View {
                     .padding(.top, 4)
                 } label: {
                     Label("导入记录（最近 \(model.importHistory.count) 次）",
-                          systemImage: "clock.arrow.circlepath")
+                          systemImage: YZGlyph.clockArrowCirclepath.symbol)
                         .font(YZTypography.meta)
                         .foregroundStyle(.secondary)
                 }
             }
         } header: {
-            Label("数据与换机", systemImage: "square.and.arrow.up.on.square")
+            Label("数据与换机", systemImage: YZGlyph.squareAndArrowUpOnSquare.symbol)
         } footer: {
             // iCloud 原本是一个独立 Section（只有一个"未启用"）——并进数据区，它本来就是换机手段之一
             Text("换手机或重装前先导出备份；在新设备上「从 JSON 备份恢复」即可迁移：账目、账户与余额会完整带过来，分类与商户按名字重建并重新关联（只补齐缺失记录，不覆盖已有数据）。用旧版本导出的备份没有分类/商户名，恢复后那些账会显示为未分类，报告里会说明多少笔。自动多设备同步需要 iCloud 容器（需付费开发者账号）。")
@@ -651,7 +651,7 @@ struct MeScreen: View {
             }
             .buttonStyle(YZPressable())
         } header: {
-            Label("订阅", systemImage: "sparkles")
+            Label("订阅", systemImage: YZGlyph.sparkles.symbol)
         }
         // 供 QA 截图定位（我的页很长）
         .id("subscription")
@@ -771,7 +771,7 @@ struct MeScreen: View {
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                             if let action = lesson.action {
-                                Label(action, systemImage: "checklist")
+                                Label(action, systemImage: YZGlyph.checklist.symbol)
                                     .font(YZTypography.meta.weight(.medium))
                                     .foregroundStyle(.green)
                                     .fixedSize(horizontal: false, vertical: true)
@@ -779,7 +779,7 @@ struct MeScreen: View {
                             Button {
                                 model.markEducationLessonRead(lesson)
                             } label: {
-                                Label("标记已读", systemImage: "checkmark.circle")
+                                Label("标记已读", systemImage: YZGlyph.checkmarkCircle.symbol)
                                     .font(YZTypography.meta)
                                     .frame(minHeight: 44)
                             }
@@ -1075,7 +1075,7 @@ struct MeScreen: View {
             Button(role: .destructive) {
                 showWipeConfirm = true
             } label: {
-                Label("清空所有数据", systemImage: "trash")
+                Label("清空所有数据", systemImage: YZGlyph.trash.symbol)
                     .frame(minHeight: 44)
             }
             .confirmationDialog("确定清空所有数据？", isPresented: $showWipeConfirm, titleVisibility: .visible) {
@@ -1087,7 +1087,7 @@ struct MeScreen: View {
                 Text("会删除：全部账目、账户、目标、重复计划、小票图片、系统搜索索引、小组件快照、安全底线与自主授权设置、云端 AI 密钥、百度 OCR 密钥。此操作不可撤销，也没有服务端副本可恢复。（只想删某几笔，用账本页左滑删除。）")
             }
         } header: {
-            Label("危险区", systemImage: "exclamationmark.triangle")
+            Label("危险区", systemImage: YZGlyph.exclamationmarkTriangle.symbol)
         }
     }
 }
@@ -1130,7 +1130,7 @@ struct AboutPrivacyScreen: View {
             if model.needsPrivacyNotice {
                 Section {
                     VStack(alignment: .leading, spacing: 6) {
-                        Label("隐私政策已更新", systemImage: "exclamationmark.bubble.fill")
+                        Label("隐私政策已更新", systemImage: YZGlyph.exclamationmarkBubbleFill.symbol)
                             .font(YZTypography.primary.weight(.semibold))
                             .foregroundStyle(.orange)
                         Text("当前版本 \(LegalText.privacyPolicyVersion)（\(LegalText.privacyPolicyEffectiveDate) 生效）。")
@@ -1147,10 +1147,10 @@ struct AboutPrivacyScreen: View {
             Section {
                 NavigationLink {
                     LegalDocumentScreen(title: "隐私政策", body_: LegalText.privacyPolicy)
-                } label: { Label("隐私政策", systemImage: "hand.raised").frame(minHeight: 44) }
+                } label: { Label("隐私政策", systemImage: YZGlyph.handRaised.symbol).frame(minHeight: 44) }
                 NavigationLink {
                     LegalDocumentScreen(title: "用户协议", body_: LegalText.termsOfService)
-                } label: { Label("用户协议", systemImage: "doc.plaintext").frame(minHeight: 44) }
+                } label: { Label("用户协议", systemImage: YZGlyph.docPlaintext.symbol).frame(minHeight: 44) }
             } header: {
                 Text("条款")
             } footer: {
@@ -1160,19 +1160,19 @@ struct AboutPrivacyScreen: View {
             Section {
                 LabeledContent {
                     Text("仅本机（SQLite）").foregroundStyle(.secondary)
-                } label: { Label("数据存储", systemImage: "internaldrive.fill") }
+                } label: { Label("数据存储", systemImage: YZGlyph.internaldriveFill.symbol) }
                 LabeledContent {
                     Text("无").foregroundStyle(.secondary)
-                } label: { Label("追踪", systemImage: "eye.slash.fill") }
+                } label: { Label("追踪", systemImage: YZGlyph.eyeSlashFill.symbol) }
                 LabeledContent {
                     Text("无").foregroundStyle(.secondary)
-                } label: { Label("收集", systemImage: "hand.raised.fill") }
+                } label: { Label("收集", systemImage: YZGlyph.handRaisedFill.symbol) }
                 LabeledContent {
                     Text(model.networkUsageSummary).foregroundStyle(.secondary)
-                } label: { Label("联网状态", systemImage: "wifi") }
+                } label: { Label("联网状态", systemImage: YZGlyph.wifi.symbol) }
                 LabeledContent {
                     Text(WidgetSnapshotStore.availabilitySummary).foregroundStyle(.secondary)
-                } label: { Label("小组件", systemImage: "square.grid.2x2") }
+                } label: { Label("小组件", systemImage: YZGlyph.squareGrid2x2.symbol) }
                 // 启动自检的结论：此前它只存着从不显示（死状态）。
                 // 自检发现问题时用户有权知道——哪怕只是"有一处不一致"。
                 // 现在显示**具体几条**被隔离（每次刷新重建的计数），而不是笼统一句"有问题"。
@@ -1182,12 +1182,12 @@ struct AboutPrivacyScreen: View {
                         // 有问题才上色（橙色 = 需注意，不是错误红）
                         .foregroundStyle(model.integrityHasIssues ? Color.orange : Color.secondary)
                         .multilineTextAlignment(.trailing)
-                } label: { Label("账本自检", systemImage: "stethoscope") }
+                } label: { Label("账本自检", systemImage: YZGlyph.stethoscope.symbol) }
                 Toggle(isOn: Binding(
                     get: { model.spotlightIndexingEnabled },
                     set: { model.spotlightIndexingEnabled = $0 }
                 )) {
-                    Label("在系统搜索里显示账目", systemImage: "magnifyingglass")
+                    Label("在系统搜索里显示账目", systemImage: YZGlyph.magnifyingglass.symbol)
                 }
             } header: {
                 Text("隐私事实")
@@ -1333,7 +1333,7 @@ struct ProfileScreen: View {
                     .padding(.vertical, 4)
 
                     ForEach(profile.insights, id: \.self) { line in
-                        Label(line, systemImage: "sparkle")
+                        Label(line, systemImage: YZGlyph.sparkle.symbol)
                             .font(YZTypography.meta).foregroundStyle(.secondary)
                     }
                 } header: {
@@ -1362,7 +1362,7 @@ struct ProfileScreen: View {
                         LabeledContent("成熟度", value: personal.maturityStage)
                         ForEach(personal.patterns, id: \.key) { pattern in
                             HStack(alignment: .top, spacing: 8) {
-                                Image(systemName: "waveform.path.ecg")
+                                Image(systemName: YZGlyph.waveformPathEcg.symbol)
                                     .font(YZTypography.meta).foregroundStyle(.indigo).frame(width: 14)
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text(pattern.statement).font(YZTypography.meta)
@@ -1436,7 +1436,7 @@ struct ProfileScreen: View {
                         ForEach(model.verifiedSavings, id: \.merchantID) { saving in
                             let name = model.merchantNames[saving.merchantID] ?? "订阅"
                             HStack {
-                                Image(systemName: "checkmark.seal.fill")
+                                Image(systemName: YZGlyph.checkmarkSealFill.symbol)
                                     .foregroundStyle(.green).frame(width: 14)
                                 Text(name).font(YZTypography.meta)
                                 Spacer()
@@ -1484,7 +1484,7 @@ struct ProfileScreen: View {
             } else {
                 ContentUnavailableView(
                     "画像还在积累",
-                    systemImage: "person.text.rectangle",
+                    systemImage: YZGlyph.personTextRectangle.symbol,
                     description: Text("记上几笔之后，这里会给出你的收入节奏与消费结构。")
                 )
             }
@@ -1679,7 +1679,7 @@ struct CloudAISettingsScreen: View {
                 Section {
                     Text(CloudAIService.relayDisclosure).font(YZTypography.meta)
                     if model.relayConsentGranted {
-                        Label("已同意（版本 \(CloudAIService.relayConsentVersion)）", systemImage: "checkmark.seal.fill")
+                        Label("已同意（版本 \(CloudAIService.relayConsentVersion)）", systemImage: YZGlyph.checkmarkSealFill.symbol)
                             .font(YZTypography.meta).foregroundStyle(.secondary)
                         Button("撤回同意", role: .destructive) { model.revokeRelayConsent() }
                             .frame(minHeight: 44)
@@ -1701,7 +1701,7 @@ struct CloudAISettingsScreen: View {
                         Text(relayTestMessage).font(YZTypography.meta).foregroundStyle(.secondary)
                     }
                     Label("转发服务在内测中：服务上线前请求会失败，界面会如实提示，不会有数据发去任何地方。",
-                          systemImage: "hourglass")
+                          systemImage: YZGlyph.hourglass.symbol)
                         .font(YZTypography.meta).foregroundStyle(.orange)
                 } header: {
                     Text("转发同意")
@@ -1781,7 +1781,7 @@ struct CloudAISettingsScreen: View {
                     if model.cloudKeyStoredInPlaintext {
                         Label("这把 Key 目前存在**明文的偏好设置**里（系统钥匙串不可用，为避免丢失只能先留着）。"
                               + "在钥匙串恢复后重新保存一次即可移入安全存储。",
-                              systemImage: "exclamationmark.shield.fill")
+                              systemImage: YZGlyph.exclamationmarkShieldFill.symbol)
                             .font(YZTypography.meta)
                             .foregroundStyle(Color.orange)
                     }
@@ -1802,7 +1802,7 @@ struct AIRunsScreen: View {
             if model.recentAIRuns.isEmpty {
                 ContentUnavailableView(
                     "暂无云端调用",
-                    systemImage: "cpu",
+                    systemImage: YZGlyph.cpu.symbol,
                     description: Text("本地规则引擎不联网，所以不会产生这里记录。开启云端 AI 后每次调用都会留档。")
                 )
             } else {
@@ -1874,7 +1874,7 @@ struct DecisionTransparencyScreen: View {
             if model.recentInterventions.isEmpty {
                 ContentUnavailableView(
                     "暂无干预记录",
-                    systemImage: "wand.and.stars",
+                    systemImage: YZGlyph.wandAndStars.symbol,
                     description: Text("语账只在判断「现在有值得你动手的事」时才打扰。用一段时间后，这里会列出每一次提醒的理由与你的回应。")
                 )
             } else {

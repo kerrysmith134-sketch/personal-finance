@@ -29,7 +29,7 @@ struct SelfEvolutionScreen: View {
                 // **样本数据必须显眼标注**：否则用户会把合成的洞见当成真学到的。
                 if model.learningDataIsSample {
                     Section {
-                        Label("下面是 QA 样本数据，不是你的真实习惯", systemImage: "testtube.2")
+                        Label("下面是 QA 样本数据，不是你的真实习惯", systemImage: YZGlyph.testtube2.symbol)
                             .font(YZTypography.meta).foregroundStyle(.orange)
                             .frame(minHeight: 44)
                     }
@@ -40,14 +40,14 @@ struct SelfEvolutionScreen: View {
                 if let quality = model.learningDataQuality {
                     Section {
                         HStack {
-                            Label("已观察", systemImage: "eye")
+                            Label("已观察", systemImage: YZGlyph.eye.symbol)
                             Spacer()
                             Text("\(quality.totalEvents) 次")
                                 .foregroundStyle(.secondary).monospacedDigit()
                         }
                         .frame(minHeight: 44)
                         HStack {
-                            Label("其中需要改的", systemImage: "pencil")
+                            Label("其中需要改的", systemImage: YZGlyph.pencil.symbol)
                             Spacer()
                             Text("\(quality.correctedEvents) 次")
                                 .foregroundStyle(.secondary).monospacedDigit()
@@ -71,7 +71,7 @@ struct SelfEvolutionScreen: View {
                             .font(YZTypography.meta)
                             .foregroundStyle(quality.looksDisconnected ? Color.orange : Color.secondary)
                     } header: {
-                        Label("我看到的（进料口）", systemImage: "eye")
+                        Label("我看到的（进料口）", systemImage: YZGlyph.eye.symbol)
                     } footer: {
                         Text("这里只展示**这次需要改**的观察，用来确认我有没有在正常工作。"
                              + "数据不出本机。")
@@ -90,7 +90,7 @@ struct SelfEvolutionScreen: View {
                                 .frame(minHeight: 44)
                             }
                         } header: {
-                            Label("正在攒证据的猜测", systemImage: "hourglass")
+                            Label("正在攒证据的猜测", systemImage: YZGlyph.hourglass.symbol)
                         } footer: {
                             Text("这些还**不算结论**——样本不够时我不会下判断。")
                         }
@@ -102,7 +102,7 @@ struct SelfEvolutionScreen: View {
                         .font(YZTypography.primary)
                         .frame(minHeight: 44)
                 } header: {
-                    Label("现在的状态", systemImage: "brain")
+                    Label("现在的状态", systemImage: YZGlyph.brain.symbol)
                 }
 
                 // **改坏了的必须置顶且显眼**（这是"允许出错但必须发现"的出口）
@@ -110,7 +110,7 @@ struct SelfEvolutionScreen: View {
                     Section {
                         ForEach(report.regressions, id: \.insightID) { backtest in
                             VStack(alignment: .leading, spacing: 6) {
-                                Label("改动反而变差了", systemImage: "exclamationmark.triangle.fill")
+                                Label("改动反而变差了", systemImage: YZGlyph.exclamationmarkTriangleFill.symbol)
                                     .font(YZTypography.primary).foregroundStyle(.orange)
                                 Text(rateChange(backtest))
                                     .font(YZTypography.meta).foregroundStyle(.secondary)
@@ -122,7 +122,7 @@ struct SelfEvolutionScreen: View {
                             .padding(.vertical, 4)
                         }
                     } header: {
-                        Label("需要你决定", systemImage: "exclamationmark.triangle")
+                        Label("需要你决定", systemImage: YZGlyph.exclamationmarkTriangle.symbol)
                     } footer: {
                         Text("我改过的地方没起到作用。撤回后我会回到改动前的做法，并记住这类改动对你无效。")
                     }
@@ -144,7 +144,7 @@ struct SelfEvolutionScreen: View {
                             .frame(minHeight: 44)
                         }
                     } header: {
-                        Label("改过之后有没有用", systemImage: "checkmark.seal")
+                        Label("改过之后有没有用", systemImage: YZGlyph.checkmarkSeal.symbol)
                     } footer: {
                         Text("这是自我验证：我只在出错率确实降到目标以下时才算「有效」。")
                     }
@@ -182,7 +182,7 @@ struct SelfEvolutionScreen: View {
                         }
                     }
                 } header: {
-                    Label("我发现你的习惯", systemImage: "lightbulb")
+                    Label("我发现你的习惯", systemImage: YZGlyph.lightbulb.symbol)
                 } footer: {
                     Text("样本不足时我不会下结论。每条结论都带着样本量、出错次数与反例数——你可以自己判断该不该信。")
                 }
@@ -210,7 +210,7 @@ struct SelfEvolutionScreen: View {
                     Task { await model.clearLearningData(); await reload() }
                 }
             } label: {
-                Image(systemName: "testtube.2")
+                Image(systemName: YZGlyph.testtube2.symbol)
             }
         }
     }

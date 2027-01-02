@@ -28,7 +28,7 @@ public struct ReleaseHighlightsCard: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: YZSpacing.medium) {
             HStack {
-                Label("最近上新", systemImage: "sparkles")
+                Label("最近上新", systemImage: YZGlyph.sparkles.symbol)
                     .font(YZTypography.meta.weight(.semibold))
                     .foregroundStyle(Color.accentColor)
                 Spacer()
@@ -72,7 +72,7 @@ public struct ReleaseHighlightsCard: View {
                         }
                         Spacer(minLength: 0)
                         if item.tab.map({ itemsHaveTab($0) }) == true {
-                            Image(systemName: "chevron.right")
+                            Image(systemName: YZGlyph.chevronRight.symbol)
                                 .font(YZTypography.icon(12))
                                 .foregroundStyle(.tertiary)
                         }

@@ -249,7 +249,7 @@ public struct RecordInputView<Accessory: View>: View {
     /// 聆听中：波形 + 实时转写（内联显示，用户能立刻看出听到了什么）。
     private var listeningField: some View {
         HStack(spacing: 8) {
-            Image(systemName: "waveform")
+            Image(systemName: YZGlyph.waveform.symbol)
                 .font(.body.weight(.semibold))
                 .foregroundStyle(.red)
                 .symbolEffect(.variableColor.iterative, isActive: isListening)
@@ -265,7 +265,7 @@ public struct RecordInputView<Accessory: View>: View {
     /// 发送：有字才出现（不再有独立的「解析」按钮）。
     private var sendButton: some View {
         Button(action: submit) {
-            Image(systemName: "arrow.up")
+            Image(systemName: YZGlyph.arrowUp.symbol)
                 .font(.body.weight(.bold))
                 .foregroundStyle(.white)
                 .frame(width: controlSide, height: controlSide)
@@ -303,7 +303,7 @@ public struct RecordInputView<Accessory: View>: View {
 
     private func failureRow(_ message: String, showsSettings: Bool) -> some View {
         HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
+            Image(systemName: YZGlyph.exclamationmarkTriangleFill.symbol)
                 .font(YZTypography.micro).foregroundStyle(.orange)
             Text(message).font(YZTypography.meta).foregroundStyle(.secondary)
             Spacer(minLength: 0)
@@ -379,7 +379,7 @@ public struct SafeToSpendCard: View {
             HStack {
                 Text("可放心使用").font(YZTypography.meta).foregroundStyle(.secondary)
                 Spacer()
-                Image(systemName: "waveform")
+                Image(systemName: YZGlyph.waveform.symbol)
                     .font(YZTypography.icon(14))
                     .foregroundStyle(Color.accentColor.opacity(0.55))
             }

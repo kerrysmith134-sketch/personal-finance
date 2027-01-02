@@ -339,11 +339,11 @@ AI 不占 Tab。全局助手统一承载 Tell / Ask / Delegate；入口在首页
 |---|---|---|
 | UX-0 基线与清理 | 部分 | 关键页面模拟器实拍见 `docs/screenshots/ux-2027-01/`；UI inventory 未逐项文档化 |
 | UX-1 首页 Agent Command Center | **已完成（可测仲裁）** | 区块顺序/代理状态/安静状态/收件箱预算由 `HomeCommandCenter` 仲裁并由单测锁定；空区块不占位；「最近上新」与成长条下沉 |
-| UX-2 全局助手与输入体验 | 部分 | 三主 Tab 统一入口 + 根视图统一全屏助手 + 关闭按钮；`GlobalAssistantRouter` 意图路由已接入首页输入框（tell→记账 / ask·delegate→助手）；结构化 Answer Blocks 仍沿用既有问答卡片与证据轨迹 |
+| UX-2 全局助手与输入体验 | **完成（入口/路由/结构化卡）** | 三主 Tab 统一入口 + 根视图统一全屏助手；`GlobalAssistantRouter` 意图路由（tell→记账 / ask·delegate→助手）；答案为既有结构化卡片（结论/权威等级/限定说明/证据行/计算口径折叠/风险与假设/下一步），非聊天气泡 |
 | UX-3 Finance | **顺序重排完成** | Position → Safe-to-Spend → Cash timeline → Risk → Goals → 诊断 → 负债/换汇 → 完整分析入口下沉 |
 | UX-3 Ledger | **完成（主视图）** | 事件时间线主视图（类型语义 / 商户优先 / 按天分组与当日净额 / 更正标记 / 空态下一步）；交易详情已有来源/原始输入/小票/校正；交易关系与经济事件深挖仍可细化 |
 | UX-4 Trust Center | **分组结构完成** | 六组 + 22 入口归属可测；`actionAuditSection` 补挂（此前不可见）；各组内容深度（每条记忆来源/置信、授权范围说明）仍有细化空间 |
-| UX-4 Design System | 部分 | `YZAgentStatusBadge` / `YZEmptyState` / `YZFinancialMetric` / `YZEvidencePanel` / `YZRiskIndicator` / `YZActionTimeline` 已落地并有对比度/动效/网格测试；**硬编码 SF Symbol 189 处 → 0 的全量迁移未做**（已加棘轮测试 `testHardcodedSFSymbolLiteralsDoNotIncrease` 禁止新增）；emoji 图标守卫 `testUILabelsContainNoEmojiIcons`；图标预览目录未建 |
+| UX-4 Design System | **完成（令牌/组件/图标迁移）** | `YZAgentStatusBadge` / `YZEmptyState` / `YZFinancialMetric` / `YZEvidencePanel` / `YZRiskIndicator` / `YZActionTimeline` 已落地并有对比度/动效/网格测试；**硬编码 SF Symbol 189 → 0**（功能 glyph 集中登记在 `YZGlyph`，语义状态走 `YZIconName`；`testViewsDoNotHardcodeSFSymbolLiterals` 守 0）；emoji 图标守卫；新分支用 `YZIcon` 语义目录 |
 | 验收：Light/Dark、Dynamic Type、VoiceOver、Reduce Motion | 部分 | 语义色浅/深对比度 ≥4.5:1 有测试；状态图标有中文无障碍标签；Dynamic Type：语义字号为主 + 固定点数字号棘轮（≤8）；44pt 点击区有令牌测试；Reduce Motion：`YZPressable` 已尊重，其余动效未逐个审计 |
 
 未完成项如实标注，不以设计稿冒充实现。
@@ -367,3 +367,13 @@ AI 不占 Tab。全局助手统一承载 Tell / Ask / Delegate；入口在首页
   - `testFixedPointFontSizesDoNotIncrease`（固定点数字号 ≤ 8，Dynamic Type 语义字号为准）；
   - `testHardcodedSFSymbolLiteralsDoNotIncrease`（硬编码 SF Symbol ≤ 189，新增 UI 走 YZIconName）。
 - 本地 `swift test` 全绿、`scripts/gate.sh` 通过、Xcode 构建 0 warning。
+
+
+### 第五批：全量图标迁移（2027-01-02，续）
+
+- 新增 `Sources/YuzhangProduct/GlyphCatalog.swift`（`YZGlyph`，108 个功能/装饰 glyph 集中登记）。
+- App + Product 里 **189 处硬编码 `Image(systemName:)` / `Label(systemImage:)` 字符串字面量全部迁移**为 `YZGlyph.<name>.symbol`；
+  语义状态/动作图标继续走 `YZIconName` + `YZIcon`（带无障碍标签与回退）。
+- `SourceHygieneTests.testViewsDoNotHardcodeSFSymbolLiterals` 改为**断言硬编码字面量 = 0**；
+  `YZIconographyTests.testGlyphCatalogIsCompleteAndUnique` 锁住 glyph 登记表非空、唯一、覆盖关键入口。
+- 本地 `swift test` 2549 通过；`scripts/gate.sh` 通过；Xcode 构建 0 warning。

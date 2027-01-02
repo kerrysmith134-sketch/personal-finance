@@ -144,7 +144,7 @@ struct LiabilityScreen: View {
             // 债务优化对比（审计 P1-9）：同样的额外月供，雪崩/雪球 vs 只还最低差多少
             if case .plans(let plans) = model.debtOptimization, plans.interestSavedMinor > 0 {
                 VStack(alignment: .leading, spacing: 4) {
-                    YZSectionHeader("同样多的钱，这样还更省", systemImage: "arrow.triangle.branch", subtitle: "按你登记的余额、利率、最低还款逐月推演")
+                    YZSectionHeader("同样多的钱，这样还更省", systemImage: YZGlyph.arrowTriangleBranch.symbol, subtitle: "按你登记的余额、利率、最低还款逐月推演")
                     Text("推荐：\(plans.recommended.title)——比只还最低省 \(YZMoney.format(minor: plans.interestSavedMinor)) 利息、早 \(plans.monthsSaved) 个月还清")
                         .font(YZTypography.meta)
                         .fixedSize(horizontal: false, vertical: true)
@@ -179,7 +179,7 @@ struct LiabilityScreen: View {
                 .swipeActions {
                     Button(role: .destructive) {
                         Task { await model.deleteLiabilityTerms(accountID: terms.accountID) }
-                    } label: { Label("删除", systemImage: "trash") }
+                    } label: { Label("删除", systemImage: YZGlyph.trash.symbol) }
                 }
             }
         } header: {
@@ -326,7 +326,7 @@ struct LiabilityScreen: View {
                     Button(account.name) { editingAccount = account }
                 }
             } label: {
-                Label("登记一笔负债条款", systemImage: "plus.circle")
+                Label("登记一笔负债条款", systemImage: YZGlyph.plusCircle.symbol)
             }
             .disabled(unconfiguredAccounts.isEmpty)
         } footer: {
