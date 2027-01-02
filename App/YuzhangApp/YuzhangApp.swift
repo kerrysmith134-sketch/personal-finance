@@ -7023,9 +7023,22 @@ struct RootView: View {
                         actionReviewCard(review, card: card)
                     } else if let pending = model.homeDecisionEnvelope {
                         actionDecisionCard(pending)
-                    } else if let done = model.lastVerifiedAction {
-                        actionDoneCard(done)
                     }
+
+                    // 已验证成果独立于待决事项展示：不能因为今天还有待办，就把代理已经完成的工作隐藏。
+                    if let done = model.lastVerifiedAction {
+                        VStack(alignment: .leading, spacing: YZSpacing.xSmall) {
+                            Label("已验证成果", systemImage: YZIconName.healthy.resolvedSymbol)
+                                .font(YZTypography.sectionHeader)
+                                .foregroundStyle(YZSemanticColor.foreground(.healthy))
+                            actionDoneCard(done)
+                        }
+                        .accessibilityIdentifier("home.verifiedOutcome")
+                    }
+
+                    // 今日简报紧跟成果与决策，先展示代理发现的事项，再展示静态财务指标。
+                    attentionSection
+                        .id("attention")
 
                     // 第一屏：我现在能花多少 + 立即记账（最高频动作紧跟主卡）
                     if let state = model.homeState {
@@ -7212,11 +7225,7 @@ struct RootView: View {
                     draftQueueSection
                         .animation(.snappy(duration: 0.3), value: model.pendingDrafts.count)
 
-                    // 第二层：需要我注意的事（合并洞察与干预队列，最多 2 条；无事时一行说明）
-                    attentionSection
-                        .id("attention")
-
-                    // 第二层半：当前阶段 + 下一步（YuZhang 2.0：产品随用户成长）
+                    // 当前阶段与下一步放在首页后段，避免与今日代理工作争夺首屏焦点。
                     growthStrip
 
                     // 最近交易（明细与财务全景分别在账本页/财务页；首页只留最近 5 笔）
@@ -8440,9 +8449,9 @@ struct RootView: View {
         // 显式 return 会关掉 builder（编译告警，且让后续加分支时容易再踩）。
         VStack(alignment: .leading, spacing: YZSpacing.small) {
             HStack {
-                Label("秘书简报", systemImage: "bell.badge")
+                Label("语账今日简报", systemImage: YZIconName.agentBrief.resolvedSymbol)
                     .font(YZTypography.sectionHeader)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(YZSemanticColor.brand)
                 Spacer()
                 Button("本周回顾") { showWeeklyReview = true }
                     .font(YZTypography.meta)
