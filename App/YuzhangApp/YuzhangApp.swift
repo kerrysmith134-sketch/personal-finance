@@ -7027,7 +7027,7 @@ struct RootView: View {
 
                     // 已验证成果独立于待决事项展示：不能因为今天还有待办，就把代理已经完成的工作隐藏。
                     if let done = model.lastVerifiedAction {
-                        VStack(alignment: .leading, spacing: YZSpacing.xSmall) {
+                        VStack(alignment: .leading, spacing: YZSpacing.small) {
                             Label("已验证成果", systemImage: YZIconName.healthy.resolvedSymbol)
                                 .font(YZTypography.sectionHeader)
                                 .foregroundStyle(YZSemanticColor.foreground(.healthy))
