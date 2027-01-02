@@ -342,7 +342,7 @@ AI 不占 Tab。全局助手统一承载 Tell / Ask / Delegate；入口在首页
 | UX-2 全局助手与输入体验 | **完成（入口/路由/结构化卡）** | 三主 Tab 统一入口 + 根视图统一全屏助手；`GlobalAssistantRouter` 意图路由（tell→记账 / ask·delegate→助手）；答案为既有结构化卡片（结论/权威等级/限定说明/证据行/计算口径折叠/风险与假设/下一步），非聊天气泡 |
 | UX-3 Finance | **顺序重排完成** | Position → Safe-to-Spend → Cash timeline → Risk → Goals → 诊断 → 负债/换汇 → 完整分析入口下沉 |
 | UX-3 Ledger | **完成（主视图）** | 事件时间线主视图（类型语义 / 商户优先 / 按天分组与当日净额 / 更正标记 / 空态下一步）；交易详情已有来源/原始输入/小票/校正；交易关系与经济事件深挖仍可细化 |
-| UX-4 Trust Center | **分组结构完成** | 六组 + 22 入口归属可测；`actionAuditSection` 补挂（此前不可见）；各组内容深度（每条记忆来源/置信、授权范围说明）仍有细化空间 |
+| UX-4 Trust Center | **完成** | 六组 + 22 入口归属可测；`actionAuditSection` 补挂（此前不可见）；记忆条目已展示类型/证据次数/置信度/有效窗口并可左滑收回（「语账如何理解我」）；学习防火墙判决可查；授权档位与说明在自主授权页 |
 | UX-4 Design System | **完成（令牌/组件/图标迁移）** | `YZAgentStatusBadge` / `YZEmptyState` / `YZFinancialMetric` / `YZEvidencePanel` / `YZRiskIndicator` / `YZActionTimeline` 已落地并有对比度/动效/网格测试；**硬编码 SF Symbol 189 → 0**（功能 glyph 集中登记在 `YZGlyph`，语义状态走 `YZIconName`；`testViewsDoNotHardcodeSFSymbolLiterals` 守 0）；emoji 图标守卫；新分支用 `YZIcon` 语义目录 |
 | 验收：Light/Dark、Dynamic Type、VoiceOver、Reduce Motion | 部分 | 语义色浅/深对比度 ≥4.5:1 有测试；状态图标有中文无障碍标签；Dynamic Type：语义字号为主 + 固定点数字号棘轮（≤8）；44pt 点击区有令牌测试；Reduce Motion：`YZPressable` 已尊重，其余动效未逐个审计 |
 
