@@ -298,9 +298,7 @@ public struct YZRiskIndicator: View {
 
     public var body: some View {
         HStack(alignment: .top, spacing: YZSpacing.medium) {
-            Image(systemName: level.systemImage)
-                .font(YZTypography.icon(15))
-                .foregroundStyle(YZSemanticColor.foreground(level))
+            YZIcon(level.icon, size: 15, tint: YZSemanticColor.foreground(level), decorative: true)
                 .frame(width: 28, height: 28)
                 .background(YZSemanticColor.tint(level), in: Circle())
                 .padding(.top, 2)
@@ -348,14 +346,16 @@ public struct YZActionTimeline: View {
             }
         }
 
-        var systemImage: String {
+        var icon: YZIconName {
             switch state {
-            case .done: return "checkmark"
-            case .active: return "arrow.right"
-            case .pending: return "circle"
-            case .failed: return "xmark"
+            case .done: return .approve
+            case .active: return .execute
+            case .pending: return .unknown
+            case .failed: return .failed
             }
         }
+
+        var systemImage: String { icon.resolvedSymbol }
     }
 
     let steps: [Step]
@@ -367,9 +367,7 @@ public struct YZActionTimeline: View {
             ForEach(Array(steps.enumerated()), id: \.element.id) { index, step in
                 HStack(alignment: .top, spacing: YZSpacing.medium) {
                     VStack(spacing: 0) {
-                        Image(systemName: step.systemImage)
-                            .font(YZTypography.icon(11, weight: .bold))
-                            .foregroundStyle(YZSemanticColor.foreground(step.level))
+                        YZIcon(step.icon, size: 11, tint: YZSemanticColor.foreground(step.level), decorative: true)
                             .frame(width: 22, height: 22)
                             .background(YZSemanticColor.tint(step.level), in: Circle())
                         if index < steps.count - 1 {
