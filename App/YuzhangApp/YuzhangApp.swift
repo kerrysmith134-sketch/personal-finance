@@ -6609,7 +6609,9 @@ struct RootView: View {
                 requestedScope: requestedLedgerScope.flatMap(LedgerScreen.LedgerScope.init(rawValue:)),
                 requestedScopeID: requestedLedgerChangeID,
                 // IA 方案 B：账本 = 交易与核对（概览/明细）；分析归财务页
-                availableScopes: [.overview, .details]
+                availableScopes: [.overview, .details],
+                // 全局助手统一入口（docs/47 §3）：账本页也能打开同一个「问语账」
+                onOpenAssistant: { showAskSheet = true }
             )
                 // 账本 = 手绘小票（与 App 图标同源，品牌化识别）
                 .tabItem { Label { Text("账本") } icon: { BrandTabIcon(kind: .ledger) } }
@@ -6620,6 +6622,19 @@ struct RootView: View {
             MeScreen()
                 .tabItem { Label { Text("我的") } icon: { BrandTabIcon(kind: .me) } }
                 .tag(3)
+        }
+        // 全局助手（docs/47 §3）：Tell / Ask / Delegate 的统一入口——首页 / 账本 / 财务
+        // 三个主 Tab 的同一个「问语账」按钮打开同一个全屏助手（不在各 Tab 的导航栈里各推一份）。
+        .fullScreenCover(isPresented: $showAskSheet) {
+            NavigationStack {
+                askContent
+                    .toolbar {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button("关闭") { showAskSheet = false }
+                                .accessibilityIdentifier("closeAskAssistant")
+                        }
+                    }
+            }
         }
         // 全局提示条：处处可见，2.6 秒自动消失；失败用琥珀色而不是红色（不制造恐慌）
         .overlay(alignment: .top) {
@@ -7238,9 +7253,6 @@ struct RootView: View {
             }
             }
             .navigationTitle("语账")
-            .navigationDestination(isPresented: $showAskSheet) {
-                askContent
-            }
             // IA 方案 B / YuZhang 2.0：AI 是全局能力。首页导航栏常驻「问语账」，
             // 不强制先进一个聊天 Tab（Ask 已降级为浮层内容）。
             .toolbar {
@@ -7372,9 +7384,6 @@ struct RootView: View {
                 .padding(.vertical, YZSpacing.small)
             }
             .navigationTitle("财务")
-            .navigationDestination(isPresented: $showAskSheet) {
-                askContent
-            }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -7383,15 +7392,14 @@ struct RootView: View {
                         Label("问语账", systemImage: "sparkles")
                     }
                     .accessibilityLabel("问语账")
+                    .accessibilityIdentifier("openAskAssistant")
                 }
             }
         }
     }
 
-    /// Ask 页面内容（**不含** NavigationStack）：IA 方案 B 下由首页/财务页
-    /// 用 `navigationDestination` 推入——不再占 Tab，也不需要 sheet/浮层竞争。
-    /// 为什么从"浮层"改回推入：浮层里 TextField 拿不到键盘焦点（UI 测试实测），
-    /// 推入是标准导航行为，焦点/返回/深链都更稳。
+    /// Ask 页面内容（**不含** NavigationStack）：由根视图的全屏 `fullScreenCover` 统一承载
+    /// （docs/47 §3：首页/账本/财务三个入口打开同一个助手，不在各 Tab 的导航栈里各推一份）。
     private var askContent: some View {
         @Bindable var model = model
         return Group {
@@ -8469,18 +8477,8 @@ struct RootView: View {
                     .font(YZTypography.sectionHeader)
                     .foregroundStyle(YZSemanticColor.brand)
                 // 代理状态：图标 + 文字 + 语义色（颜色不是唯一信息通道）
-                HStack(spacing: 3) {
-                    YZIcon(status.icon, size: 11, tint: YZSemanticColor.foreground(status.level), decorative: true)
-                    Text(status.title)
-                        .font(YZTypography.micro.weight(.semibold))
-                        .foregroundStyle(YZSemanticColor.foreground(status.level))
-                }
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background(YZSemanticColor.tint(status.level), in: Capsule())
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel("语账状态：\(status.title)。\(status.detail)")
-                .accessibilityIdentifier("home.agentStatus")
+                YZAgentStatusBadge(status: status)
+                    .accessibilityIdentifier("home.agentStatus")
                 Spacer()
                 Button("本周回顾") { showWeeklyReview = true }
                     .font(YZTypography.meta)

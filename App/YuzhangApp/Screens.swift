@@ -112,13 +112,17 @@ struct LedgerScreen: View {
     /// 可用视角（IA 方案 B：账本页只留"概览/明细"，分析归财务页；
     /// 财务页通过 NavigationLink 以 `[.analysis]` 复用同一套分析视图）。
     private let availableScopes: [LedgerScope]
+    /// 全局助手入口（docs/47 §3）：由根视图注入，打开同一个「问语账」。
+    private let onOpenAssistant: (() -> Void)?
 
     init(
         requestedScope: LedgerScreen.LedgerScope? = nil,
         requestedScopeID: UUID? = nil,
         availableScopes: [LedgerScreen.LedgerScope] = LedgerScreen.LedgerScope.allCases,
-        initialScopeOverride: LedgerScreen.LedgerScope? = nil
+        initialScopeOverride: LedgerScreen.LedgerScope? = nil,
+        onOpenAssistant: (() -> Void)? = nil
     ) {
+        self.onOpenAssistant = onOpenAssistant
         self.availableScopes = availableScopes
         let initial: LedgerScreen.LedgerScope
         if let initialScopeOverride {
@@ -354,6 +358,15 @@ struct LedgerScreen: View {
             .animation(.snappy(duration: 0.28), value: contentTransitionKey)
         .navigationTitle("账本")
             .toolbar {
+                if let onOpenAssistant {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button(action: onOpenAssistant) {
+                            Label("问语账", systemImage: "sparkles")
+                        }
+                        .accessibilityLabel("问语账")
+                        .accessibilityIdentifier("openAskAssistant")
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     // 周期是"数据窗口"而不是导航层级，放工具栏更贴切；
                     // 且现在它确实作用于这一页的汇总/趋势/明细（此前图表写死 7 天，与它矛盾）

@@ -316,3 +316,19 @@ AI 不占 Tab。全局助手统一承载 Tell / Ask / Delegate；入口在首页
   - 顺序改为：Financial Position（财务状态）→ Safe-to-Spend（与首页同一口径）→ 事件现金流 → 风险 → 目标与预测 → 健康诊断 → 负债/换汇 → 「完整分析与报表」入口下沉到页底。
 - **模拟器实拍**：`docs/screenshots/ux-2027-01/home-command-center.png`、`finance-outlook.png`。
 - 验收状态：本地 `swift test` 通过、`scripts/gate.sh` 通过、GitHub Actions 待本轮 push 后重跑；未声称全量 UI 自动化与新首页截图完工。
+
+### 本分支已落地的第三批 UX 改动（2027-01-02，续）
+
+- **全局助手统一入口（§3 / UX-2 部分）**
+  - 首页 / 账本 / 财务三个主 Tab 现在都有同一个「问语账」入口（同一 accessibilityIdentifier `openAskAssistant`）。
+  - 助手从各 Tab 的导航栈推入改为**根视图统一的全屏展示**（`fullScreenCover` + 关闭按钮）：不再在每个 Tab 的 NavigationStack 里各推一份内容，行为一致。
+  - 实拍 `docs/screenshots/ux-2027-01/ledger-global-assistant.png`（账本页右上角问语账入口）。
+- **我的 → Trust & Control Center（§6 / UX-4 部分）**
+  - 新增 `Sources/YuzhangProduct/TrustCenter.swift`（纯值可测）：六个组（知道 / 能做 / 做过 / 可靠 / 账本 / 数据隐私）+ 22 个入口的归属 + 组头标题与一句说明；`TrustCenterTests` 4 条。
+  - `MeScreen` 按组头重排；**补上 `actionAuditSection`**——它此前写了却从未挂到界面上（"它做过什么"时间线不可见），有动作记录时作为独立组出现。
+  - 实拍 `docs/screenshots/ux-2027-01/trust-center.png`。
+- **Design System 组件（§9）**
+  - 抽出 `YZAgentStatusBadge`（代理状态 pill：图标 + 文字 + 语义色，四态来自 HomeAgentStatus）与 `YZEmptyState`；首页改用该组件。
+- UI 测试：新增 `testGlobalAssistantEntryExistsOnPrimaryTabs`（三 Tab 入口一致 + 从账本页打开同一个全屏助手）、`testProfileStartsAsTrustAndControlCenter`；`testHomeSurfacesAgentBriefAsPrimaryContext` 断言 `home.agentStatus`。
+  本地 `yuzhangUITests` scheme 实跑 3 条全部通过（模拟器 YZ-Audit）。
+  顺手修：财务页工具栏「问语账」按钮补上 `openAskAssistant` 标识（三 Tab 入口的自动化锚点此前不一致）。

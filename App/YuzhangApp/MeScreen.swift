@@ -56,42 +56,53 @@ struct MeScreen: View {
         NavigationStack(path: $path) {
             ScrollViewReader { proxy in
             List {
-                // 一、钱：从哪来、固定花什么、留多少底（都是"真实数字"，最常改）
-                accountsSection
-                plansSection
-                bufferSection
+                // Trust & Control Center（docs/47 §6）：我的 = 用户控制代理的控制中心。
+                // 六组顺序由 Product 的 `TrustCenterLayout` 定义（纯值、有单测）：
+                // 知道 → 能做 → 做过 → 可靠 → 账本 → 数据隐私。旧的设置项一个不少，只是重新归组。
 
-                // 二、语账怎么理解我 + 我能授权它做多少
+                // ① 语账知道什么（What it knows）
+                trustGroupHeader(.knows)
                 profileSection
                 categorySection
                 learnedSection
                 beneficiarySection
                 selfEvolutionSection
                 firewallSection
+                educationSection
+
+                // ② 它能做什么（What it can do）
+                trustGroupHeader(.canDo)
                 autonomySection
                 autonomySuggestionsSection
 
-                // 二点五、它记得什么 / 它做得怎么样（S5/S6 产品面）
-                educationSection
-                journeySection
+                // ③ 它做过什么（What it did）：代理动作审计时间线。
+                // 注意：`actionAuditSection` 此前写了却从未挂到界面上——用户只能看设置、
+                // 看不到"代理到底做过什么"。这里补上（有记录才显示组头）。
+                if !model.actionHistory.isEmpty {
+                    trustGroupHeader(.did)
+                    actionAuditSection
+                }
+
+                // ④ 它有多可靠（How reliable it is）
+                trustGroupHeader(.reliable)
                 trustPanelsSection
+                aiRunsSection
+                journeySection
+
+                // ⑤ 账本与计划（Ledger & plans）
+                trustGroupHeader(.ledger)
+                accountsSection
+                plansSection
+                bufferSection
                 billNegotiationSection
 
-                // 三、AI（可选增强 + 审计）
+                // ⑥ 数据与隐私（Data & privacy）
+                trustGroupHeader(.dataPrivacy)
                 cloudAISection
-                aiRunsSection
                 notificationSection
-
-                // 四、数据与换机（导出/备份/导入/同步）
                 dataSection
-
-                // 五、订阅
                 subscriptionSection
-
-                // 六、关于、隐私与条款（**一条入口**：政策 + 隐私事实 + 版本）
                 aboutSection
-
-                // 七、危险区（隐私政策承诺"你可以删除全部数据"，就必须真有这个入口）
                 dangerSection
             }
             .navigationDestination(for: MeRoute.self) { route in
@@ -171,6 +182,30 @@ struct MeScreen: View {
                 }
             }
             }
+        }
+    }
+
+    /// Trust Center 组头：标题 + 一句人话说明（回答"为什么这些入口放一起"）。
+    ///
+    /// 用**独立一节的第一行**而不是 `Section { EmptyView() } header:`：
+    /// 空内容的 section header 在辅助功能树里可能不暴露（UI 测试实测找不到），
+    /// 做成普通行后 VoiceOver 与自动化都能稳定读到。
+    private func trustGroupHeader(_ group: TrustCenterGroup) -> some View {
+        Section {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(group.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                Text(group.caption)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .textCase(nil)
+            .padding(.top, 6)
+            .listRowSeparator(.hidden)
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isHeader)
         }
     }
 

@@ -318,6 +318,41 @@ final class NewFeatureUITests: XCTestCase {
                       "缺少「提前还款」输入")
     }
 
+    /// Global assistant entry is consistent across the three primary tabs (docs/47 §3):
+    /// Home / Ledger / Finance all expose the same 「问语账」 entry with the same identifier.
+    func testGlobalAssistantEntryExistsOnPrimaryTabs() {
+        for tabName in ["首页", "账本", "财务"] {
+            tab(tabName)
+            XCTAssertTrue(
+                app.buttons["openAskAssistant"].waitForExistence(timeout: 20),
+                "tab \(tabName) should expose the global assistant entry"
+            )
+        }
+        // 从账本页点开的是**同一个**全屏助手（不是各 Tab 自己推的一份）
+        tab("账本")
+        app.buttons["openAskAssistant"].tap()
+        XCTAssertTrue(
+            app.buttons["关闭"].waitForExistence(timeout: 10)
+                || app.staticTexts["问我关于你的钱"].waitForExistence(timeout: 5),
+            "Ledger's assistant entry should open the shared global assistant"
+        )
+    }
+
+    /// Profile is a Trust & Control Center (docs/47 §6), not a settings dump:
+    /// the first group header must be the agent's knowledge ("语账知道什么").
+    func testProfileStartsAsTrustAndControlCenter() {
+        tab("我的")
+        // List 的 Section header 在 AX 树里可能被合并成 cell/other 元素（label 含标题+说明），
+        // 所以按「label 包含」找，不赌元素类型。
+        let header = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS %@", "语账知道什么"))
+            .firstMatch
+        XCTAssertTrue(
+            header.waitForExistence(timeout: 10),
+            "Profile should open with the What-it-knows trust group"
+        )
+    }
+
     /// Agentic Home: the first-class brief must be visible on the Home surface,
     /// not hidden behind the ledger or a separate chat tab.
     func testHomeSurfacesAgentBriefAsPrimaryContext() throws {

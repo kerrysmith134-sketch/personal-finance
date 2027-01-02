@@ -318,6 +318,65 @@ public struct YZRiskIndicator: View {
     }
 }
 
+// MARK: - AgentStatusHeader（docs/47 §9：代理状态的可视形态）
+
+/// 代理状态 pill：图标 + 文字 + 语义色（颜色不是唯一信息通道）。
+/// 四态来自 `HomeAgentStatus`（已更新 / 有待办 / 数据不全 / 暂不可用）——不造假「正在思考」。
+public struct YZAgentStatusBadge: View {
+    public let status: HomeAgentStatus
+
+    public init(status: HomeAgentStatus) { self.status = status }
+
+    public var body: some View {
+        HStack(spacing: 3) {
+            YZIcon(status.icon, size: 11, tint: YZSemanticColor.foreground(status.level), decorative: true)
+            Text(status.title)
+                .font(YZTypography.micro.weight(.semibold))
+                .foregroundStyle(YZSemanticColor.foreground(status.level))
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .background(YZSemanticColor.tint(status.level), in: Capsule())
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("语账状态：\(status.title)。\(status.detail)")
+    }
+}
+
+/// 空态（docs/47 §9 EmptyState）：有意义的下一步——不只是"暂无数据"。
+public struct YZEmptyState: View {
+    public let icon: YZIconName
+    public let title: String
+    public let detail: String
+
+    public init(icon: YZIconName, title: String, detail: String) {
+        self.icon = icon
+        self.title = title
+        self.detail = detail
+    }
+
+    public var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            YZIcon(icon, size: 16, tint: YZSemanticColor.muted, decorative: true)
+                .padding(.top, 1)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(YZTypography.primary.weight(.medium))
+                    .foregroundStyle(.primary)
+                Text(detail)
+                    .font(YZTypography.meta)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(YZSpacing.large)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.background.secondary, in: RoundedRectangle(cornerRadius: YZRadius.card, style: .continuous))
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(title)。\(detail)")
+    }
+}
+
 // MARK: - ActionTimeline（代理做了什么：每一步带状态）
 
 public struct YZActionTimeline: View {
