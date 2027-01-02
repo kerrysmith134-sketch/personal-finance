@@ -30,15 +30,18 @@ public enum YZSemanticLevel: String, CaseIterable, Sendable {
     /// 中性。
     case neutral
 
-    public var systemImage: String {
+    public var icon: YZIconName {
         switch self {
-        case .healthy: return "checkmark.seal.fill"
-        case .attention: return "exclamationmark.triangle.fill"
-        case .risk: return "exclamationmark.octagon.fill"
-        case .info: return "info.circle.fill"
-        case .neutral: return "circle.fill"
+        case .healthy: return .healthy
+        case .attention: return .attention
+        case .risk: return .risk
+        case .info: return .info
+        case .neutral: return .unknown
         }
     }
+
+    /// Compatibility bridge for existing Label(systemImage:) call sites.
+    public var systemImage: String { icon.resolvedSymbol }
 }
 
 public enum YZSemanticColor {
