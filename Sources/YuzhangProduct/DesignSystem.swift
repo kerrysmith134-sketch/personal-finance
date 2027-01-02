@@ -41,7 +41,7 @@ public enum YZSemanticLevel: String, CaseIterable, Sendable {
     }
 
     /// Compatibility bridge for existing Label(systemImage:) call sites.
-    public var systemImage: String { icon.resolvedSymbol }
+    @MainActor public var systemImage: String { icon.resolvedSymbol }
 }
 
 public enum YZSemanticColor {
@@ -355,7 +355,7 @@ public struct YZActionTimeline: View {
             }
         }
 
-        var systemImage: String { icon.resolvedSymbol }
+        @MainActor var systemImage: String { icon.resolvedSymbol }
     }
 
     let steps: [Step]
