@@ -13,7 +13,7 @@ public enum YZIconName: String, CaseIterable, Sendable {
     case netWorth, cash, income, expense, transfer, refund, debt, credit, goal, recurring
     case evidence, source, calculation, audit
     case local, cloud, sync, backup, restore, privacy, lock
-    case healthy, attention, risk, info, unknown, offline
+    case healthy, attention, risk, info, neutral, unknown, offline
 
     public var symbol: String {
         switch self {
@@ -57,6 +57,7 @@ public enum YZIconName: String, CaseIterable, Sendable {
         case .attention: "exclamationmark.triangle.fill"
         case .risk: "exclamationmark.octagon.fill"
         case .info: "info.circle"
+        case .neutral: "circle.fill"
         case .unknown: "questionmark.circle"
         case .offline: "wifi.slash"
         }
@@ -105,6 +106,7 @@ public enum YZIconName: String, CaseIterable, Sendable {
         case .attention: "exclamationmark.triangle"
         case .risk: "exclamationmark.octagon"
         case .info: "info.circle"
+        case .neutral: "circle"
         case .unknown: "questionmark.circle"
         case .offline: "wifi.slash"
         }
@@ -152,6 +154,7 @@ public enum YZIconName: String, CaseIterable, Sendable {
         case .attention: "需要关注"
         case .risk: "风险"
         case .info: "信息"
+        case .neutral: "中性"
         case .unknown: "未知"
         case .offline: "离线"
         }
