@@ -37,7 +37,7 @@ public enum YZIconName: String, CaseIterable, Sendable {
         case .income: "arrow.down.left"
         case .expense: "arrow.up.right"
         case .transfer: "arrow.left.arrow.right"
-        case .refund: "arrow.uturn.backward"
+        case .refund: "arrow.uturn.backward.circle"
         case .adjustment: "slider.horizontal.3"
         case .debt: "building.columns"
         case .credit: "creditcard"

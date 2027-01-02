@@ -157,7 +157,8 @@ public enum ForecastCalibrator {
         // 偏差修正：按样本量收缩（n/(n+8)），4 个样本只修 1/3——不拿两三次的偏差当规律
         let applied = scorecard.biasPercent * sampleFactor(scorecard.samples)
         let center = Double(p50Minor) * (1 - applied / 100)
-        let halfWidth = Double(max(0, p90Minor - p10Minor)) / 2 * scorecard.intervalFactor
+        // 饱和减法：p90 = Int64.max 且 p10 为负时裸减会溢出 trap。
+        let halfWidth = Double(max(0, SafeInt64.subtracting(p90Minor, p10Minor))) / 2 * scorecard.intervalFactor
         let adjustedCenter = SafeInt64.convertingSaturating(center.rounded())
         let width = SafeInt64.convertingSaturating(halfWidth.rounded())
         let low = max(0, SafeInt64.subtracting(adjustedCenter, width))

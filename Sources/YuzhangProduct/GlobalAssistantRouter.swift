@@ -43,6 +43,8 @@ public enum GlobalAssistantRouter {
     static let questionMarkers = [
         "？", "?", "吗", "为什么", "为啥", "多少", "怎么", "怎样", "能不能", "可不可以",
         "该不该", "要不要", "如果", "会不会", "会怎样", "什么", "哪个", "哪一", "多久", "几天", "行不行",
+        // 英文疑问词（英文输入里带数字的问句不能被当成一笔账）
+        "why", "how much", "how many", "how can", "should ", "can i", "what ", "when ", "where ", "which ",
     ]
 
     /// 委托标记：明确的"让语账替我做/记住/改设置"语气。
@@ -60,9 +62,10 @@ public enum GlobalAssistantRouter {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return .ask }
         if questionMarkers.contains(where: text.contains) { return .ask }
+        // 显式记账动词优先于「帮我」：「帮我记一笔午饭 30」是记账，不是委托。
+        if tellMarkers.contains(where: text.contains) { return .tell }
         if delegateMarkers.contains(where: text.contains) { return .delegate }
         let hasDigit = text.rangeOfCharacter(from: .decimalDigits) != nil
-        if hasDigit || tellMarkers.contains(where: text.contains) { return .tell }
-        return .ask
+        return hasDigit ? .tell : .ask
     }
 }

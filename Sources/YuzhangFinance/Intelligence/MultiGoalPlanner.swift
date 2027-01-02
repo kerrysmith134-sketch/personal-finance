@@ -42,7 +42,11 @@ public enum MultiGoalPlanner {
         goals progress: [GoalProgress], monthlyCapacityMinor: Int64, reference: Date, calendar: Calendar
     ) -> MultiGoalPlan {
         let capacity = max(0, monthlyCapacityMinor)
-        let totalRequired = progress.reduce(Int64(0)) { $0 + ($1.requiredMonthlyMinor ?? 0) }
+        // 已完成的目标（remaining == 0）不再需要月存，不该占预算；求和用饱和加法防溢出。
+        func effectiveRequired(_ p: GoalProgress) -> Int64 {
+            p.remainingMinor > 0 ? max(0, p.requiredMonthlyMinor ?? 0) : 0
+        }
+        let totalRequired = progress.reduce(Int64(0)) { SafeInt64.adding($0, effectiveRequired($1)) }
         let feasible = totalRequired <= capacity
 
         // 排序：有截止日的按截止日近→远；没截止日的排最后。
@@ -58,7 +62,7 @@ public enum MultiGoalPlanner {
         var remaining = capacity
         var allocations: [GoalAllocation] = []
         for p in ordered {
-            let required = max(0, p.requiredMonthlyMinor ?? 0)
+            let required = effectiveRequired(p)
             let allocated = min(required, remaining)
             remaining -= allocated
             let monthsLeft: Int? = p.goal.deadline.flatMap { deadline in
@@ -88,7 +92,7 @@ public enum MultiGoalPlanner {
             conclusion = "\(progress.count) 个目标每月共需存 \(MoneyText.format(minor: totalRequired))，在可存的 \(MoneyText.format(minor: capacity)) 以内，都来得及。"
         } else {
             let late = allocations.filter { !$0.feasible }.map(\.name)
-            conclusion = "每月能存 \(MoneyText.format(minor: capacity))，但 \(progress.count) 个目标共需 \(MoneyText.format(minor: totalRequired))，差 \(MoneyText.format(minor: totalRequired - capacity))"
+            conclusion = "每月能存 \(MoneyText.format(minor: capacity))，但 \(progress.count) 个目标共需 \(MoneyText.format(minor: totalRequired))，差 \(MoneyText.format(minor: SafeInt64.subtracting(totalRequired, capacity)))"
                 + (late.isEmpty ? "。" : "：\("「" + late.joined(separator: "」「") + "」")按现在的速度来不及——延后截止日、降额，或先保最要紧的那个。")
         }
         return MultiGoalPlan(

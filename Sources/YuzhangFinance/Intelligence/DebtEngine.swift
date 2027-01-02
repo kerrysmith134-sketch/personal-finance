@@ -206,7 +206,7 @@ public enum DebtEngine {
         let extra = max(0, extraMonthlyMinor)
         // 月利息 > 月供 → 永远还不清（提前判，不靠循环超时）
         let monthlyInterest = active.reduce(0.0) { $0 + Double($1.balanceMinor) * $1.annualRatePercent / 100 / 12 }
-        let monthlyOutlay = Double(active.reduce(Int64(0)) { SafeInt64.adding($0, max(0, $1.minimumPaymentMinor)) } + extra)
+        let monthlyOutlay = Double(SafeInt64.adding(active.reduce(Int64(0)) { SafeInt64.adding($0, max(0, $1.minimumPaymentMinor)) }, extra))
         if let worst = active.max(by: { Double($0.balanceMinor) * $0.annualRatePercent < Double($1.balanceMinor) * $1.annualRatePercent }),
            monthlyOutlay <= monthlyInterest, monthlyInterest > 0 {
             return .neverPaysOff(

@@ -101,10 +101,11 @@ public enum FinancialRiskEngine {
         // 3) 收入与债务
         if let incomeModel, incomeModel.medianAmountMinor > 0, incomeModel.medianIntervalDays > 0 {
             let monthlyIncome = Double(incomeModel.medianAmountMinor) * 30.0 / Double(incomeModel.medianIntervalDays)
-            let minimums = liabilities.filter { $0.currency == incomeModel.currency }.reduce(Int64(0)) { $0 + $1.minimumPaymentDueMinor }
+            let minimums = liabilities.filter { $0.currency == incomeModel.currency }
+                .reduce(Int64(0)) { SafeInt64.adding($0, max(0, $1.minimumPaymentDueMinor)) }
             if minimums > 0, monthlyIncome > 0 {
                 let ratio = Double(minimums) / monthlyIncome * 100
-                if ratio >= 50 || ratio >= 30 {
+                if ratio >= 30 {
                     risks.append(FinancialRisk(
                         kind: .debtService, severity: ratio >= 50 ? .high : .medium,
                         title: ratio >= 50 ? "还款负担过重" : "还款负担偏重",

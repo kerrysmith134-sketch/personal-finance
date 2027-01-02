@@ -109,7 +109,11 @@ public enum LedgerEventTimelineBuilder {
             buckets[calendar.startOfDay(for: tx.occurredAt), default: []].append(tx)
         }
         return buckets.keys.sorted(by: >).map { day in
-            let items = (buckets[day] ?? []).sorted { $0.occurredAt > $1.occurredAt }
+            // 同一时间戳按 id 升序兜底：Swift 的排序不保证稳定，输入顺序不同会给出不同结果。
+            let items = (buckets[day] ?? []).sorted { a, b in
+                if a.occurredAt != b.occurredAt { return a.occurredAt > b.occurredAt }
+                return a.id.rawValue.uuidString < b.id.rawValue.uuidString
+            }
             var net: Int64 = 0
             for tx in items where tx.countsTowardTotals {
                 let kind = LedgerEventKind(tx.type)

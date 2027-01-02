@@ -245,13 +245,14 @@ public enum EventBasedCashflowSimulator {
                 amount = SafeInt64.convertingSaturating(Double(amount) * (1 + assumptions.incomeDeltaPercent / 100))
             }
             guard let o = offset(of: date) else { continue }   // 起点之前 / 视界之后的不计
-            byDay[o, default: 0] += event.kind == .income ? amount : -amount
+            let signed: Int64 = event.kind == .income ? amount : -amount
+            byDay[o] = SafeInt64.adding(byDay[o] ?? 0, signed)
             evidence.append("\(formatter.string(from: date)) \(event.label) \(event.kind == .income ? "+" : "−")\(MoneyText.format(minor: amount))")
         }
         if assumptions.expenseShockMinor > 0 {
             let o = min(days, max(1, assumptions.expenseShockOnDay ?? 15))
             if days >= 1 {
-                byDay[o, default: 0] -= assumptions.expenseShockMinor
+                byDay[o] = SafeInt64.subtracting(byDay[o] ?? 0, assumptions.expenseShockMinor)
                 evidence.append("\(formatter.string(from: calendar.date(byAdding: .day, value: o, to: reference) ?? reference)) 一次性支出 −\(MoneyText.format(minor: assumptions.expenseShockMinor))")
             }
         }

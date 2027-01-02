@@ -135,8 +135,12 @@ public enum HomeCommandCenter {
     public static func inboxBudget(
         primaryCount: Int, secondaryCount: Int
     ) -> (primary: Int, secondary: Int, hidden: Int) {
-        let p = min(max(0, primaryCount), 1)
-        let s = min(max(0, secondaryCount), 2)
-        return (p, s, max(0, primaryCount - 1) + max(0, secondaryCount - 2))
+        // 先夹到非负再相减：Int.min - 1 会溢出 trap。
+        let primaryClamped = max(0, primaryCount)
+        let secondaryClamped = max(0, secondaryCount)
+        let p = min(primaryClamped, 1)
+        let s = min(secondaryClamped, 2)
+        let (hidden, overflow) = (primaryClamped - p).addingReportingOverflow(secondaryClamped - s)
+        return (p, s, overflow ? Int.max : hidden)
     }
 }
