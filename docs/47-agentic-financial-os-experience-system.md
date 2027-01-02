@@ -281,3 +281,25 @@ AI 不占 Tab。全局助手统一承载 Tell / Ask / Delegate；入口在首页
 - 不允许 LLM 计算金融真值、直接改 Ledger、自动进行外部资金动作。
 - 不把游戏化等级、AI 信心分、动画、图表数量当成产品价值。
 - 不以大面积渐变、玻璃拟态、霓虹紫、emoji 图标或堆叠卡片表现高级感。
+
+
+## 13. 当前代码基线核对（2027-01-02）
+
+以下是对 main 基线及本分支首批改动的源码核对，不代表所有功能均已通过运行时验收：
+
+| Surface | 当前代码事实 | 体验缺口 / 本轮处理 |
+|---|---|---|
+| Home | 已有 Action Envelope 决策卡、Safe-to-Spend、AI/规则简报、Work Queue、成长阶段、记账输入和最近交易 | 原先待决动作存在时会隐藏 lastVerifiedAction；本分支改为独立展示已验证成果，并把今日简报移到 Safe-to-Spend 之前 |
+| Brief / ControlTower | brief、AI insight、workQueue、secondary plans、verified savings、upcoming charges 已汇入 attentionSection | 需要继续精简层级与条目数量；不得引入绕过 ControlTower 的第二个主动通知来源 |
+| Finance | 已有健康度、90 天风险、事件现金流情景、净值/负债、换汇成本、趋势与目标 | 当前完整分析入口排在财务主体之前；后续需按 Financial Position → Cash Timeline → Risk → Goals 重排，并降低卡片密度 |
+| Ledger | 有概览/明细视角、交易、分类、订阅和账户信息；分析视图复用同一实现 | 仍以统计与列表为主，下一步转向 Economic Event 时间线、交易关系与证据详情 |
+| Profile | 已有财务成长、数据质量、Agent 可靠性、教育、授权和隐私相关能力 | 内容分散在设置/面板中；需要收敛成 Trust & Control Center，而非再加一组并列设置卡 |
+| Global assistant | Home 与 Finance 已有问语账导航入口；Ask 内容保留多轮问答和证据轨迹 | 继续统一 Tell / Ask / Delegate 的结构化输入与任务结果；不恢复独立 Ask Tab |
+| Iconography | TabGlyphs 已有品牌自绘图标；旧 View 仍大量直接写 SF Symbol 字符串 | 本分支新增 YZIconName / YZIcon、状态语义映射和基础测试；全量 View 迁移及图标预览目录仍未完成 |
+
+### 本分支已落地的第一批 UX 改动
+
+- Home：已验证成果不再被待决动作遮蔽；今日简报前移到静态财务指标之前；标题从“秘书简报”调整为“语账今日简报”。
+- Design System：状态与 Action Timeline 开始使用统一语义图标；neutral 与 unknown 保持不同语义。
+- Tests：新增图标目录单测，以及首页今日简报/全局助手入口的 UI 自动化断言。
+- 验收状态：GitHub Actions 已创建 CI run，但最新可见状态仍为 queued；在 CI 完成前不得标记构建与测试通过。
